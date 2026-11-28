@@ -1613,3 +1613,21 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   leftovers in `48ad4d7`: `speaker-owner-test.sh` also covers a greetd image, and three comments name
   the display manager; CI image 147/311/62 ok. The asahi-fresh `verify` script and the runtime pin
   (before #20404) are proposed as follow-ups. Reply posted on #209. Still draft until the cold boot.
+
+### 9.70 A build for #209's cold boot: the post-#20404 payload with the greetd first boot (OMS-30, 2026-11-29)
+- **Packages** built natively on the Mac from edge's own recipes, retargeted only at
+  omarchy-mac-pkgs#209's head `48ad4d7` on `allanclempe/omarchy-mac-pkgs`, with their `check()`
+  suites: `omarchy-mac-boot 20261128-0.1` (with edge's `user4k.patch`; 316 ok; sha256
+  `921d4d08…285bbd`) and `omarchy-mac 0.2.8-1.1` (147 ok; sha256 `d4fb26c7…37f2`). Both sort above
+  edge's `20261123-1` and `0.2.8-1` and below the release that will carry the fix, so they are not
+  held. In `PKGS` and `PATCHED`.
+- **Derivation:** a runtime that ships `greetd.service` now needs a first boot that enables it, or
+  the build stops. The final version check now takes a `PATCHED` build in place of its edge pin (it
+  stopped on `omarchy-mac 0.2.8-1.1` first). Run on 9.67's 2026.11.28 payload (channel
+  `omarchy-edge-12db5036adbe`, post-#20404, whose first boot stopped at SDDM in 9.68): passed, payload
+  sha256 `9dccfee3…b6a9`, `mac-image-check payload edge` passes.
+- **Package:** catalog `j616c-dev.202611290848`, app 2.3.23,
+  `build/oms30/Omarchy-J616c-Developer.pkg`, 4,133,088,919 B, sha256
+  `1dfc80edaa04801a8cc63fe89a77b870dd8fea871d8c9bd5f74af8cdf9ec2a75`. 2.3.22's kept as
+  `Omarchy-J616c-Developer-2.3.22.pkg`. `remove-oms30-install.sh` points at the 2.3.22 install
+  (stub `BBD3DA18…`, ESP `E137146E…`, Boot `86BE6DA2…`, root `562477B6…`, matching `lsblk` there).
