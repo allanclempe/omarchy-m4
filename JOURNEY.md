@@ -1604,3 +1604,12 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   section now describe this install (ESP `nvme0n1p4` PARTUUID `e137146e-a21b-4886-9c40-b3b147beb20a`,
   Boot `nvme0n1p5` PARTUUID `86be6da2-3349-4860-8f08-4a140735c657`, root LUKS `nvme0n1p6` PARTUUID
   `562477b6-8933-4dd3-8347-c491da74f024`, copied from `lsblk`).
+- **#209 reviewed:** Marcelo (maralcbr) reviewed `1be7a41` (the council's four fixes: `enable --force`,
+  greetd's config synced before `pending` goes, a real `systemctl --root` hand-off test) and asked for
+  the greeter after logout and an SDDM Mac updated to current edge. Both checked on this install: the
+  update above, and after logout greetd's Omarchy login screen signed Allan in through `omarchy-login`
+  (greeter session 08:24:32, login 08:24:38). As the greeter's Hyprland exits, the `greeter` user's
+  `xdg-desktop-portal-hyprland` segfaults (in `libwayland-client`); the login is unaffected. His
+  leftovers in `48ad4d7`: `speaker-owner-test.sh` also covers a greetd image, and three comments name
+  the display manager; CI image 147/311/62 ok. The asahi-fresh `verify` script and the runtime pin
+  (before #20404) are proposed as follow-ups. Reply posted on #209. Still draft until the cold boot.
