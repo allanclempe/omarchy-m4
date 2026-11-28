@@ -1631,3 +1631,22 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   `1dfc80edaa04801a8cc63fe89a77b870dd8fea871d8c9bd5f74af8cdf9ec2a75`. 2.3.22's kept as
   `Omarchy-J616c-Developer-2.3.22.pkg`. `remove-oms30-install.sh` points at the 2.3.22 install
   (stub `BBD3DA18…`, ESP `E137146E…`, Boot `86BE6DA2…`, root `562477B6…`, matching `lsblk` there).
+
+### 9.71 2.3.23's cold boot: #209 works; an untrusted asahi-alarm key made pacman prompt (OMS-30, 2026-11-29)
+- **#209 on hardware:** a fresh 2.3.23 install (the post-#20404 payload that stopped at SDDM in
+  9.68) passed first boot, owner setup and encryption to the desktop: `greetd` is
+  `display-manager.service`, SDDM not installed, no failed units, Allan signed in on seat0
+  (`clempe-apple-macbookpro-2`). `omarchy-mac-boot 20261128-0.1`, `omarchy-mac 0.2.8-1.1`.
+- **Not zero hand steps, from the test build:** owner setup sat on a blank kmscon screen twice
+  (after the welcome, and at 94% during the re-key) until a key was pressed, and Tailscale's install
+  failed with `database 'asahi-alarm' is not valid`. Owner setup's log has two pacman prompts,
+  `:: Import PGP key 12CE6799A94A3F1B5DDFFE88F576553597FB8FEB? [Y/n]`, each answered by Allan's
+  Return (the second just before "LUKS re-key complete"); first boot's `platform-setup.sh` hit the
+  same prompt. Cause: the test packages are main's code (#155, "Trust no asahi-alarm key on a Mac":
+  first boot no longer imports the key) in edge's recipes, which still make both packages depend on
+  `asahi-alarm-keyring`; `omarchy-mac-drop-asahi-alarm` keeps `[asahi-alarm]` while anything
+  requires the keyring, so the repository stayed without a trusted key. A release of #155 must drop
+  that dependency from both recipes in the same step. Allan ran `pacman-key --populate asahi-alarm`
+  (hand step), after which pacman and Tailscale worked.
+- Separately, pacman inside owner setup reads the console: an interactive prompt there is invisible
+  behind kmscon's screen and stalls setup.
