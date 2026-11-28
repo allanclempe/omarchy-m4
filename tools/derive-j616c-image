@@ -414,10 +414,12 @@ container() {
   in_chroot pacman -Dk >>"$W/pacman.log" 2>&1 || fail "the package database has missing dependencies"
   in_chroot pacman -Q "${!EDGE_PINS[@]}" "${!PATCHED[@]}" "${DONGLE_FIRMWARE[@]#core/}" \
     qemu-user-static qemu-user-static-binfmt aurora-userpages | sort | tee "$W/versions.txt"
-  # And what got installed is exactly what was pinned.
+  # And what got installed is exactly what was pinned: a PATCHED build replaces its edge pin.
+  local want
   for pkg in "${!EDGE_PINS[@]}"; do
-    [[ $(in_chroot pacman -Q "$pkg" 2>/dev/null) == "$pkg ${EDGE_PINS[$pkg]}" ]] ||
-      fail "$pkg is installed as '$(in_chroot pacman -Q "$pkg" 2>&1)', not the pinned ${EDGE_PINS[$pkg]}"
+    want=${PATCHED[$pkg]:-${EDGE_PINS[$pkg]}}
+    [[ $(in_chroot pacman -Q "$pkg" 2>/dev/null) == "$pkg $want" ]] ||
+      fail "$pkg is installed as '$(in_chroot pacman -Q "$pkg" 2>&1)', not the pinned $want"
   done
 
   log "checking the UKI carries the new kernel"
