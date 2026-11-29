@@ -1677,3 +1677,12 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   the volume only after root selects the protection interface, which Aurora's speakerguardd does
   (#117) and edge's `speakersafetyd 3.0.0` does not. Edge meets it when its kernel moves past
   #3479. SELinux: not applicable (Omarchy has none).
+- **Speakers on `main`** (hand step on the test kernel only): a drop-in,
+  `/etc/systemd/system/speakersafetyd.service.d/60-oms30-select-legacy.conf`, with
+  `ExecStartPre=-+/usr/bin/amixer -q -c AppleJ616 cset name='Speaker Protection Interface' 'Speaker
+  Volume Unlock'`. Without `+` the write runs as the unit's `speakersafetyd` user (only
+  `CAP_SYS_NICE`) and the kernel refuses it (`amixer` exit 1, "element write error: Operation not
+  permitted"); with it, speakersafetyd starts cleanly (J616 config, 6 speakers), the `j616-convolver`
+  sink is back, the speakers play, and no unit has failed. The durable fix belongs in `omarchy-mac`,
+  for any card with the control, before edge's kernel moves past #3479.
+- #3496 force-pushed to `0d298aa`, description replaced (head run, regression check), marked ready.
