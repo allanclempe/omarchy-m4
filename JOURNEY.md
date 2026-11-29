@@ -1695,3 +1695,8 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   `7.3.0-1-1.2-ARCH`: the helper ran as root and exited 0, speakersafetyd active, no "Volume Unlock
   refused", speakers play, 0 failed units.
 - Sent as omacom/omarchy-mac-pkgs#210 (2026-11-29), from `allanclempe:speaker-volume-unlock-selection` at `a4b2a48`.
+- **The Mac stays on `7.3.0.aurora1-1.2`** (aurora `main` `3a6d1542` plus #3496) as a soak, with
+  #210's helper and drop-in installed by hand (`/usr/lib/omarchy-mac/select-speaker-volume-unlock`,
+  `/etc/systemd/system/speakersafetyd.service.d/60-omarchy-mac-volume-unlock.conf`). Delete both
+  before an `omarchy-mac` release with #210 is installed (pacman refuses the unowned helper). Back to
+  `1.1`: `sudo pacman -U ~/build/oms30/k11/*.pkg.tar.zst`, then reboot.
