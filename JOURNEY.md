@@ -1702,7 +1702,306 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   `1.1`: `sudo pacman -U ~/build/oms30/k11/*.pkg.tar.zst`, then reboot.
 - **`omarchy update` on the soak** (2026-11-29 11:00): `omarchy-dev` to `4.0.0.r8591`, all green; the holds kept kernel `1.2`, aquamarine `1.4`, Hyprland `9.2`, and #209's packages stayed. After the reboot: 32-core GPU image admitted, greetd and speakersafetyd active, 0 failed units, no core dumps.
 
-### 9.73 The video encoder admits its 27.2 firmware: device 25 in the new table (OMS-48, OMS-4, 2026-11-29)
+### Sections 9.73 to 9.91: Touch ID on the J616c, carried from the OMS-2 branch (2026-11-29)
+
+- These sections were written on the `oms-2-touch-id-and-the-secure-enclave` branch (PR #21, and
+  OMS-28's PR #23 into it) between 2026-11-18 and 2026-11-20, numbered 9.38 to 9.56 there, while
+  main went on to use the same numbers. They are carried here unchanged except for the numbering:
+  each section number is 35 higher, cross-references included (9.41 there is 9.76 here). None of
+  their references means one of main's sections with the old number. PR #21 was closed unmerged:
+  the work is in main another way. The J616c's Touch ID went upstream as
+  omacom/omarchy-mac-pkgs#160, now merged, and main's image ships it through OMS-30's pinned
+  omarchy-mac 0.2.8 and libfprint-git -6. The patches, the `build-touchid-packages` script and the
+  derivation changes these sections describe stayed on that branch; `tools/touchid-probe.sh` came
+  over.
+
+### 9.73 Touch ID: the kernel is ready, Omarchy's path doesn't reach the J616c (OMS-2, 2026-11-18)
+- Read from the packages and sources, nothing run on the Mac yet. The report (2026-11-14) has `/dev/sep-bio` absent, no fprintd or libfprint, and `apple,mesa-fingerprint` unclaimed.
+- **Kernel and Stage 2 are ready.**
+  - `linux-aurora 7.3.0.aurora1-40` builds the SEP driver as a module (`apple-sep.ko`, `apple_sep`), with a `T6041/J614c, J616c` profile. In aurora-silicon/linux's `profile.rs` that profile is T6040's (the J616s): warm attach, the Mesa sensor (`0x3356`) on spi2 at `0x429108000`, a nonce session with a sealed root key, xART guard 1. Its doc comment cites the J614c's ADT; no J614c or J616c hardware result is recorded.
+  - The J616c device tree has `sep@406600000` with `status = "disabled"`, as every T60xx tree does. The driver enables the node and its DART itself, through an OF changeset, once its profile matches (`dt.rs`). The fingerprint node at `/spi@429108000/fingerprint@0` is `okay` and names `apple/mesacal-j616c.bin` and `apple/msrk-j616c.bin`.
+  - The pinned Stage 2 (aura `94d8e6e4`) keeps iBoot's warm SEP registration on every chip after M1 and seeds the RNG from the ADT. Through the tree's `sep` alias it reserves the SEP firmware and publishes the LocalPolicy and iBoot manifests (`dt_set_sep`).
+  - The kernel's SEP biometric interface is v5 (`bio.rs`), as the J604 bring-up found.
+- **Omarchy's own Touch ID path doesn't reach the J616c.** omarchy-mac (omacom/omarchy-mac-pkgs) turns Touch ID on only with the owner's agreement, through Omarchy's fingerprint setup (`omarchy-lifecycle-dispatch enable-fingerprint`). It uses Omarchy's `libfprint-git`, whose aarch64 build carries Aurora's SEP driver as a patch, and stock `fprintd`. On this Mac its `touchid-eligibility` fails three ways before anything loads:
+  - it looks for the sensor under `/soc` only, so it answers `none`;
+  - its board list has no `apple,t6041`;
+  - it reads `firmware-name` with `tr -d '\0'`, running the J616c's two names together.
+
+  It also rebuilds only the Neo's sensor root key. And the shipped `libfprint-git` patch accepts interface v4 only (`AURORA_BIO_IFACE_VERSION 4`), so on Aurora's 7.3 kernel it can't drive Touch ID on any Mac. omacom/omarchy-pkgs#2737 is a test pin for v4 and v5.
+- **Upstream already has most of it for the M4 Pro.** Draft omacom/omarchy-mac-pkgs#140, "Offer Touch ID on the 16-inch M4 Pro (J616s)", on `28abebe`: it finds the sensor at the root, reads each `firmware-name` entry, admits `apple,j616s` on T6040, and rebuilds both the FSC2 calibration and the MSRk root key from the factory records asahi-installer leaves on the ESP (`asahi/all_firmware.tar.gz`), sealed for chip `00006040` and checked against this Mac's iBoot System Container. Its author reports enrol, `verify-match` and a match after a cold boot on a J616s.
+- **Aurora's own stack, `aurora-sep` 1-25, stays out of the image.** It pulls `fprintd-aurora` and `libfprint-aurora`, and leaves `/etc/default/update-m1n1` alone; only Aurora's `install-aurora-sep.sh` edits that file. But it loads the SEP at every boot with xART writes on, without asking. It makes a short power-button press suspend (`logind.conf.d/50-aurora-sep.conf`; the Touch ID sensor is the power button). It adds `pam_fprintd` to sudo and polkit through a pacman hook. And it conflicts with the `libfprint-git` Omarchy's fingerprint setup installs.
+- **Decided (Allan):** Omarchy's path, with a staged hardware trial. The image ships no SEP stack; the owner turns Touch ID on through Omarchy's fingerprint setup.
+- **`patches/omarchy-mac-touchid-j616c.patch`**, on #140's head `b4d5c2f`:
+  - eligibility admits `apple,j616c` on `apple,t6041` beside the J616s, through one `sealed_board` check; the 14-inch J614c stays unsupported until tried;
+  - enable rebuilds both files with `--chip 00006041`;
+  - `touchid-root-key` accepts `00006041`;
+  - `disable-fingerprint` deletes `msrk-j616c.bin`;
+  - the README says so.
+
+  A new test section covers eligibility (available, then no calibration and no root key as the records go), both files rebuilt root-only (`0600`), an M4 Pro seal refused on the M4 Max, a J614c and a J616s-on-T6041 unsupported, and disable deleting the key. It fails when the J616c is given the M4 Pro's chip. omarchy-mac's suite: 124 ok, none failing. shellcheck (`-S warning`, v0.10.0) reports the same warnings as #140's head, none new.
+- **`tools/touchid-probe.sh`** is the trial's first stage. Without `--load` it only reads: the tree, the packages, omarchy-mac's eligibility and status, the calibration files, and the kinds of factory record on the ESP (a seal named by chip only). With `--load` it loads `apple_sep` with `xart_writes=0 provision_keybag=0 trusted_keys=0 filevault_api=0`, never opens `/dev/sep-bio`, and prints the driver's diag attributes (profile, attach, key store, identity source, policy) and its kernel log, and warns if `diag/policy` doesn't show the four options it gave. UUIDs and long hex runs are replaced in every line it prints, a line naming an ECID, serial, digest or nonce is withheld and counted, and an unknown factory record prints as `other`. Any further SEP step needs a reboot first: the driver takes one attach per boot. Whether the enclave also starts clean after the reboot is for the trial to show.
+- **Still to do:**
+  - the probe, on the Mac;
+  - then, after a macOS backup and a read-only image of the iBoot System Container, the patched omarchy-mac's enable, an enrol, a match, and a match after a cold boot;
+  - `libfprint-git` with v5;
+  - whether the installer's `all_firmware.tar.gz` carries `com.apple.factorydata` on an M4 install.
+
+  The questions are with the M team and Aurora.
+- **The image is unchanged.** Nothing here goes into `tools/derive-j616c-image`: Touch ID reaches the J616c only through an omarchy-mac release with #140 and this patch, and a `libfprint-git` with v5. Until then the image's omarchy-mac reports the J616c's Touch ID as `none`, and the gap stays documented. For the trial, the patched scripts are copied to the Mac by hand; that is a test step, not a hand fix for the build table.
+
+### 9.74 Touch ID probe, read-only checks on the acceptance install (OMS-2, 2026-11-18)
+- Allan ran `tools/touchid-probe.sh` without `--load` at the Mac. A CDN cache served the version from before the review fixes, so its factory-record listing printed record names in full. They carry the Mac's ECID and component serial numbers, so that output stays off the repo. What follows has no identifiers.
+- As 9.73 predicted:
+  - kernel `7.3.0-1-40-ARCH`; `sep@406600000` disabled; the fingerprint node `okay`, naming `apple/mesacal-j616c.bin` and `apple/msrk-j616c.bin`;
+  - `/chosen/apfs-preboot-uuid` present, and the `iBootSystemContainer` link present;
+  - `apple_sep` not loaded, and no libfprint, fprintd or `aurora-sep` installed;
+  - omarchy-mac `0.2.3-2`: eligibility `none`, no status file, no agreement, no keybag;
+  - no calibration or root key installed.
+- **The factory records are on the ESP.** `/boot/efi/asahi/all_firmware.tar.gz` holds `com.apple.factorydata`, with one `MSRk`, one `FSC2`, one seal for chip `00006041` and two trust objects: what #140's path rebuilds the J616c's calibration and root key from. The old version's closing line "has no com.apple.factorydata" was the SIGPIPE false negative that review finding F7 fixed; the listing above it contradicts it.
+- **Also there:** the camera module's factory calibration record (`iCCl`), and others (`appv`, `fCfg`, `dCfg`, `ADCL`, `HmCA`, `sePk`, `lcrt`, `pcrt`, `scrt`, and their `mansta`/`mandev` manifests). So the installer already keeps `iCCl` on the ESP: relevant to OMS-26 and to the camera calibration question for the team.
+- Next: `--load` with the current probe, then a reboot.
+
+### 9.75 The Secure Enclave attaches on the J616c, read-only (OMS-2, 2026-11-18)
+- `tools/touchid-probe.sh --load` (the version at `1cfdfa5`, sha256 `976810ca…99d7d`, root-owned copy) was run over Tailscale SSH through a sudoers rule Allan added for that path only. It loaded `apple_sep` with `xart_writes=0 provision_keybag=0 trusted_keys=0 filevault_api=0` on the acceptance install, about 35 hours after boot. This is the first recorded run of the T6041 profile on hardware.
+- **The driver's diag attributes:**
+  - `profile T6041/J614c, J616c`, `boot warm`, `protocol variant5`, `abi 3`;
+  - `attach attached` in 824 ms, `ready_ms 3112`, `keystore open`;
+  - 12 endpoints: `cntl sbio scrd sse hdcp xars sks xarm hibe pnon skdl stac`;
+  - `os_identity chosen`, from `/chosen/apfs-preboot-uuid` (policy `identity_source=dt`);
+  - `xart disabled`, and the policy shows the four options as given;
+  - `matching blocked`, as a read-only load always reports; `keybag`, `touchid`, `sensor_attach` and `restore` stay `unknown`, since `/dev/sep-bio` wasn't opened (present, not opened);
+  - `hwrng registered`, `xarm_failures 0`, `unhandled_messages 0`.
+- **The kernel log:**
+  - the driver applied its changeset (the DART with offset `BIT(40)` and range `0..4 GiB`, then the SEP node, `status okay`);
+  - it found the shared xART store as one APFS-resolved `.gl` extent, with 170 slots, 12 live records, 0 malformed, 0 duplicate and 0 repaired, writes disabled;
+  - "created a new host-state store";
+  - 7 endpoints advertised in 18 messages, then "ready in 3112 ms: 12 endpoints … key store open".
+- **What stayed:** the host-state store is a file on Linux's own disk, `/var/lib/aurora-sep-host-state.bin` (2,359,296 bytes, root, `0600`), not shared state; there is no keybag. It survives the reboot, and the probe's header now says so.
+- **`xart_guard 0`.** The kernel `-40` runs the J616c with the xART guard off (`diag/xart_guard 0`; policy `xart_guard=0`), although the profile in aurora-silicon/linux's current source inherits T6040's guard 1. With writes disabled the guard changed nothing here. For the enrol stage it means a write could rewrite xART session records that Linux didn't create, unless `xart_guard=1` is set. omarchy-mac's options file sets only `xart_writes=1 provision_keybag=1`. Whether to add `xart_guard=1` for the trial is open, and goes with the Aurora question on the T6041 profile.
+- Next: Allan reboots, as the driver takes one attach per boot. Then the enrol stage, after a macOS backup and a read-only image of the iBoot System Container.
+
+### 9.76 Touch ID enrols and matches on the J616c, through Omarchy's own setup (OMS-2, 2026-11-18)
+- After a reboot (the driver takes one attach per boot), the trial pieces were staged in a `0700` directory on the Mac (checksums compared at both ends) and installed by one script Allan ran with sudo:
+  - `libfprint-git 1:1.94.100.r10.g6f9479c-6`: omacom/omarchy-pkgs#2737's aarch64 CI build, SEP interface v4 and v5, sha256 `dbfb8b8f…a96a`;
+  - Arch's `fprintd 1.94.5-2`, installed first, so Omarchy's setup wouldn't put the repo's v4-only `-5` back;
+  - the four scripts from `patches/omarchy-mac-touchid-j616c.patch` over omarchy-mac 0.2.3-2's own; the installed copies matched omarchy-mac-pkgs `ea0097a`, and those files are unchanged up to #140's base `28abebe`;
+  - `/etc/modprobe.d/zz-oms2-xart-guard.conf`: `options apple_sep xart_guard=1`. The `-40` kernel runs the J616c with the guard off (9.75); this keeps Linux from rewriting xART records it didn't create.
+
+  With them, eligibility answered `available` (the installed scripts said `none`). The undo, `undo-trial.sh`, puts omarchy-mac's scripts back and removes the two packages and the guard file. It doesn't undo the enclave's state.
+- Before any write, the iBoot System Container was imaged read-only from Omarchy (9.2 MB compressed, kept off the repo, `0600`). Allan chose no macOS backup: nothing on macOS needs keeping, and a DFU restore plus a fresh install (OMS-14) is an acceptable worst case. FileVault's state is unchecked.
+- **`omarchy-setup-security-fingerprint`, unchanged Omarchy, end to end:**
+  - consent;
+  - `touchid-enable` rebuilt `apple/mesacal-j616c.bin` (130,831 bytes) and `apple/msrk-j616c.bin` (11,252 bytes) from the factory records on the ESP, sealed for `00006041`, both root `0600` under `/usr/lib/firmware/updates`;
+  - it recorded the agreement (`/etc/omarchy-mac/touchid-on`, `xart_writes=1 provision_keybag=1`) and loaded `apple_sep`, which created the keybag;
+  - enrolment took about ten touches, the first refused as "a wet finger";
+  - **verify: "✓ Matched."**;
+  - then the sudo, polkit and lock screen configuration.
+- **The driver after it:**
+  - `touchid ready`, `sensor online`, `sensor_attach attached`, `keybag present`, `restore empty` (no earlier enrolment to restore);
+  - `xart enabled`, `xart_guard 1`, `xart_guard_list loaded`, **`xart_guard_refusals 0`**, `xarm_failures 0`;
+  - `matching unverified`, which is what a warm-attach Mac reports with the guard on and nothing refused yet;
+  - omarchy-mac's status: `ready`; `fprintd` active.
+- **The kernel log:**
+  - user 1000 then had one enrolled identity in the enclave;
+  - the match ran under the `device-owner-biometry` unlock policy, which read satisfied after it;
+  - the lockout record was saved, and the template update persisted (user, then master).
+
+  So keybag creation, enrolment and a match all passed under the guard with no refusal: the case XART-SAFETY.md lists as untested for a warm-attach Mac. The same log shows macOS's user (501) in the enclave, locked before first unlock, as expected.
+- The verify log line names the enrolled template's id as a list of hex bytes, which the probe's filter didn't catch; it now replaces byte lists of eight or more too. The id isn't recorded here.
+- Still to do:
+  - sudo and the lock screen with a finger;
+  - a match after a cold boot (the enclave restoring the enrolment);
+  - Touch ID and keychain in macOS;
+  - the test report's `sep.attach`, `touch-id.ready` and `touch-id.unlock`.
+
+### 9.77 Touch ID after a reboot: restored, and matched twice under the guard (OMS-2, 2026-11-18)
+- Allan rebooted the Mac (a restart, not a power-off), then used sudo after `sudo -k` and unlocked the lock screen with his finger. Both worked.
+- **The driver at this boot:**
+  - `restore restored`, `touchid ready`, `sensor_attach attached`, `keybag present`, omarchy-mac status `ready`;
+  - `xart_guard 1`, `xart_guard_list loaded`, `xart_guard_refusals 0`, `xarm_failures 0`, `matching unverified`.
+- **The kernel log:**
+  - at 21.7 s: "xART guard level 1: 10 session records exist, 0 created by Linux; the other 10 are protected";
+  - at 24.9 s: the master, owner and user catacombs all `Restored`, and the lockout record `EmptyTolerated`;
+  - at 25.6 s: "Touch ID: restored 1 enrolled identity/identities; enrolment survived reboot";
+  - at 45 s and 51 s: two matches, each with the unlock policy satisfied (generations 2 and 3), its lockout record saved and its template update persisted.
+- So creating the keybag, enrolling, matching, and matching after a restart left Linux with no session records of its own, and the guard refused nothing. On this warm-attach Mac, guard level 1 doesn't stand in the way of using Touch ID: XART-SAFETY.md lists that as untested.
+- Still to do:
+  - one boot from full power-off during the soak week;
+  - Touch ID and keychain in macOS;
+  - the test report.
+
+### 9.78 The J616c's Touch ID goes upstream, stacked on #140 (OMS-2, 2026-11-18)
+- **Sent upstream:** [omacom/omarchy-mac-pkgs#160](https://github.com/omacom/omarchy-mac-pkgs/pull/160), "Offer Touch ID on the 16-inch M4 Max (J616c)". It's one commit from the fork `allanclempe/omarchy-mac-pkgs`, branch `oms-2-touchid-j616c`, with the evidence from 9.76 and 9.77. It targets #140's branch `touchid-j616s` (omacom's own repo, at `b4d5c2f`), so it shows only the J616c change and retargets to `main` when #140 merges.
+- Allan sent it without asking #140's author first.
+- Before sending, the comment that called the J616c "admitted untried" now says both boards have enrolled, matched and matched after a restart. The two local commits became one.
+- omarchy-mac's suite: 124 ok, none failing. `patches/omarchy-mac-touchid-j616c.patch` is that commit's diff against `b4d5c2f`.
+- **What a fresh install still waits on:** #140 and #160 in an omarchy-mac release, and a `libfprint-git` with SEP interface v5 (#2737 on omarchy-pkgs).
+
+### 9.79 Corrections to 9.74–9.78 and the guard left open (OMS-2, OMS-27, 2026-11-18)
+- **9.78 was wrong about the comment.** The squash committed the J616c change without the reworded comment: the edit stayed in the working tree, so #160 went up still saying the J616c is "admitted untried". The rewording is now its own commit on #160 (`35a4fe7`, "Say the J616c has been tried"), and `patches/omarchy-mac-touchid-j616c.patch` is regenerated from it.
+- **#160 claimed polkit.** Its description said sudo, polkit and the lock screen work with a finger. Only sudo and the lock screen were tried (9.77); the setup configured polkit, but no polkit prompt has been tried. The description now says so.
+- **The guard is a hand step, and nothing ships it.** Every write in 9.76 and 9.77 ran under `xart_guard=1`, from a hand-made `/etc/modprobe.d/zz-oms2-xart-guard.conf`. The `-40` kernel runs the J616c with the guard off (9.75), omarchy-mac's agreement writes only `xart_writes=1 provision_keybag=1`, and #160 doesn't set it. So a fresh install with #140, #160 and a v5 libfprint would run with the guard off, which wasn't tried with writes on. 9.78's list of what a fresh install waits on lacks this. OMS-27 tracks it: Aurora's default for T6041, or `xart_guard=1` from omarchy-mac. AGENTS.md's hand-fix table has a row for it, and `patches/README.md` says the trial ran with the guard on.
+- **Sources for two claims:**
+  - "XART-SAFETY.md" in 9.76 and 9.77 is Aurora's xART safety document: `tools/aurora-sep/XART-SAFETY.md` in aurora-silicon/linux, also shipped as `/usr/share/doc/aurora-sep/XART-SAFETY.md` in `aurora-sep`. Its guard section lists matching and keybag creation under guard 1 on a warm-attach Mac as untested.
+  - "Review finding F7" in 9.74 was the first review of PR #21 (allanclempe/omarchy-m4#21). It found that the old probe piped `tar` into `grep -q` under `pipefail`, so a long listing could end early with SIGPIPE and print "has no com.apple.factorydata" falsely.
+- **The probe's filter** also hides two-digit byte lists separated by commas or with `0x` prefixes, and any bracketed list of 8 or more numbers, decimal or unpadded hex, as Rust's `{:?}` and `{:x?}` print a slice. Its matches stop at word boundaries. 9.76's template id was space-separated two-digit hex, which the earlier pattern already caught. `tools/tests/touchid-probe-redact-test.sh` has 15 cases: spaces, colons, commas, `0x`, decimal and unpadded lists, hex runs, UUIDs, withheld lines, and the lines that must be kept.
+- **#160 now targets `main`**, not #140's branch. Allan's call: a PR based on another PR's branch can be lost or tangled if that branch is squash-merged or deleted. omacom uses both styles (#156 is based on #155's branch; #145 targets `main` and says "Depends on #144"). #160 now opens with a note: "Depends on #140 (head `b4d5c2f`). The first commit is #140; the last two are this change. Merge #140 first." It shows #140's commit until #140 merges, and is mergeable.
+
+### 9.80 #160 turns the xART guard on for the J616c (OMS-27, 2026-11-18)
+- Allan chose to have omarchy-mac set the guard, rather than wait for Aurora's kernel default. Both reviewers recommended it, and it ships the configuration that was tried (9.76, 9.77).
+- **The commit** is [omacom/omarchy-mac-pkgs#160](https://github.com/omacom/omarchy-mac-pkgs/pull/160) `eb80585`, "Turn the xART guard on for the 16-inch M4 Max (J616c)". On a J616c, the owner's agreement now writes `options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1`. Both writers do it: `touchid-enable`, and `enable-fingerprint` for a Mac agreed before the options file existed.
+  - Other Macs keep the kernel's level, since the guard blocks matching on M1-family Macs.
+  - A later kernel that defaults T6041 to guard 1 makes the option a no-op.
+- **Tests:** the consent test asserts both writers add the guard on a J616c, and the existing assertions keep every other Mac's line without it. The new assertions failed before the change. omarchy-mac's suite: 124 ok, none failing. shellcheck reports nothing new.
+- **#160's description** now says it writes the guard, and its note counts three commits of its own after #140's. `patches/omarchy-mac-touchid-j616c.patch` is regenerated. The AGENTS.md hand-fix row now points at #160: the hand-made `/etc/modprobe.d/zz-oms2-xart-guard.conf` on this Mac becomes redundant once omarchy-mac ships #160.
+- The question to Aurora on `-40`'s default stays open, and goes in the team post.
+
+### 9.81 Touch ID after a boot from full power-off (OMS-2, 2026-11-18)
+- Allan shut the Mac down and started it again: the previous boot's journal ends with `poweroff.target` and `systemd-poweroff.service` queued, not a reboot. He then used sudo with his finger, and it worked.
+- **The driver at this boot:**
+  - `touchid ready`, `restore restored`, `xart_guard 1`, `xart_guard_refusals 0`, `matching unverified`;
+  - at 18.1 s: "xART guard level 1: 10 session records exist, 0 created by Linux; the other 10 are protected";
+  - at 22.0 s: "Touch ID: restored 1 enrolled identity/identities; enrolment survived reboot";
+  - at 32.7 s and 39.3 s: two matches, each with the unlock policy satisfied (generations 2 and 3).
+- So the enrolment survives a boot from full power-off as well as a restart (9.77). Still open on OMS-2: macOS's own Touch ID and keychain, and the report.
+
+### 9.82 Touch ID goes into the image: pinned omarchy-mac and libfprint-git builds (OMS-28, 2026-11-19)
+- Done means a clean reinstall, and Touch ID on the soak-test Mac rests on hand changes (9.76). So the derivation now installs what those hand changes did, as packages pacman owns. Allan's decisions: build them ahead of the derivation and pin them by sha256, as Stage 2 is; give omarchy-mac a pkgrel just above the repo's.
+- **omarchy-mac is 0.2.3, not #160's tree.** #140 branched from omarchy-mac-pkgs `28abebe`, where omarchy-mac is 0.2.6; omacom's `[omarchy]` still ships 0.2.3 (`ea0097a`). Building #160's head would bring 0.2.4–0.2.6 to the J616c untried, and its recipe insists on the tree's own version. Instead, #140's and #160's script and test changes go onto `ea0097a` (`patches/omarchy-mac-0.2.3-touchid-j616c.patch`). It's what the soak-test Mac runs, plus #160's guard.
+  - The four scripts and the consent test applied with a three-way merge. The README change was left out, since it conflicts with 0.2.3 and isn't needed to run.
+  - On `ea0097a` with the patch, every omarchy-mac test file gives the same result as without it, except the consent test (6 ok to 8 ok). `setup-test.sh` stops on this Linux host either way.
+- **`tools/build-touchid-packages`** takes omacom/omarchy-pkgs at #2737's head `2f4d1968`, whose omarchy-mac recipe is master's 0.2.3-2 (`f9d0eda`). It adds the patch to omarchy-mac's recipe as pkgrel `2.1`, and runs omarchy-pkgs' own `bin/build --mirror edge --arch aarch64`, in omacom's builder image, as their CI builds a package.
+- **Building it here, on x86_64 under qemu-user, took two fixes.**
+  - This host's qemu binfmt had flags `PF`, without credentials, so `sudo` in the builder container failed ("effective uid is not 0"). With Allan's OK it was re-registered from `tonistiigi/binfmt:qemu-v9.2.2`, now `POCF`. Undo: `sudo systemctl restart systemd-binfmt`, or a reboot.
+  - Both packages' `check()` then failed for qemu's reasons. libfprint's umockdev tests couldn't read a pty's attributes, and a USB transfer timed out. omarchy-mac's lock test finds its waiting `flock` by command line, which qemu prefixes. So on a non-aarch64 host the script first runs omarchy-mac's Touch ID tests natively (8 ok), then replaces each recipe's `check()` with one that says it was skipped. libfprint's tests ran in omacom's native aarch64 CI at this commit. A native build runs every `check()` unchanged.
+- **The packages** (`BUILDINFO` records the inputs and how the tests ran):
+  - `omarchy-mac-0.2.3-2.1-aarch64.pkg.tar.zst`, sha256 `e5cc85eb2975e40078dce8bf9dc7ecc253a2ca8d0a8304d567611efab807c1fb`. Its eligibility admits `apple,j616c`, both options writers add `xart_guard=1`, and the source revision is `ea0097a`.
+  - `libfprint-git-1:1.94.100.r10.g6f9479c-6-aarch64.pkg.tar.zst`, sha256 `856fab055b76bc8858be27453d30a3d70b2ea51d1f6ddb94cd8df2feebc62daa`. It has the same file list, metadata, and SEP and interface-version strings as #2737's CI build, which runs on the soak-test Mac.
+- **`tools/derive-j616c-image`** takes the package directory as a new sixth input and checks both packages against `TOUCHID_PINS`. It stops if `[omarchy]` offers anything other than omarchy-mac `0.2.3-2` and libfprint-git `-5`. Then it:
+  - installs both packages, then `fprintd` and `usbutils`, so Omarchy's fingerprint setup installs nothing (its `pacman -S` could put the v4-only `-5` back);
+  - checks that the installed omarchy-mac admits the J616c and writes the guard, and that no Touch ID agreement or options file is in the image;
+  - adds `fprintd-aurora` to `IgnorePkg`. It declares `replaces=fprintd`, and with `[aurora]` first, `-Syu` would otherwise swap it in, and its `libfprint-aurora` would push `libfprint-git` out. That's the same trap as `m1n1-aurora`. The soak-test Mac doesn't have this line yet, since only new images get it.
+
+  shellcheck reports nothing new in the derivation or the build script.
+- **Not yet:**
+  - a run of the derivation, which needs the Lima VM on the macOS side;
+  - a fresh install from that image, where Omarchy's setup offers Touch ID and enrols with no hand step;
+  - a first `omarchy update` after it;
+  - macOS's own Touch ID check (OMS-2) before installing.
+
+### 9.83 Review of the Touch ID image work: corrections and what's open (OMS-28, 2026-11-20)
+- **libfprint's interface test now runs in emulated builds.** 9.82's build skipped all of libfprint's `check()` under qemu-user, including its Aurora interface test, the plain-Python check of the v4 and v5 handling that is the point of `-6`. Only meson's umockdev device tests fail under qemu. So the build script now keeps the interface test and skips only `meson test`.
+  - For the pinned build, the test was run natively here on the same sources: libfprint `6f9479c` with omarchy-pkgs `2f4d1968`'s patches, applied as the aarch64 `prepare()` applies them. It passed.
+  - The device tests ran in omacom's native aarch64 CI at that commit.
+- **Five scripts in the 0.2.3 patch, not four.** 9.82 counted four, but the 0.2.3 patch touches two entrypoints and three libs (plus the consent test); `patches/README.md` now says five. 9.76's four was right: those were the scripts before #160 added `enable-fingerprint` (9.80), and they're what the soak-test Mac got.
+- **The pins can't be rebuilt byte for byte.** Each package records its build date, so `tools/build-touchid-packages` gives new sha256s on every run, and the derivation refuses those, by design. Rebuilding means re-pinning `TOUCHID_PINS` on purpose. The derivation needs the pinned files themselves. They are in `~/aurora-m4-work/oms28-touchid-pkgs` on dev-machine-01, and have to reach the Lima VM for a derivation run. Where they're kept for good is open.
+- **The derivation's checks:**
+  - The `[omarchy]` version check now runs beside the `[aurora]` pin check, before anything is installed, and lists every mismatch in one message.
+  - Both options writers (`touchid-enable` and `enable-fingerprint`) are checked for `xart_guard=1`, not just one.
+  - A package the repo no longer offers is now reported in that message. Under `set -e`, a failed `pacman -Si` used to stop the run silently; that applied to the existing `[aurora]` loop too.
+- **The image's pacman.conf** has `LocalFileSigLevel = Optional`, as the soak-test Mac shows, so `pacman -U` of the unsigned local packages works.
+- **The soak-test Mac still lacks the `IgnorePkg` guard.** It runs `fprintd` and `libfprint-git -6` installed by hand (9.76), and its pacman.conf ignores only `m1n1-aurora`. Its next `omarchy update` would replace `fprintd` with `fprintd-aurora`, and `libfprint-aurora` would push `libfprint-git` out. Until it's reinstalled from an image with the line, it needs this, with Allan's approval:
+  ```
+  grep -n '^IgnorePkg' /etc/pacman.conf
+  sudo sed -i 's/^IgnorePkg = m1n1-aurora$/IgnorePkg = m1n1-aurora fprintd-aurora/' /etc/pacman.conf
+  pacman-conf IgnorePkg
+  ```
+  The first line should print `IgnorePkg = m1n1-aurora`, and the last should list both names. The undo is the same `sed` with the two patterns swapped.
+- `docs/aurora-package-audit.md`'s Touch ID row now says what the image has. The README lists `tools/build-touchid-packages` and says the derivation needs the pinned packages.
+
+### 9.84 macOS's Touch ID after Linux's enrolment (OMS-2, OMS-28, 2026-11-20)
+- Allan booted the Mac into macOS (26.7.3) after the Linux enrolment (9.76), two restarts and a boot from power-off (9.77, 9.81), and tried Touch ID there. **It works.** Linux's keybag creation, enrolment and matches, all under xART guard 1 with no refusal, left macOS's own Touch ID intact.
+- `fdesetup status`: **FileVault is On.** So the guard mattered: with FileVault on, a wrong write to the shared xART store can stop macOS from starting (9.73).
+- That closes the last open check on OMS-2's Touch ID trial. Still open on OMS-2: the test report, which picks Touch ID up at its next run.
+
+### 9.85 Touch ID's packages built natively, every test run, and re-pinned (OMS-28, 2026-11-20)
+- With the Mac in macOS, `tools/build-touchid-packages` ran natively in the Lima VM `omarchy-builder` (aarch64) from branch head `548f58a`, under `caffeinate`. The output is in `build/oms28/touchid-pkgs` on the Mac, next to the other build outputs. That answers where the pinned files live; nothing is published.
+- **Natively, every `check()` ran and passed.** `BUILDINFO` says "each package's check(), natively".
+  - libfprint-git: the Aurora interface test, then meson's tests, 132 ok and 0 failed. These are the umockdev device tests qemu couldn't run (9.82).
+  - omarchy-mac: its whole suite, 117 ok and 0 failed, including `setup-test.sh`, which stops on dev-machine-01.
+- **The new pins** replace 9.82's emulated builds, with the same inputs (omarchy-pkgs `2f4d1968`, omarchy-mac-pkgs `ea0097a` plus the patch `11d68ed8…`):
+  - `omarchy-mac-0.2.3-2.1-aarch64.pkg.tar.zst`, sha256 `65e5717edeaa64859f3eb562182d76e463b7ea6a85f63c5f749a94894264e76c`;
+  - `libfprint-git-1:1.94.100.r10.g6f9479c-6-aarch64.pkg.tar.zst`, sha256 `4a78586a805987cd0e78d5be15a05240915f02a9e33d986863c0db4d5ac70aff`.
+- Next: the derivation in the VM with these, on the inputs of the OMS-24 acceptance image (9.34).
+
+### 9.86 The derivation with Touch ID (OMS-28, 2026-11-20)
+- **Run:** `tools/derive-j616c-image` at `b08a735`, in the Lima VM under `caffeinate`, on the OMS-24 acceptance image's inputs:
+  - the 2026-11-13 edge payload (`~/work/out`) and its rootfs (`alarm-rootfs-42a4eeaa…`);
+  - Aurora's key from `build/alarm-pkgs/aurora-alarm.asc`;
+  - the Recovery app with `raw-ctxr` from `build/oms24/recovery`;
+  - Stage 2 from `build/aura-stage2-94d8e6e/build/aura.bin`;
+  - plus `build/oms28/touchid-pkgs` (9.85).
+
+  The script and log are in `build/oms28/` on the Mac.
+- **Passed in 236 s.** `[aurora]` still offers exactly `AURORA_PINS`, and `[omarchy]` still offers omarchy-mac `0.2.3-2` and libfprint-git `-5`, so neither repo has moved since 9.34.
+  - Installed: `omarchy-mac 0.2.3-2.1`, `libfprint-git 1:1.94.100.r10.g6f9479c-6`, `fprintd 1.94.5-2`, with every boot-chain, Mesa, audio and firmware pin as before.
+  - No `.pacnew`, and no replacement prompt in pacman's log. The only warnings are mkinitcpio's usual "possibly missing firmware" ones.
+  - The J616c, guard and no-agreement checks passed, and `IgnorePkg` is `m1n1-aurora fprintd-aurora`.
+- **Payload:** `omarchy-2026.11.13-aarch64-apple-silicon-mac-edge-j616c-dev-os-package.zip`, 4,023,953,102 bytes, sha256 `23e98f324bec620acbf6aede39c2dd90102df9993a30dffb6f5ca2ba89fe8e34`, in the VM's `~/work/j616c-out-oms28`.
+- **Next:**
+  - `mac-image-check`, the developer catalog, the app (version above the installed 2.3.18) and the package, as in 9.34;
+  - then a fresh install, where Omarchy's fingerprint setup offers Touch ID and enrols with no hand step, followed by the first `omarchy update`.
+
+### 9.87 The installer with Touch ID (OMS-28, 2026-11-20)
+- **Built on the Mac** by `build/oms28/build-installer.sh` (log `build/oms28/build-installer.log`), from the `work/omi-oms24` checkout. Nothing has changed `patches/j616c-installer.patch` since OMS-24.
+  - **Payload check:** `mac-image-check payload edge` in the VM: "ok - the edge mac image payload meets the contract". As in 9.29, the checker refuses the `-j616c-dev` name, so it ran on a symlink under the standard edge name, with a copy of the metadata naming that file. The derivation's output is root-owned, and `protected_hardlinks` refuses a hard link to it.
+  - **Developer catalog:**
+    - OMS-24's inputs with evidence revision `j616c-dev.20261120` and `latest_version` 2.3.19;
+    - the same engine (`v0.9.2-omarchy.20261116.87a727c96a25`) and J616c metadata (`supported_fw` cut to 26.6.2, as the derivation's metadata hasn't changed since 9.34);
+    - the new payload.
+
+    `make-unsigned-catalog.py --developer`: 36 models, sequence 1795119450, sha256 `e28577df…07aa`. It was signed with the local key and verified against the trust root, with 4 offline artifacts.
+  - **App** 2.3.19 (build 2611192017), `OMARCHY_DEVELOPER_BUILD=1 OMARCHY_OFFLINE_BUILD=1`. Its embedded payload is `23e98f32…8e34`, the derivation's (9.86).
+  - **Package:** `build/oms28/Omarchy-J616c-Developer.pkg`, 4,050,089,112 bytes, sha256 `a2ab4389ce6768b2fbf386bd8891378a16204fc7183494505fe2e6334ce04112`.
+- **Next, Allan's:** remove the current install (OMS-23), install this package, then the Recovery step, first boot and owner setup. Then:
+  - `omarchy-setup-security-fingerprint` should offer Touch ID and enrol with no hand step;
+  - then the first `omarchy update`, then the report.
+
+  A fresh install gets a new volume group, so a new OS identity lane in the enclave. The old Linux enrolment is orphaned, and Touch ID is set up again.
+
+### 9.88 The acceptance install removed, for the Touch ID reinstall (OMS-28, 2026-11-20)
+- Read from macOS first: Omarchy's four partitions after macOS:
+  - `disk0s3`, the 6 GB stub container `disk3`;
+  - `disk0s4`, the ESP, PARTUUID `B2E659A5-FD54-454E-A7BF-75A3FA15D04A`;
+  - `disk0s5`, Boot, `9D4A6C2A-2925-4563-AD03-C63C37147581`;
+  - `disk0s6`, Root, 128.8 GB.
+
+  The ESP's and Boot's PARTUUIDs match AGENTS.md's known-good values.
+- Allan removed them with `diskutil` (OMS-23: the app still can't): `apfs deleteContainer disk3`, then `eraseVolume free none` on `disk0s4`–`s6`. Afterwards `disk0` holds the ISC container (`disk0s1`), macOS (`disk0s2`, 719.8 GB), 274.9 GB free, and macOS Recovery (`disk0s7`).
+- Gone with the root: the soak-test install's hand changes (9.76), and the read-only iBoot System Container image from 9.76. macOS's Touch ID was checked after the Linux enrolment (9.84), so it wasn't needed.
+- Next: install `build/oms28/Omarchy-J616c-Developer.pkg` (9.87).
+
+### 9.89 The fresh install offers Touch ID; the first update asks to replace the boot scripts (OMS-28, OMS-37, 2026-11-20)
+- Allan installed `build/oms28/Omarchy-J616c-Developer.pkg` (9.87) into the freed space, then went through the Recovery step, first boot and owner setup.
+- **Touch ID was offered on the first boot, and enrolled and matched.** No package was installed and no file edited by hand: OMS-28's goal. The image's omarchy-mac `0.2.3-2.1`, libfprint-git `-6` and fprintd carried it.
+- **The first `omarchy update` stopped at a prompt:** replace `asahi-fwextract` with `[omarchy]`'s `aurora-fwextract`? That breaks zero hand steps, and accepting it would have been unsafe:
+  - `aurora-fwextract 0.9.2-1` (omacom-packaged, built 2026-11-17, after 9.33's first update) replaces, conflicts with and provides `asahi-fwextract`, and depends on `aurora-scripts` and `lzfse`.
+  - `aurora-scripts 20261023-1`, also new in `[omarchy]` on 2026-11-17, replaces and conflicts with `asahi-scripts`. The image pins Aurora's `asahi-scripts 20261023-9`.
+  - Compared file by file, omacom's `aurora-scripts` lacks `bootchain.py`, `bootchain_arch.py`, `aurora-stage2-commit`, the Stage 2 trial units and their preset, and `stage2-sign-hook`, and has a different `update-m1n1` and `95-m1n1-install.hook`. Taking it would replace the Stage 2 builder and trial the update policy relies on (OMS-13, OMS-17), and its hook could rebuild `m1n1/boot-ctxr.bin` at once.
+- Allan answered no. The derivation's pin checks didn't catch it: they watch `[aurora]`'s pinned builds and `[omarchy]`'s omarchy-mac and libfprint-git, not a new `[omarchy]` package that replaces a pinned `[aurora]` one.
+- OMS-37 tracks it: `IgnorePkg` for `aurora-scripts` and `aurora-fwextract` (the `m1n1-aurora` precedent), a derivation check for any repo package that replaces or conflicts with a pinned one, and a question to the M team.
+
+### 9.90 After the "no": the update stops, and nothing changed (OMS-37, 2026-11-20)
+- After Allan declined `aurora-fwextract`, pacman asked to remove `asahi-scripts`. That's the conflict `aurora-scripts` brings. Declining that too ended the update.
+- **Read over Tailscale SSH (`dev-machine-mac-2`, the fresh install):** pacman's log shows both attempts stopping at "starting full system upgrade", before any transaction. Nothing was installed or removed, and no hook ran. `asahi-scripts 20261023-9` (Aurora's) and `asahi-fwextract 0.9.2-1` are still installed. Kernel, aura, omarchy-mac `0.2.3-2.1` and libfprint-git `-6` are as installed, with no pacman lock left behind. `IgnorePkg = m1n1-aurora fprintd-aurora`, as the image sets it.
+- **What pulls `aurora-scripts` in:** `[omarchy]`'s `omarchy-mac-boot 20261104-2`. Its only dependency change from the installed `-1` is `asahi-scripts` → `aurora-scripts>=20260127.1`. Aurora's `asahi-scripts` provides only `aurora-stage2-ctxr-slot` and `aurora-stage2-trial`, so it can't satisfy that. `[omarchy]`'s own `aura` and `m1n1-aurora` builds need it too, but the image ignores or outranks them. Only `omarchy-aurora-firmware` depends on `omarchy-mac-boot`, and on any version.
+- **So holding the boot scripts means holding `omarchy-mac-boot` at `20261104-1` as well:** `IgnorePkg` gains `aurora-scripts aurora-fwextract omarchy-mac-boot`. The rest of the pending update (60 packages) goes through. Proposed as a hand fix on the Mac, with a backup of `/etc/pacman.conf` and its undo. The image's version of the fix is OMS-37.
+
+### 9.91 The update with the holds: past the boot scripts, stopped by PipeWire (OMS-37, OMS-38, 2026-11-20)
+- With `IgnorePkg = m1n1-aurora fprintd-aurora aurora-scripts aurora-fwextract omarchy-mac-boot` (9.90), `omarchy update` passed the boot scripts with no prompt:
+  - "ignoring package replacement (asahi-fwextract => aurora-fwextract)";
+  - "ignoring package replacement (fprintd => fprintd-aurora)";
+  - "omarchy-mac-boot: ignoring package upgrade (20261104-1 => 20261104-2)";
+  - omarchy-mac `0.2.3-2.1` and libfprint-git `-6` kept as newer than `[omarchy]`'s.
+- **Then it failed on dependencies:** "installing spandsp (3.1.1-1) breaks dependency 'libspandsp.so=2-64' required by pipewire-audio".
+  - Arch's `[extra]` moved `spandsp` to 3.1.1 (`libspandsp.so=4`) and rebuilt PipeWire as `1:1.6.11-2`.
+  - The installed PipeWire set is `[extra]`'s `1:1.6.11-1`, which needs `libspandsp.so=2`.
+  - `[aurora]`, first in pacman.conf, carries `pipewire-audio 1:1.6.10-1.6`, so pacman never offers `[extra]`'s rebuild, but takes `spandsp` from `[extra]`.
+
+  This is the collision the package audit predicted (OMS-18). It's unrelated to Touch ID or the boot scripts. OMS-38 tracks it.
+- **Proposed hand fix for the soak-test Mac:** hold `spandsp` at 0.0.6 too. It leaves the working audio stack exactly as installed, and nothing in the pending update needs `spandsp` 3. The alternative, pulling `[extra]`'s PipeWire `1.6.11-2` explicitly, changes the audio packages, so it waits for OMS-38's decision.
+
+### 9.92 The video encoder admits its 27.2 firmware: device 25 in the new table (OMS-48, OMS-4, 2026-11-29)
 - **Correction to 9.60 and 9.63:** `apple-ave` is the video *encoder*. Hardware decode is the AVD
   (`apple-avd`) and works on 27.2 (9.66). Checked again today on the `1.2` soak: ffmpeg decoded a
   1080p H.264 clip through VA-API on `/dev/video12 [avd]`, 90 of 90 frames, 0 decode errors, with
