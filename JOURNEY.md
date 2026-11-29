@@ -1686,3 +1686,11 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   sink is back, the speakers play, and no unit has failed. The durable fix belongs in `omarchy-mac`,
   for any card with the control, before edge's kernel moves past #3479.
 - #3496 force-pushed to `0d298aa`, description replaced (head run, regression check), marked ready.
+- **The durable speaker fix, tested:** `omarchy-mac` change on omarchy-mac-pkgs branch
+  `speaker-volume-unlock-selection` (`a4b2a48`, not pushed): `/usr/lib/omarchy-mac/select-speaker-volume-unlock`
+  (platform check, then writes "Speaker Volume Unlock" only on cards with "Speaker Protection
+  Interface") run by a speakersafetyd drop-in, `ExecStartPre=-+`. CI image: omarchy-mac 153 ok
+  (new test; it fails if the helper writes to every card), omarchy-mac-boot 309, integration 61.
+  On the Mac, the two files installed in place of the hand drop-in, then a reboot (fresh bind) on
+  `7.3.0-1-1.2-ARCH`: the helper ran as root and exited 0, speakersafetyd active, no "Volume Unlock
+  refused", speakers play, 0 failed units.
