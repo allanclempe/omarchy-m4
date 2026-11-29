@@ -1700,3 +1700,4 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   `/etc/systemd/system/speakersafetyd.service.d/60-omarchy-mac-volume-unlock.conf`). Delete both
   before an `omarchy-mac` release with #210 is installed (pacman refuses the unowned helper). Back to
   `1.1`: `sudo pacman -U ~/build/oms30/k11/*.pkg.tar.zst`, then reboot.
+- **`omarchy update` on the soak** (2026-11-29 11:00): `omarchy-dev` to `4.0.0.r8591`, all green; the holds kept kernel `1.2`, aquamarine `1.4`, Hyprland `9.2`, and #209's packages stayed. After the reboot: 32-core GPU image admitted, greetd and speakersafetyd active, 0 failed units, no core dumps.
