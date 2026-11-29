@@ -1,8 +1,8 @@
 diff --git a/drivers/media/platform/apple/ave/ave-abi-test.c b/drivers/media/platform/apple/ave/ave-abi-test.c
-index d81fbc5db49c..69dd34b2d2de 100644
+index d81fbc5db49c..bdf961c49acb 100644
 --- a/drivers/media/platform/apple/ave/ave-abi-test.c
 +++ b/drivers/media/platform/apple/ave/ave-abi-test.c
-@@ -1633,6 +1633,50 @@ static void ave_t8112_26b123_build(struct kunit *test)
+@@ -1633,6 +1633,49 @@ static void ave_t8112_26b123_build(struct kunit *test)
  			    &ave_layout_6070_11_1);
  }
  
@@ -33,7 +33,6 @@ index d81fbc5db49c..69dd34b2d2de 100644
 +	KUNIT_EXPECT_EQ(test, ave_t6041.boot_device_id, 27U);
 +	KUNIT_EXPECT_EQ(test, n->boot_device_id, 25U);
 +	KUNIT_EXPECT_EQ(test, n->device_type, 25U);
-+	KUNIT_EXPECT_EQ(test, n->device_type, ave_t6041.device_type);
 +	KUNIT_EXPECT_EQ(test, n->boot_arg_value, ave_t6041.boot_arg_value);
 +	KUNIT_EXPECT_EQ(test, n->timebase_multiplier, 1U);
 +	KUNIT_EXPECT_EQ(test, n->vcbar_mask, ave_t6041.vcbar_mask);
@@ -53,7 +52,7 @@ index d81fbc5db49c..69dd34b2d2de 100644
  /*
   * HEVC B flag with a PPS whose num_extra_slice_header_bits is 2. The PPS
   * comes with the IDR access unit; the B slice after it has two extra bits
-@@ -1949,6 +1993,7 @@ static struct kunit_case ave_abi_cases[] = {
+@@ -1949,6 +1992,7 @@ static struct kunit_case ave_abi_cases[] = {
  	KUNIT_CASE(ave_m3_probe_only),
  	KUNIT_CASE(ave_26b123_layout),
  	KUNIT_CASE(ave_t8112_26b123_build),
@@ -62,23 +61,26 @@ index d81fbc5db49c..69dd34b2d2de 100644
  	KUNIT_CASE(ave_t8103_26b123_build),
  	KUNIT_CASE(ave_t8103_cpu_dart_filter),
 diff --git a/drivers/media/platform/apple/ave/ave-drv.c b/drivers/media/platform/apple/ave/ave-drv.c
-index 08bf915794ff..90f56fdf5967 100644
+index 08bf915794ff..36b46ac63475 100644
 --- a/drivers/media/platform/apple/ave/ave-drv.c
 +++ b/drivers/media/platform/apple/ave/ave-drv.c
-@@ -155,6 +155,35 @@ const struct ave_variant ave_t8103 = {
+@@ -155,6 +155,38 @@ const struct ave_variant ave_t8103 = {
  	.boot_qualified = true,
  };
  
 +/*
 + * The M4 Max with the macOS 27.2 (26B123) stub, as on the MacBook Pro
 + * (J616c): the bootloader preloads TEXT 0x154000 and DATA 0x130000, the M4
-+ * Max's build of the firmware the M4 runs on 27.2 (9013.55.1). Its device
-+ * table numbers the chips anew: the target 25G83 boots as device 27 is
-+ * device 25 here, as the M4's target 23 is device 23. So the boot
-+ * configuration names device 25, the handshake keeps type 25, and the
-+ * build speaks the 26B123 command layout. The coprocessor and its start are
-+ * the M4 Pro's. The word at TEXT 0x4224 is zero in the image and the J616c's
-+ * loader leaves it so; a loader that sets it is retried with it zeroed.
++ * Max's build of the firmware the M4 runs on 27.2 (9013.55.1). The build
++ * names its own chip as target 25 (the M4's is 23, the M4 Pro's 24) and maps
++ * every target up to 25 to the same device number, so the boot configuration
++ * names device 25 and the handshake type 25. The 25G83 build named the M4
++ * Max target 26, device 28; ave_t6041 boots it as device 27 all the same.
++ * The build speaks the 26B123 command layout, and the coprocessor and its
++ * start are the M4 Pro's. The word at TEXT 0x4224 is zero in the image and
++ * the J616c's loader leaves it so; a loader that sets it is retried with it
++ * zeroed. Both encoders take this build; only the first (ADT ave0) has run
++ * it, as the loader left the second disabled.
 + */
 +static const struct ave_fw_build ave_t6041_26b123_builds[] = {
 +	{ "26B123", 0x154000, 0x130000, AVE_FW_TEXT_CRC_T6041_26B123, 0x4224 },
@@ -101,7 +103,7 @@ index 08bf915794ff..90f56fdf5967 100644
  /*
   * The M4 Pro (T6040 in the ADT, apple,t6041 in the DT) starts its encoder
   * like the A18 Pro: same coprocessor registers and boot sequence, its own
-@@ -180,6 +209,7 @@ const struct ave_variant ave_t6041 = {
+@@ -180,6 +212,7 @@ const struct ave_variant ave_t6041 = {
  	.device_type = 25,
  	.lfs_ref_scale = 2,
  	.boot_qualified = true,

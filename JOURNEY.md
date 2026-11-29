@@ -1719,15 +1719,20 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   the M4 runs on 27.2. Aura records `aurora,ave-text-crc32 = 05baded1` in `/chosen`, so the J616c's
   loader leaves the word at TEXT 0x4224 zero. (The M4 Pro's H16S: 0x154000/0x12c000, CRC `416564e5`;
   no M4 Pro here, so left out.)
-- **The device number:** `AVE_TargetID2DevID` in the firmware maps a target to the device the boot
-  configuration names. 25G83 maps target 25 to device 27, so T6041 boots as device 27 with handshake
-  type 25. 26B123 maps every target up to 25 to itself (26 and 27 are invalid), which matches every
-  27.2 entry in `main` (T8132 23/23, T8122 17/17, T8112 12/12, T8103 7/7). So the 27.2 M4 Max build
-  boots as device 25, type 25.
+- **The device number:** each build names its own chip's target in `AVE_DevInfo::Init`, and
+  `AVE_TargetID2DevID` maps that target to the device the boot configuration names. In 26B123 the
+  M4 (H16G), M4 Pro (H16S) and M4 Max (H16C) name targets 23, 24 and 25, and every target up to 25
+  maps to itself (26 and 27 are invalid). So the 27.2 M4 Max build boots as device 25 with handshake
+  type 25, as every 27.2 entry in `main` boots as its own target (T8132 23/23, T8122 17/17, T8112
+  12/12, T8103 7/7). In 25G83 the M4 Max's build named target 26, device 28; `main` boots it as
+  device 27 (the M4 Pro's: target 25) with type 25, which works. The first write-up of this bullet
+  read 25G83's target 25 as the M4 Max's. That was wrong, though it gave the same 25/25; the review
+  on PR #31 caught it (Gemini 4 Neon). An M4 Pro 27.2 entry would need device 24, not 25.
 - **The patch** (`patches/linux-t6041-26b123-ave.patch`, on `main` `5fb37b42`): a T6041 `next_build`
   variant for 0x154000/0x130000 with CRC `05baded1` and boot word 0x4224, device 25, type 25, the
   `26B123` command layout, and a KUnit case. The host tests (`tests/run.py`, `run-input.py`,
-  `run-ipc.py`, `run-recovery.py`) pass. `checkpatch --strict` gives 0 warnings, and its one error is
+  `run-ipc.py`, `run-recovery.py`) pass. The review's fixes after the Mac run changed only the
+  variant's comment and one KUnit assertion (the reasoning above), nothing at runtime. `checkpatch --strict` gives 0 warnings, and its one error is
   the missing `Signed-off-by`, to add before sending. KUnit not run: the AVE options need `ARCH_APPLE`,
   which UML lacks, and there is no arm64 QEMU here.
 - **Built and run on the Mac:** the 9.72 recipe copied to `~/build/oms48/k-ave`, source switched to
