@@ -1727,7 +1727,7 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   12/12, T8103 7/7). In 25G83 the M4 Max's build named target 26, device 28; `main` boots it as
   device 27 (the M4 Pro's: target 25) with type 25, which works. The first write-up of this bullet
   read 25G83's target 25 as the M4 Max's. That was wrong, though it gave the same 25/25; the review
-  on PR #31 caught it (Gemini 4 Neon). An M4 Pro 27.2 entry would need device 24, not 25.
+  on PR #31 caught it. An M4 Pro 27.2 entry would need device 24, not 25.
 - **The patch** (`patches/linux-t6041-26b123-ave.patch`, on `main` `5fb37b42`): a T6041 `next_build`
   variant for 0x154000/0x130000 with CRC `05baded1` and boot word 0x4224, device 25, type 25, the
   `26B123` command layout, and a KUnit case. The host tests (`tests/run.py`, `run-input.py`,
