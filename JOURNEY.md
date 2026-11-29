@@ -1694,3 +1694,4 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   On the Mac, the two files installed in place of the hand drop-in, then a reboot (fresh bind) on
   `7.3.0-1-1.2-ARCH`: the helper ran as root and exited 0, speakersafetyd active, no "Volume Unlock
   refused", speakers play, 0 failed units.
+- Sent as omacom/omarchy-mac-pkgs#210 (2026-11-29), from `allanclempe:speaker-volume-unlock-selection` at `a4b2a48`.
