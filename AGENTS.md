@@ -170,9 +170,15 @@ Known-good values: ESP `nvme0n1p4`, PARTUUID `e137146e-a21b-4886-9c40-b3b147beb2
   with enough context to ask them cold. Move a question to **Answered** when it's settled. That
   file sums up private team discussion, so it stays on this machine: `.gitignore` excludes it.
   Never commit it, and don't quote it in public files.
-- No Claude Code or AI credit lines anywhere: not in files, code comments, commit messages
-  (no `Co-Authored-By` trailer) or PR descriptions. aurora-silicon forbids AI attribution too
-  (its pre-PR checklist, since 2026-11-21: human author and `Signed-off-by` only, checked in CI).
+- **AI: follow each repository's own rules.** Before writing a commit, PR, issue or comment for
+  any repository, read what that repository says about AI and follow it over any tool default:
+  for example its `AGENTS.md`, `CONTRIBUTING.md`, PR template, or the guidelines it links. This one:
+  no Claude Code or AI credit lines anywhere, not in files, code comments, commit messages (no
+  `Co-Authored-By` trailer), PR descriptions or reviews. aurora-silicon: no AI attribution anywhere
+  (aurora-silicon/agent-guidelines' pre-PR checklist and `policy/pr-structure.md`): human author and
+  human `Signed-off-by` only, checked in CI. Its IP policy (`policy/ip-and-tainted-data.md`) also
+  keeps Apple's material out of public text: no disassembly, no Apple symbol names beyond what is
+  needed to interoperate. Justify a value from our own traces, the ADT and hardware runs.
   Its PRs target `main` from a `fix/` or `feat/` branch and follow its PR structure
   (`What`/`Tested`/`Risk`/`Not yet`); see aurora-silicon/agent-guidelines.
 
