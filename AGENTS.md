@@ -58,6 +58,9 @@ row below. A task whose fix lives only on the Mac isn't done.
 - `j616c-boot-fix.html` is the team write-up: root causes, test log, asks per team.
 - `tools/wifi-reload-timing.sh` times Wi-Fi's rejoin after a `brcmfmac` reload, plain and with the
   radio off first, and reports whether the unload race hit (JOURNEY 9.26). Run it at the Mac with sudo.
+- `tools/touchid-probe.sh` checks Touch ID's state on the Mac without loading anything. With
+  `--load` it attaches the Secure Enclave read-only (no xART writes, no keybag) and reports how far
+  the driver got (JOURNEY 9.73). Run it at the Mac with sudo, and reboot after `--load`.
 - `tools/esp-overwrite-same-size.py` replaces a same-size file on an unmounted FAT ESP in place.
   macOS 26.7.3 on this Mac can't mount any FAT volume, so this is how Stage 2 got onto the ESP.
 - `tools/derive-j616c-image` turns an edge image into the J616c image. On the OMS-30 branch it
