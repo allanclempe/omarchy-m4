@@ -2028,9 +2028,8 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   variant for 0x154000/0x130000 with CRC `05baded1` and boot word 0x4224, device 25, type 25, the
   `26B123` command layout, and a KUnit case. The host tests (`tests/run.py`, `run-input.py`,
   `run-ipc.py`, `run-recovery.py`) pass. The review's fixes after the Mac run changed only the
-  variant's comment and one KUnit assertion (the reasoning above), nothing at runtime. `checkpatch --strict` gives 0 warnings, and its one error is
-  the missing `Signed-off-by`, to add before sending. KUnit not run: the AVE options need `ARCH_APPLE`,
-  which UML lacks, and there is no arm64 QEMU here.
+  variant's comment and one KUnit assertion (the reasoning above), nothing at runtime. At that point `checkpatch --strict`'s one error was the missing
+  `Signed-off-by`, and KUnit had not run (UML lacks `ARCH_APPLE`); both are settled below.
 - **Built and run on the Mac:** the 9.72 recipe copied to `~/build/oms48/k-ave`, source switched to
   aurora-silicon/linux `5fb37b42` (as a tarball) with the patch in `source`, `pkgrel=1.3`.
   `linux-aurora` sha256 `e8c44849…d384374`, headers `adfb4d1d…6b521b`. Allan installed it with
@@ -2045,7 +2044,33 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   - Against the `1.2` boot: no new kernel error, the two AVE refusal lines gone, 0 failed units, no core
     dumps, speakersafetyd and greetd active, the 32-core GPU image admitted. `ave1` stays disabled, as
     #3304 expects with aura b17.
-- **The Mac stays on `1.3`** with #210's speaker drop-in from 9.72. Back to `1.2`:
-  `sudo pacman -U ~/build/oms30/k3496/*.pkg.tar.xz`, then reboot. Not in the build: the derivation's
-  kernel is still `1.1` (AGENTS.md's row). Next: send the patch to aurora-silicon/linux with Allan's
-  go-ahead.
+- **The upstream version** (2026-11-29, Allan's go-ahead): rebased onto aurora main `c3fbd236`. The
+  comment and commit message now justify each value from our own evidence: the ADT sizes, the CRC the
+  loader records, the 27.2 builds' device numbering and the hardware run. Nothing cites Apple's image,
+  as aurora-silicon's IP policy requires. Human `Signed-off-by`, no AI attribution (AGENTS.md's rule);
+  `checkpatch --strict` 0/0/0. A KUnit comment that named the M4 Pro's 27.2 sizes (known only from
+  the image) now names the M4's, which the driver already has. The commit is allanclempe/linux
+  `07ab25e0`, branch `fix/t6041-ave-26b123`. (`51d9b4b2` on `fix/ave-t6041-26b123` is the same
+  change before that comment.)
+- **KUnit:** `kunit.py run --arch=arm64` with `--kunitconfig=drivers/media/platform/apple/ave`, built
+  with LLVM 18 and run under QEMU on the Mac: 53 of 53 pass, `ave_t6041_26b123_build` included
+  (at `51d9b4b2`, which differs from `07ab25e0` only in that comment).
+- **Run at the head:** `linux-aurora 7.3.0.aurora1-1.4` (`51d9b4b2`) and then `1.5` (`07ab25e0`,
+  sha256 `3b5a9266…206d880`, headers `4ce25135…288c3a82`), the same recipe, installed by Allan. On
+  `1.5`: the same admission line; the same four encodes with the same numbers as on `1.3`; 0 new kernel
+  errors against `1.2`, 0 failed units, no core dumps, speakersafetyd on the J616 profile, greetd
+  active. The encoder's node moves between boots (`/dev/video14` on `1.4`, `/dev/video15` on `1.5`), so
+  a test must find it by name (`apple-ave` in `/sys/class/video4linux/*/name`).
+- **Sent:** aurora-silicon/linux#3596 (2026-11-29), in Aurora's What/Tested/Risk/Not yet form,
+  from `allanclempe:fix/t6041-ave-26b123`. It merges cleanly onto main `1957bb76`; the 10 commits since
+  `c3fbd236` touch nothing in the AVE driver.
+- **In the build:** `tools/derive-j616c-image` ships `1.5` from `PKGS` in place of edge-based `1.1`.
+  Edge's tree (omacom/linux-aurora `3058cc5c`) lacks the driver's `next_build` machinery, so the
+  patch doesn't apply there. It checks the encoder's 27.2 build in `apple-ave.ko` (by its CRC's bytes;
+  it matches in `1.4` and is absent from `1.2`), beside the GPU, ANE and ISP checks, which all hold on
+  aurora main's modules. Aurora main's kernel needs #210's speaker-interface helper, so the image
+  installs it at `/usr/local/lib/omarchy-j616c/` with its own drop-in until an omarchy-mac release
+  ships #210 (new test `tools/tests/select-speaker-volume-unlock-test.sh`). The derivation hasn't run
+  yet: it needs the Mac booted into macOS (9.67).
+- **The Mac stays on `1.5`** with #210's hand-installed helper from 9.72. Back to `1.2`:
+  `sudo pacman -U ~/build/oms30/k3496/*.pkg.tar.xz`, then reboot.

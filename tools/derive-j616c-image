@@ -15,7 +15,7 @@
 #     alias (OMS-4); the titlebars plugin built for edge's Hyprland;
 #   - installs three patched builds from the PKGS input, each pinned by sha256,
 #     and holds them in pacman.conf's IgnorePkg (HOLDS) so omarchy update keeps
-#     them: linux-aurora 7.3.0.aurora1-1.4 (aurora-silicon/linux main
+#     them: linux-aurora 7.3.0.aurora1-1.5 (aurora-silicon/linux main
 #     c3fbd236, which carries #1954, #2233 and #3496, the 32-core J616c's
 #     26B123 GPU image, plus patches/linux-t6041-26b123-ave.patch, the
 #     encoder's 27.2 firmware; all four checked in its modules; OMS-48);
@@ -99,8 +99,8 @@ declare -A EDGE_PINS=(
 # built for this Hyprland), so omarchy update keeps them until edge carries
 # the fixes; drop each hold with its package.
 declare -A PATCHED=(
-  [linux-aurora]=7.3.0.aurora1-1.4
-  [linux-aurora-headers]=7.3.0.aurora1-1.4
+  [linux-aurora]=7.3.0.aurora1-1.5
+  [linux-aurora-headers]=7.3.0.aurora1-1.5
   [aquamarine]=0.16.0-1.4
   [hyprland]=0.57.2-9.2
   [omarchy-mac-boot]=20261128-0.1
@@ -130,12 +130,12 @@ declare -A PKG_SHA256=(
   [qemu-user-static-binfmt-$QEMU_VERSION-aarch64.pkg.tar.zst]=693bd474721d3c1edc9b96e8677081c4081a932ee925cb3136c5884a8768ab43
   [aurora-userpages-7.3.0.aurora1-41-aarch64.pkg.tar.xz]=4188aeac66a586b210d97e5b35a2edf0ab250939d1221b59bef296db69cd5f68
   # JOURNEY 9.92: edge's linux-aurora recipe and config built natively on the J616c from
-  # allanclempe/linux 51d9b4b2 (aurora-silicon/linux main c3fbd236 plus the encoder patch,
-  # the head of its upstream PR), pkgrel 1.4.
-  [linux-aurora-7.3.0.aurora1-1.4-aarch64.pkg.tar.xz]=0348c71b0f8dd4d2d5827acc4878e159a1db51e35fea8888f68ebb9c44613a53
+  # allanclempe/linux 07ab25e0 (aurora-silicon/linux main c3fbd236 plus the encoder patch,
+  # the head of its upstream PR), pkgrel 1.5.
+  [linux-aurora-7.3.0.aurora1-1.5-aarch64.pkg.tar.xz]=3b5a92665511850fe5c878fbd01653760d9e12f381d66562b7017be18206d880
   # Its headers, from the same build: edge's image ships linux-aurora-headers, which must
   # match the kernel (DKMS), and edge's -1 would keep its old module directory.
-  [linux-aurora-headers-7.3.0.aurora1-1.4-aarch64.pkg.tar.xz]=eb32d8241885629d07a86cce09671e9dc12da055be4bdab22523b25d8852beeb
+  [linux-aurora-headers-7.3.0.aurora1-1.5-aarch64.pkg.tar.xz]=4ce25135c8e4a8a3a6c24cf40dc879962eaa370d3c0174f5d90df9ce288c3a82
   # JOURNEY 9.64: built natively on the J616c from the edge recipes plus the patches.
   [aquamarine-0.16.0-1.4-aarch64.pkg.tar.xz]=5d52ab0ce1aa42e3210163885e2f32017e0c164a55cad6fe3d862db3d6dd237b
   [hyprland-0.57.2-9.2-aarch64.pkg.tar.xz]=bf3b315315da783e3f6fccab0e348ae7e593c4cf0a1a2501426a9ed504beab64
@@ -325,7 +325,7 @@ container() {
     grep -qF 'enable --force greetd.service' "$T/usr/lib/omarchy/mac-first-boot/omarchy-mac-first-boot" ||
       fail "the runtime ships greetd, but omarchy-mac-boot's first boot enables only SDDM (omarchy-mac-pkgs#209)"
   fi
-  # The patched kernel's release (7.3.0-1-1.4-ARCH) differs from edge's, and the upgrade
+  # The patched kernel's release (7.3.0-1-1.5-ARCH) differs from edge's, and the upgrade
   # leaves edge's module directory behind holding only files no package owns (depmod's
   # output). Remove such a directory; one a package still owns stops the build below.
   local mdir owned

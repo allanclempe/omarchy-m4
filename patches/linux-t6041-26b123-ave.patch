@@ -1,5 +1,5 @@
 diff --git a/drivers/media/platform/apple/ave/ave-abi-test.c b/drivers/media/platform/apple/ave/ave-abi-test.c
-index d81fbc5db49c..bdf961c49acb 100644
+index d81fbc5db49c..296f6cba2572 100644
 --- a/drivers/media/platform/apple/ave/ave-abi-test.c
 +++ b/drivers/media/platform/apple/ave/ave-abi-test.c
 @@ -1633,6 +1633,49 @@ static void ave_t8112_26b123_build(struct kunit *test)
@@ -9,7 +9,7 @@ index d81fbc5db49c..bdf961c49acb 100644
 +/*
 + * The M4 Max with the 27.2 stub: its segment sizes select the 27.2 build's
 + * own start (device 25, handshake type 25) and the 26B123 layout; 25G83
-+ * keeps device 27. The M4 Pro's 27.2 sizes stay refused.
++ * keeps device 27. A near miss, the M4's 27.2 sizes, stays refused.
 + */
 +static void ave_t6041_26b123_build(struct kunit *test)
 +{
