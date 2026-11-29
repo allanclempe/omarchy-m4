@@ -2074,3 +2074,18 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   yet: it needs the Mac booted into macOS (9.67).
 - **The Mac stays on `1.5`** with #210's hand-installed helper from 9.72. Back to `1.2`:
   `sudo pacman -U ~/build/oms30/k3496/*.pkg.tar.xz`, then reboot.
+
+### 9.93 Lid-close suspend: the display fails to suspend, and the Mac didn't resume (OMS-53, 2026-11-29)
+- **What happened:** during an omarchy-m-test run on `1.5` (9.92), Allan closed the lid for a 10-minute
+  battery test, and the Mac didn't come back; he powered it off. It was the first suspend on any
+  27.2 boot of this install.
+- **The previous boot's journal:** four deep suspends (15:56, 16:04, 16:04:40, 16:05:11), each with a
+  DCP crash (`RTKit: co-processor has crashed`, a different DCP each time, at 16:04 also the AOP),
+  then `apple-drm display-subsystem: PM: dpm_run_callback(): platform_pm_suspend returns -110`, a
+  fallback to s2idle, and an immediate return. The fifth (16:05:41) logged `PM: suspend entry (deep)`
+  and nothing after.
+- **Not the encoder:** with `apple_ave` unloaded (`modprobe -r`; the driver offers no unbind),
+  `systemctl suspend` at 16:31 failed the same way and came back. OMS-48's change is not involved.
+- **Until OMS-53 is settled:** shut down rather than close the lid, and run omarchy-m-test with
+  `--skip sleep`. Next: a baseline on `1.2`, s2idle only, and upstream's T6041 sleep work (#1664
+  merged, #3421 open).
