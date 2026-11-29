@@ -1650,3 +1650,30 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   (hand step), after which pacman and Tailscale worked.
 - Separately, pacman inside owner setup reads the console: an interactive prompt there is invisible
   behind kmscon's screen and stalls setup.
+
+### 9.72 aurora-silicon/linux#3496 run at the head: aurora main plus the 32-core image (OMS-30, 2026-11-29)
+- **Rebased** onto aurora `main` `3a6d1542` (it moved 255 commits; `main` now admits 26B123 twice,
+  once per core layout, but its image list still holds only the 40-core J616C's digest, so the
+  32-core part is still refused). The patch applies unchanged; the review's comment fix (one
+  comment per image) and a commit message quoting `main`'s actual refusal ("unsupported GPU
+  firmware build", "Unsupported GPU firmware image (reported macOS version Some([27, 2, 0]))",
+  ENODEV) are folded in: `0d298aa7` on `allanclempe/linux` branch
+  `test/t6041-26b123-32core-main`. The PR branch still has `1afe55d`.
+- **Built** natively on the Mac with edge's `linux-aurora` recipe and config, source switched to
+  that commit (as a tarball), `pkgrel=1.2`: `linux-aurora` sha256 `29dbb77c…f5b6`, headers
+  `127777c6…880e`, kernel `7.3.0-1-1.2-ARCH`. `main`'s new bindgen check warns that the recipe's
+  `bindgen-kernel.py` does not preserve empty-struct alignment; the Rust drivers built anyway. The
+  first attempt failed because copying the recipe with `git show` dropped `bindgen-kernel.py`'s
+  executable bit.
+- **Booted** (2026-11-29 10:22): "GPU firmware build: Apple GFX 26B123 for T6041 (normalized
+  loaded image, 32-core J616C)", "GPU firmware: macOS 27.2 (26B123, iBoot mBoot-20457.41.3), 32
+  cores", `[drm] Initialized aurora 1.0.0`, `renderD128`; greetd signed in, Hyprland renders on
+  `card1`, no `mismatched format`, no core dumps. Kernel errors against the `1.1` baseline: none new
+  (the AVE line now prints the segment sizes; the GPU statistics-ring and SEP matching errors are
+  absent).
+- **One failed unit, not from the patch:** `speakersafetyd` panics on every start, "Could not lock
+  elem Speaker Volume Unlock … Operation not permitted", with the kernel's "Speaker Volume Unlock
+  refused: not selected on Speaker Protection Interface". aurora-silicon/linux#3479 (merged) locks
+  the volume only after root selects the protection interface, which Aurora's speakerguardd does
+  (#117) and edge's `speakersafetyd 3.0.0` does not. Edge meets it when its kernel moves past
+  #3479. SELinux: not applicable (Omarchy has none).
