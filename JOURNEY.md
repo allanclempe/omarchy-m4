@@ -2010,23 +2010,20 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   27.2 encoder build for T6041, nor for the M4 Pro. #3304 (merged today) enables T6041's second
   encoder and reads CRCs per node, but admits only 25G83 (TEXT 0x14c000). #3496 (the 32-core GPU
   image, 9.72) is now merged into `main`.
-- **The firmware, from Apple's image:** `Firmware/ave/AppleAVE2FW_H16{C,G,S}.im4p` were read out of the
-  public Mac16,5 27.2 (26B123) IPSW by HTTP range requests, and the 26.6.2 (25G83) `H16C` the same way.
-  They are unwrapped from IM4P to Mach-O, and the CRC is zlib CRC32 of `__TEXT`. The method gives the
-  driver's known CRCs (25G83 H16C `9a080cad`; 26B123 H16G, the M4, `99fc929a`). The M4 Max's 26B123
-  build is encoder **9013.55.1**, `__TEXT` 0x154000 CRC **`05baded1`**, `__DATA` 0x130000, the version
-  the M4 runs on 27.2. Aura records `aurora,ave-text-crc32 = 05baded1` in `/chosen`, so the J616c's
-  loader leaves the word at TEXT 0x4224 zero. (The M4 Pro's H16S: 0x154000/0x12c000, CRC `416564e5`;
-  no M4 Pro here, so left out.)
-- **The device number:** each build names its own chip's target in `AVE_DevInfo::Init`, and
-  `AVE_TargetID2DevID` maps that target to the device the boot configuration names. In 26B123 the
-  M4 (H16G), M4 Pro (H16S) and M4 Max (H16C) name targets 23, 24 and 25, and every target up to 25
-  maps to itself (26 and 27 are invalid). So the 27.2 M4 Max build boots as device 25 with handshake
-  type 25, as every 27.2 entry in `main` boots as its own target (T8132 23/23, T8122 17/17, T8112
-  12/12, T8103 7/7). In 25G83 the M4 Max's build named target 26, device 28; `main` boots it as
-  device 27 (the M4 Pro's: target 25) with type 25, which works. The first write-up of this bullet
-  read 25G83's target 25 as the M4 Max's. That was wrong, though it gave the same 25/25; the review
-  on PR #31 caught it. An M4 Pro 27.2 entry would need device 24, not 25.
+- **The CRC:** computed from the encoder firmware in Apple's public Mac16,5 27.2 (26B123) image,
+  fetched by HTTP range requests and kept privately (none of it is in this repo). The method
+  reproduces the driver's known CRCs (25G83 M4 Max `9a080cad`, 26B123 M4 `99fc929a`). The M4 Max's
+  26B123 build is the firmware version the M4 runs on 27.2: TEXT 0x154000 CRC **`05baded1`**, DATA
+  0x130000. Aura records `aurora,ave-text-crc32 = 05baded1` in `/chosen`, so the J616c's loader
+  leaves the word at TEXT 0x4224 zero; our own trace gives the same CRC. The M4 Pro's build has
+  TEXT 0x154000 and DATA 0x12c000; with no M4 Pro here, it's left out.
+- **The device number:** the 27.2 firmware numbers the M4, M4 Pro and M4 Max chips 23, 24 and 25,
+  and boots each as the device of the same number, as every 27.2 entry in `main` does (T8132 23/23,
+  T8122 17/17, T8112 12/12, T8103 7/7). So the M4 Max's build boots as device 25 with handshake
+  type 25. In 25G83 the M4 Max was chip 26, device 28; `main` boots it as device 27 (the M4 Pro's)
+  with type 25, which works. The first write-up of this bullet got the 25G83 numbers wrong, though
+  it gave the same 25/25; the review on PR #31 caught it. An M4 Pro 27.2 entry would need device 24.
+  The upstream patch justifies 25 from the 27.2 builds' pattern and the hardware run alone.
 - **The patch** (`patches/linux-t6041-26b123-ave.patch`, on `main` `5fb37b42`): a T6041 `next_build`
   variant for 0x154000/0x130000 with CRC `05baded1` and boot word 0x4224, device 25, type 25, the
   `26B123` command layout, and a KUnit case. The host tests (`tests/run.py`, `run-input.py`,

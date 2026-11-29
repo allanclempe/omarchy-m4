@@ -61,26 +61,25 @@ index d81fbc5db49c..bdf961c49acb 100644
  	KUNIT_CASE(ave_t8103_26b123_build),
  	KUNIT_CASE(ave_t8103_cpu_dart_filter),
 diff --git a/drivers/media/platform/apple/ave/ave-drv.c b/drivers/media/platform/apple/ave/ave-drv.c
-index 08bf915794ff..36b46ac63475 100644
+index 08bf915794ff..c0f6dd664f0d 100644
 --- a/drivers/media/platform/apple/ave/ave-drv.c
 +++ b/drivers/media/platform/apple/ave/ave-drv.c
-@@ -155,6 +155,38 @@ const struct ave_variant ave_t8103 = {
+@@ -155,6 +155,37 @@ const struct ave_variant ave_t8103 = {
  	.boot_qualified = true,
  };
  
 +/*
 + * The M4 Max with the macOS 27.2 (26B123) stub, as on the MacBook Pro
-+ * (J616c): the bootloader preloads TEXT 0x154000 and DATA 0x130000, the M4
-+ * Max's build of the firmware the M4 runs on 27.2 (9013.55.1). The build
-+ * names its own chip as target 25 (the M4's is 23, the M4 Pro's 24) and maps
-+ * every target up to 25 to the same device number, so the boot configuration
-+ * names device 25 and the handshake type 25. The 25G83 build named the M4
-+ * Max target 26, device 28; ave_t6041 boots it as device 27 all the same.
-+ * The build speaks the 26B123 command layout, and the coprocessor and its
-+ * start are the M4 Pro's. The word at TEXT 0x4224 is zero in the image and
-+ * the J616c's loader leaves it so; a loader that sets it is retried with it
-+ * zeroed. Both encoders take this build; only the first (ADT ave0) has run
-+ * it, as the loader left the second disabled.
++ * (J616c): the bootloader preloads TEXT 0x154000 and DATA 0x130000 (ADT
++ * segment-ranges) and records TEXT CRC 05baded1. It is the M4 Max's build
++ * of the firmware version the M4 runs on 27.2, and it starts as the other
++ * 27.2 builds do: the boot configuration names the same device number as
++ * the handshake type, here 25, and it speaks the 26B123 command layout. The
++ * 25G83 start (device 27) does not apply to it. The coprocessor and its
++ * start are the M4 Pro's. The word at TEXT 0x4224 is left zero by the
++ * J616c's loader; a loader that sets it is retried with it zeroed. Both
++ * encoders take this build; only the first (ADT ave0) has run it, as the
++ * loader leaves the second disabled.
 + */
 +static const struct ave_fw_build ave_t6041_26b123_builds[] = {
 +	{ "26B123", 0x154000, 0x130000, AVE_FW_TEXT_CRC_T6041_26B123, 0x4224 },
@@ -103,7 +102,7 @@ index 08bf915794ff..36b46ac63475 100644
  /*
   * The M4 Pro (T6040 in the ADT, apple,t6041 in the DT) starts its encoder
   * like the A18 Pro: same coprocessor registers and boot sequence, its own
-@@ -180,6 +212,7 @@ const struct ave_variant ave_t6041 = {
+@@ -180,6 +211,7 @@ const struct ave_variant ave_t6041 = {
  	.device_type = 25,
  	.lfs_ref_scale = 2,
  	.boot_qualified = true,
@@ -112,14 +111,14 @@ index 08bf915794ff..36b46ac63475 100644
  
  /*
 diff --git a/drivers/media/platform/apple/ave/ave-fw.c b/drivers/media/platform/apple/ave/ave-fw.c
-index 9eb4ca123968..617d60183431 100644
+index 9eb4ca123968..7d10df6e0f09 100644
 --- a/drivers/media/platform/apple/ave/ave-fw.c
 +++ b/drivers/media/platform/apple/ave/ave-fw.c
 @@ -40,6 +40,7 @@ static const u32 ave_known_text_crc[] = {
  	0x69c54454, /* encoder firmware 9003.78.0 (macOS 26.0.x) */
  	AVE_FW_TEXT_CRC_T6040_25G83, /* encoder firmware 9003.78.0 / T6040 */
  	AVE_FW_TEXT_CRC_T6041_25G83, /* encoder firmware 9003.78.0 / M4 Max */
-+	AVE_FW_TEXT_CRC_T6041_26B123, /* encoder firmware 9013.55.1, macOS 27.2 26B123 / M4 Max */
++	AVE_FW_TEXT_CRC_T6041_26B123, /* encoder firmware macOS 27.2 26B123 / M4 Max */
  	AVE_FW_TEXT_CRC_T6050_26A428, /* encoder firmware macOS 27.0 26A428 / T6050 */
  	AVE_FW_TEXT_CRC_T6050_26C5035, /* encoder firmware macOS 27.3 26C5035r / T6050 */
  	AVE_FW_TEXT_CRC_T6050_26B8125, /* encoder firmware macOS 27.2 26B8125 / T6050 */
@@ -136,7 +135,7 @@ index e2e03c86cf79..17bd3579dd17 100644
  	    crc == AVE_FW_TEXT_CRC_T8112_26B123 ||
  	    crc == AVE_FW_TEXT_CRC_T8103_26B123)
 diff --git a/drivers/media/platform/apple/ave/ave.h b/drivers/media/platform/apple/ave/ave.h
-index b4d51c9628c0..97b9100349c2 100644
+index b4d51c9628c0..98a378a360d7 100644
 --- a/drivers/media/platform/apple/ave/ave.h
 +++ b/drivers/media/platform/apple/ave/ave.h
 @@ -182,6 +182,12 @@ enum ave_opcode {
@@ -144,9 +143,9 @@ index b4d51c9628c0..97b9100349c2 100644
   */
  #define AVE_FW_TEXT_CRC_T6041_25G83 0x9a080cad
 +/*
-+ * The M4 Max build of encoder firmware 9013.55.1, as the macOS 27.2 (26B123)
-+ * stub preloads it: TEXT 0x154000, DATA 0x130000. The CRC of the image's
-+ * TEXT, whose word at 0x4224 is zero; the J616c's loader leaves it zero.
++ * The M4 Max build preloaded by the macOS 27.2 (26B123) stub: TEXT 0x154000,
++ * DATA 0x130000. The J616c's loader records this CRC, with the word at
++ * TEXT 0x4224 zero.
 + */
 +#define AVE_FW_TEXT_CRC_T6041_26B123 0x05baded1
  #define AVE_FW_TEXT_CRC_T6050_26A428 0x87279429

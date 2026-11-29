@@ -15,10 +15,10 @@
 #     alias (OMS-4); the titlebars plugin built for edge's Hyprland;
 #   - installs three patched builds from the PKGS input, each pinned by sha256,
 #     and holds them in pacman.conf's IgnorePkg (HOLDS) so omarchy update keeps
-#     them: linux-aurora 7.3.0.aurora1-1.1 (edge's, omacom/linux-aurora
-#     3058cc5c, which carries aurora-silicon/linux#1954 and #2233, plus
-#     patches/linux-t6041-26b123-32core.patch, without which the 32-core
-#     J616c's GPU never starts on 27.2; all three checked in its modules);
+#     them: linux-aurora 7.3.0.aurora1-1.4 (aurora-silicon/linux main
+#     c3fbd236, which carries #1954, #2233 and #3496, the 32-core J616c's
+#     26B123 GPU image, plus patches/linux-t6041-26b123-ave.patch, the
+#     encoder's 27.2 firmware; all four checked in its modules; OMS-48);
 #     aquamarine 0.16.0-1.4 (edge's 1.2 plus omarchy-pkgs#2739's alpha-variant
 #     scanout fallback: on firmware 27 the T6041 primary plane offers no
 #     XRGB8888, and stock aquamarine makes Hyprland crash-loop); and hyprland
@@ -99,8 +99,8 @@ declare -A EDGE_PINS=(
 # built for this Hyprland), so omarchy update keeps them until edge carries
 # the fixes; drop each hold with its package.
 declare -A PATCHED=(
-  [linux-aurora]=7.3.0.aurora1-1.1
-  [linux-aurora-headers]=7.3.0.aurora1-1.1
+  [linux-aurora]=7.3.0.aurora1-1.4
+  [linux-aurora-headers]=7.3.0.aurora1-1.4
   [aquamarine]=0.16.0-1.4
   [hyprland]=0.57.2-9.2
   [omarchy-mac-boot]=20261128-0.1
@@ -129,11 +129,13 @@ declare -A PKG_SHA256=(
   [qemu-user-static-$QEMU_VERSION-aarch64.pkg.tar.zst]=544e83b4586d99a56a5875b0de1e559750a14ab49d7056bc01a03daa94456fca
   [qemu-user-static-binfmt-$QEMU_VERSION-aarch64.pkg.tar.zst]=693bd474721d3c1edc9b96e8677081c4081a932ee925cb3136c5884a8768ab43
   [aurora-userpages-7.3.0.aurora1-41-aarch64.pkg.tar.xz]=4188aeac66a586b210d97e5b35a2edf0ab250939d1221b59bef296db69cd5f68
-  # JOURNEY 9.60: omarchy-pkgs' linux-aurora PKGBUILD with the GPU patch, pkgrel 1.1.
-  [linux-aurora-7.3.0.aurora1-1.1-aarch64.pkg.tar.zst]=005928fe711a8f0d06ef97093a2c253ca4fbabe092194491a60aaccf1823b954
+  # JOURNEY 9.92: edge's linux-aurora recipe and config built natively on the J616c from
+  # allanclempe/linux 51d9b4b2 (aurora-silicon/linux main c3fbd236 plus the encoder patch,
+  # the head of its upstream PR), pkgrel 1.4.
+  [linux-aurora-7.3.0.aurora1-1.4-aarch64.pkg.tar.xz]=0348c71b0f8dd4d2d5827acc4878e159a1db51e35fea8888f68ebb9c44613a53
   # Its headers, from the same build: edge's image ships linux-aurora-headers, which must
   # match the kernel (DKMS), and edge's -1 would keep its old module directory.
-  [linux-aurora-headers-7.3.0.aurora1-1.1-aarch64.pkg.tar.zst]=f6495f242f49f0456905cc819372945f318a41a98eafeafa046643ed30e3b458
+  [linux-aurora-headers-7.3.0.aurora1-1.4-aarch64.pkg.tar.xz]=eb32d8241885629d07a86cce09671e9dc12da055be4bdab22523b25d8852beeb
   # JOURNEY 9.64: built natively on the J616c from the edge recipes plus the patches.
   [aquamarine-0.16.0-1.4-aarch64.pkg.tar.xz]=5d52ab0ce1aa42e3210163885e2f32017e0c164a55cad6fe3d862db3d6dd237b
   [hyprland-0.57.2-9.2-aarch64.pkg.tar.xz]=bf3b315315da783e3f6fccab0e348ae7e593c4cf0a1a2501426a9ed504beab64
@@ -216,7 +218,7 @@ module_has() {
     *.xz) xz -dc "$file" ;;
     *.gz) gzip -dc "$file" ;;
     *) cat "$file" ;;
-  esac | grep -acF -- "$3" | grep -qv "^0$"
+  esac | LC_ALL=C grep -acF -- "$3" | grep -qv "^0$"
 }
 
 container() {
@@ -323,7 +325,7 @@ container() {
     grep -qF 'enable --force greetd.service' "$T/usr/lib/omarchy/mac-first-boot/omarchy-mac-first-boot" ||
       fail "the runtime ships greetd, but omarchy-mac-boot's first boot enables only SDDM (omarchy-mac-pkgs#209)"
   fi
-  # The patched kernel's release (7.3.0-1-1.1-ARCH) differs from edge's, and the upgrade
+  # The patched kernel's release (7.3.0-1-1.4-ARCH) differs from edge's, and the upgrade
   # leaves edge's module directory behind holding only files no package owns (depmod's
   # output). Remove such a directory; one a package still owns stops the build below.
   local mdir owned
@@ -361,8 +363,11 @@ container() {
   module_has "$kver" drivers/media/platform/apple/isp/apple-isp isp_setfile_snf_radial ||
     fail "the kernel's ISP driver has no computed noise filter: it predates aurora-silicon/linux#2233"
   module_has "$kver" drivers/gpu/drm/asahi/aurora "26B123 for T6041 (normalized loaded image, 32-core J616C)" ||
-    fail "the kernel's GPU driver does not admit the 32-core J616c's 26B123 image (patches/linux-t6041-26b123-32core.patch)"
-  log "kernel $kver, with linux#1954, #2233 and the 32-core J616c's 26B123 GPU image"
+    fail "the kernel's GPU driver does not admit the 32-core J616c's 26B123 image (aurora-silicon/linux#3496)"
+  # The encoder's 27.2 build, by its TEXT CRC 05baded1 as the module stores it (little endian).
+  module_has "$kver" drivers/media/platform/apple/ave/apple-ave $'\xd1\xde\xba\x05' ||
+    fail "the kernel's encoder driver does not admit the J616c's 27.2 firmware (patches/linux-t6041-26b123-ave.patch)"
+  log "kernel $kver, with linux#1954, #2233, the 32-core J616c's 26B123 GPU image and the encoder's 27.2 build"
 
   log "checking the audio stack and starting speakersafetyd on the J616"
   grep -q '^\[Speaker/' "$T/usr/share/speakersafetyd/apple/j616.conf" 2>/dev/null ||
@@ -371,6 +376,18 @@ container() {
     [[ -s $T/usr/share/asahi-audio/j616/$p ]] || fail "aurora-audio has no J616 $p (asahi-audio/j616)"
   done
   install -D -m 0644 /tools/image/96-speakersafetyd-j616.rules "$T/etc/udev/rules.d/96-speakersafetyd-j616.rules"
+  # The kernel (since aurora-silicon/linux#3479) needs root to select the speaker interface
+  # before speakersafetyd may lock the volume; without it the daemon panics on every start.
+  # omacom/omarchy-mac-pkgs#210 does this in omarchy-mac; until a release ships it, the
+  # image carries its helper at a path no package owns (OMS-48, JOURNEY 9.72).
+  [[ -x $T/usr/bin/amixer ]] || fail "the image has no amixer for the speaker interface helper"
+  install -D -m 0755 /tools/image/select-speaker-volume-unlock \
+    "$T/usr/local/lib/omarchy-j616c/select-speaker-volume-unlock"
+  install -D -m 0644 /tools/image/60-j616c-speaker-volume-unlock.conf \
+    "$T/etc/systemd/system/speakersafetyd.service.d/60-j616c-speaker-volume-unlock.conf"
+  if [[ -f $T/usr/lib/omarchy-mac/select-speaker-volume-unlock ]]; then
+    log "note: omarchy-mac now ships select-speaker-volume-unlock (#210); the image's copy can go"
+  fi
   # If speakersafetyd's own rule ever starts it for the J616, this file is redundant.
   if grep -Eq '^KERNEL==.*ATTRS\{id\}=="AppleJ616".*SYSTEMD_WANTS' "$T/usr/lib/udev/rules.d/95-speakersafetyd.rules" 2>/dev/null; then
     log "note: speakersafetyd's own rule now starts it for AppleJ616; 96-speakersafetyd-j616.rules can go"
