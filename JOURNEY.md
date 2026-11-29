@@ -1701,3 +1701,50 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   before an `omarchy-mac` release with #210 is installed (pacman refuses the unowned helper). Back to
   `1.1`: `sudo pacman -U ~/build/oms30/k11/*.pkg.tar.zst`, then reboot.
 - **`omarchy update` on the soak** (2026-11-29 11:00): `omarchy-dev` to `4.0.0.r8591`, all green; the holds kept kernel `1.2`, aquamarine `1.4`, Hyprland `9.2`, and #209's packages stayed. After the reboot: 32-core GPU image admitted, greetd and speakersafetyd active, 0 failed units, no core dumps.
+
+### 9.73 The video encoder admits its 27.2 firmware: device 25 in the new table (OMS-48, OMS-4, 2026-11-29)
+- **Correction to 9.60 and 9.63:** `apple-ave` is the video *encoder*. Hardware decode is the AVD
+  (`apple-avd`) and works on 27.2 (9.66). Checked again today on the `1.2` soak: ffmpeg decoded a
+  1080p H.264 clip through VA-API on `/dev/video12 [avd]`, 90 of 90 frames, 0 decode errors, with
+  Omarchy's own `libva-v4l2_request-avd 1.3.r11.r169.gc653eaa-2`. OMS-4 is closed.
+- **Nobody upstream had it:** aurora-silicon/linux `main` (`5fb37b42`) and its open PRs admit no
+  27.2 encoder build for T6041, nor for the M4 Pro. #3304 (merged today) enables T6041's second
+  encoder and reads CRCs per node, but admits only 25G83 (TEXT 0x14c000). #3496 (the 32-core GPU
+  image, 9.72) is now merged into `main`.
+- **The firmware, from Apple's image:** `Firmware/ave/AppleAVE2FW_H16{C,G,S}.im4p` were read out of the
+  public Mac16,5 27.2 (26B123) IPSW by HTTP range requests, and the 26.6.2 (25G83) `H16C` the same way.
+  They are unwrapped from IM4P to Mach-O, and the CRC is zlib CRC32 of `__TEXT`. The method gives the
+  driver's known CRCs (25G83 H16C `9a080cad`; 26B123 H16G, the M4, `99fc929a`). The M4 Max's 26B123
+  build is encoder **9013.55.1**, `__TEXT` 0x154000 CRC **`05baded1`**, `__DATA` 0x130000, the version
+  the M4 runs on 27.2. Aura records `aurora,ave-text-crc32 = 05baded1` in `/chosen`, so the J616c's
+  loader leaves the word at TEXT 0x4224 zero. (The M4 Pro's H16S: 0x154000/0x12c000, CRC `416564e5`;
+  no M4 Pro here, so left out.)
+- **The device number:** `AVE_TargetID2DevID` in the firmware maps a target to the device the boot
+  configuration names. 25G83 maps target 25 to device 27, so T6041 boots as device 27 with handshake
+  type 25. 26B123 maps every target up to 25 to itself (26 and 27 are invalid), which matches every
+  27.2 entry in `main` (T8132 23/23, T8122 17/17, T8112 12/12, T8103 7/7). So the 27.2 M4 Max build
+  boots as device 25, type 25.
+- **The patch** (`patches/linux-t6041-26b123-ave.patch`, on `main` `5fb37b42`): a T6041 `next_build`
+  variant for 0x154000/0x130000 with CRC `05baded1` and boot word 0x4224, device 25, type 25, the
+  `26B123` command layout, and a KUnit case. The host tests (`tests/run.py`, `run-input.py`,
+  `run-ipc.py`, `run-recovery.py`) pass. `checkpatch --strict` gives 0 warnings, and its one error is
+  the missing `Signed-off-by`, to add before sending. KUnit not run: the AVE options need `ARCH_APPLE`,
+  which UML lacks, and there is no arm64 QEMU here.
+- **Built and run on the Mac:** the 9.72 recipe copied to `~/build/oms48/k-ave`, source switched to
+  aurora-silicon/linux `5fb37b42` (as a tarball) with the patch in `source`, `pkgrel=1.3`.
+  `linux-aurora` sha256 `e8c44849…d384374`, headers `adfb4d1d…6b521b`. Allan installed it with
+  `pacman -U` and rebooted into `7.3.0-1-1.3-ARCH`:
+  - `apple-ave 283100000.video-codec: firmware build 26B123 (TEXT 0x154000 CRC 05baded1, DATA 0x130000)`,
+    `/dev/video14`; the firmware starts on the first encode with device 25, and the DARTs show 0 unsafe
+    streams before and after.
+  - 1080p30 testsrc2 clips, 60 frames each, all decoding with no error, PSNR per frame against the
+    source: ffmpeg `h264_v4l2m2m` (Main) average 45.2 dB, min 42.5; `hevc_v4l2m2m` (Main) 46.3/44.4;
+    `v4l2-ctl` with `video_b_frames=3` (3 I, 15 P, 42 B), H.264 45.6/42.5 and HEVC 46.5/44.4.
+    ffmpeg's wrapper ignores `-bf`, so its clips are I and P only.
+  - Against the `1.2` boot: no new kernel error, the two AVE refusal lines gone, 0 failed units, no core
+    dumps, speakersafetyd and greetd active, the 32-core GPU image admitted. `ave1` stays disabled, as
+    #3304 expects with aura b17.
+- **The Mac stays on `1.3`** with #210's speaker drop-in from 9.72. Back to `1.2`:
+  `sudo pacman -U ~/build/oms30/k3496/*.pkg.tar.xz`, then reboot. Not in the build: the derivation's
+  kernel is still `1.1` (AGENTS.md's row). Next: send the patch to aurora-silicon/linux with Allan's
+  go-ahead.
