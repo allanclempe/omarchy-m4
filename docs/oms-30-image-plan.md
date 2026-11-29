@@ -1,5 +1,13 @@
 # OMS-30 image: what goes in
 
+> **Superseded in part (2026-11-29).** This is the plan as written on 2026-11-27. The build that
+> passed differs: the J616c takes upstream's Mach-O Stage 1 path, since kmutil 27.2 wraps a raw
+> Stage 1 as Mach-O (no `raw-ctxr`); the payload's `supported_fw` stays as built, the 27.2 stub
+> coming from the catalog's `installer_data-j616c.json`; the `owner-boot-chain` marker stays; and
+> the build carries a patched kernel (32-core GPU image), aquamarine, Hyprland and kmscon
+> `--no-drm`. JOURNEY 9.58 to 9.72 record what was built and why; AGENTS.md's hand-fix table lists
+> what the build carries.
+
 The image for the J616c reinstall on **macOS 27.2 (26B123)** stub firmware. Done means what
 AGENTS.md says: a fresh install that boots to a working desktop with zero hand steps, through the
 first `omarchy update`. Checked 2026-11-27 against the repositories as published that day.
