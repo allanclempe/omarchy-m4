@@ -2086,6 +2086,11 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   and nothing after.
 - **Not the encoder:** with `apple_ave` unloaded (`modprobe -r`; the driver offers no unbind),
   `systemctl suspend` at 16:31 failed the same way and came back. OMS-48's change is not involved.
+- **The second hang** (16:27 boot, encoder unloaded since 16:31): lid-close suspends at 16:31,
+  16:35:14 and 16:35:43 each crashed a DCP, failed with `-110` and came back. The next, at 16:36:13,
+  logged `Performing sleep operation 'suspend'` and nothing after. Both hangs came on an attempt
+  about 30 s after earlier failed ones, with several DCPs already crashed that boot. A suspend
+  from a clean boot is still to be tried, as is s2idle only.
 - **Until OMS-53 is settled:** shut down rather than close the lid, and run omarchy-m-test with
   `--skip sleep`. Next: a baseline on `1.2`, s2idle only, and upstream's T6041 sleep work (#1664
   merged, #3421 open).
