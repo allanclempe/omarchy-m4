@@ -2154,7 +2154,36 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   `sep_pm_commit_finish()` panics on that on purpose ("SEP SLEEP was sent without a physical
   sleep/wake").
 
-### 9.97 The PMP restarts after a wake, and deep sleep without Touch ID is refused (OMS-53, 2026-11-30)
+### 9.97 An M5 Air needs the same alpha fallback; it goes to hyprwm (OMS-30, 2026-11-30)
+- **The M5:** after the 2026-11-29 edge update, Scott's M5 Air (J815) failed to start Hyprland on
+  some boots, at greetd and in the session, with aquamarine's `format XR24 isn't supported by primary
+  backend`, the J616c's 27.2 failure (9.61). Its primary plane offers no XRGB8888 on any boot
+  (AB4H, AR30, AR24, AB24 and YUV formats), passing or failing. On a passing boot the first scanout
+  buffer is AR24; on a failing one an early property refresh rebuilds the monitor's framebuffers in
+  XR24 and Hyprland aborts in `IFramebuffer::alloc`. So the earlier sign that the boot chain mattered
+  was the intermittency, not the boot chain. With this repo's `aquamarine 0.16.0-1.4` (sha256
+  `5d52ab0c…237b`) and `hyprland 0.57.2-9.2` (sha256 `bf3b3153…beab64`) it passed 6 boots of 6;
+  edge's own stack failed on the first. This contradicts omarchy-pkgs#2956's premise (that the M5
+  no longer needs 0005).
+- **#496's open review point is already fixed in #2739's 0005:** hyprwm/aquamarine#496 (Joshua's
+  original, closed 2026-11-14 by hyprwm's bot because its author is not vouched there) has a P2
+  comment: the DRM.cpp commit checks accept the alpha buffer on every plane. #2739's 0005 accepts it
+  at both checks (`commitState`, `commitAsync`) only through `scanoutAlphaAliasAccepted()`, which
+  requires the plane to lack the opaque format and offer the alpha variant;
+  `tests/ScanoutAlias.cpp` covers a plane with both.
+- **Upstream route:** hyprwm accepts pull requests only from vouched contributors. Scott is, and
+  takes both fixes to hyprwm, crediting their authors: aquamarine from #2739's 0005, and Hyprland's
+  `ensureBufferPresent` fix (`patches/hyprland-alpha-variant-buffer-present.patch`, #3854). The M5
+  result goes on #2739 and #2956.
+- **#3854 rebased:** edge's Hyprland is now `0.57.2-10` (ABI rebuild triggers, #3868), so #3854 moved
+  to `-11`: rebased onto omarchy-pkgs `master` (the patch applied unchanged), `pkgrel=11`, the README
+  naming the M5 Air too; head `f13ad9c7`, still a draft.
+- **When hyprwm's fixes reach edge:** drop the `aquamarine` and `hyprland` pins and the `IgnorePkg`
+  holds on `aquamarine`, `hyprland`, `hyprpm` and `omarchy-hyprland-titlebars` from
+  `tools/derive-j616c-image`, close #3854 if hyprwm's Hyprland fix lands first, and update the
+  aquamarine and Hyprland rows in AGENTS.md's hand-fix table.
+
+### 9.98 The PMP restarts after a wake, and deep sleep without Touch ID is refused (OMS-53, 2026-11-30)
 - **The PMP's power words (`1.15`, run A, `pmp_off` off):**
   `before 0x1f0f03ff/0x1f0002ff/0x1f0003ff, at the commit (same), woke 0xf000300/0x1f0002ff/0xf000300,
   restored 0x1f0003ff/0x1f0002ff/0x1f0003ff` (pmp / pms / pms_sram).
@@ -2188,32 +2217,3 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   - A second sleep in one boot, and a lid close.
 - **On the Mac:** `linux-aurora 1.16`, a debug build (stage parameter, holds, PMU notes, PMP
   logging), and Touch ID on. 9.94's `log_buf_len=16M` is still in `/etc/default/grub`.
-
-### 9.97 An M5 Air needs the same alpha fallback; it goes to hyprwm (OMS-30, 2026-11-30)
-- **The M5:** after the 2026-11-29 edge update, Scott's M5 Air (J815) failed to start Hyprland on
-  some boots, at greetd and in the session, with aquamarine's `format XR24 isn't supported by primary
-  backend`, the J616c's 27.2 failure (9.61). Its primary plane offers no XRGB8888 on any boot
-  (AB4H, AR30, AR24, AB24 and YUV formats), passing or failing. On a passing boot the first scanout
-  buffer is AR24; on a failing one an early property refresh rebuilds the monitor's framebuffers in
-  XR24 and Hyprland aborts in `IFramebuffer::alloc`. So the earlier sign that the boot chain mattered
-  was the intermittency, not the boot chain. With this repo's `aquamarine 0.16.0-1.4` (sha256
-  `5d52ab0c…237b`) and `hyprland 0.57.2-9.2` (sha256 `bf3b3153…beab64`) it passed 6 boots of 6;
-  edge's own stack failed on the first. This contradicts omarchy-pkgs#2956's premise (that the M5
-  no longer needs 0005).
-- **#496's open review point is already fixed in #2739's 0005:** hyprwm/aquamarine#496 (Joshua's
-  original, closed 2026-11-14 by hyprwm's bot because its author is not vouched there) has a P2
-  comment: the DRM.cpp commit checks accept the alpha buffer on every plane. #2739's 0005 accepts it
-  at both checks (`commitState`, `commitAsync`) only through `scanoutAlphaAliasAccepted()`, which
-  requires the plane to lack the opaque format and offer the alpha variant;
-  `tests/ScanoutAlias.cpp` covers a plane with both.
-- **Upstream route:** hyprwm accepts pull requests only from vouched contributors. Scott is, and
-  takes both fixes to hyprwm, crediting their authors: aquamarine from #2739's 0005, and Hyprland's
-  `ensureBufferPresent` fix (`patches/hyprland-alpha-variant-buffer-present.patch`, #3854). The M5
-  result goes on #2739 and #2956.
-- **#3854 rebased:** edge's Hyprland is now `0.57.2-10` (ABI rebuild triggers, #3868), so #3854 moved
-  to `-11`: rebased onto omarchy-pkgs `master` (the patch applied unchanged), `pkgrel=11`, the README
-  naming the M5 Air too; head `f13ad9c7`, still a draft.
-- **When hyprwm's fixes reach edge:** drop the `aquamarine` and `hyprland` pins and the `IgnorePkg`
-  holds on `aquamarine`, `hyprland`, `hyprpm` and `omarchy-hyprland-titlebars` from
-  `tools/derive-j616c-image`, close #3854 if hyprwm's Hyprland fix lands first, and update the
-  aquamarine and Hyprland rows in AGENTS.md's hand-fix table.
