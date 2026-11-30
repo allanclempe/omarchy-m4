@@ -28,7 +28,11 @@
 #     kernel's AR24 framebuffer: its DRM backend asks for XRGB8888 and draws
 #     nothing on that plane (omacom/omarchy#20512 does the same on Snapdragon);
 #   - starts speakersafetyd for the J616 speaker card, which speakersafetyd's
-#     own rule doesn't list (tools/image/96-speakersafetyd-j616.rules, OMS-1);
+#     own rule doesn't list (tools/image/96-speakersafetyd-j616.rules, OMS-1),
+#     and installs a WirePlumber jack auto-switch hook so plugging in the
+#     3.5 mm headphone jack selects it even when another sink is stored in
+#     default-nodes (tools/image/99-j616-jack-autoswitch.conf and
+#     j616-jack-autoswitch.lua, OMS-54);
 #   - installs linux-firmware-realtek from [core]: the image ships no linux-firmware
 #     split, so USB-C Ethernet dongles on RTL8153B (and Realtek USB Wi-Fi and
 #     Bluetooth) ran without their firmware (OMS-7);
@@ -377,6 +381,11 @@ container() {
   fi
   # Auto-select the 3.5 mm headphone jack when plugged in, even when another sink
   # is stored in WirePlumber's default-nodes (OMS-54).
+  grep -q 'platform-sound-jack' "$T/usr/share/wireplumber/wireplumber.conf.d/99-asahi-j616.conf" 2>/dev/null ||
+    fail "99-asahi-j616.conf no longer names platform-sound-jack; recheck 99-j616-jack-autoswitch.conf (OMS-54)"
+  wp_ver=$(in_chroot pacman -Q wireplumber 2>/dev/null || true)
+  [[ $wp_ver == "wireplumber 0.5."* ]] ||
+    fail "expected wireplumber 0.5.x for j616-jack-autoswitch.lua, got '${wp_ver:-missing}'"
   install -D -m 0644 /tools/image/99-j616-jack-autoswitch.conf \
     "$T/etc/wireplumber/wireplumber.conf.d/99-j616-jack-autoswitch.conf"
   install -D -m 0644 /tools/image/j616-jack-autoswitch.lua \

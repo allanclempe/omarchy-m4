@@ -25,8 +25,12 @@ log = Log.open_topic ("s-device")
 --   last_avail[bound_id][route_name] = "yes" | "no" | "unknown"
 --   pending_switch[bound_id] = true while waiting for the jack's Audio/Sink
 --     node to appear after a profile switch from "off" to "HiFi".
+-- Reverse map keyed by local WpObject id (device.id), because on
+-- device-removed the proxy is already unbound and device["bound-id"] is
+-- SPA_ID_INVALID (0xffffffff).
 local last_avail = {}
 local pending_switch = {}
+local bound_id_by_obj = {}
 
 local function setDefaultSink (source, node_name)
   if not node_name then
@@ -63,6 +67,9 @@ local function handleDeviceRoutes (source, device, allow_switch)
   local bound_id = tonumber (device ["bound-id"])
   if not bound_id then
     return
+  end
+  if device.id ~= nil then
+    bound_id_by_obj [device.id] = bound_id
   end
 
   local prev_map = last_avail [bound_id]
@@ -141,11 +148,29 @@ SimpleEventHook {
   },
   execute = function (event)
     local device = event:get_subject ()
-    local bound_id = tonumber (device ["bound-id"])
+    local bound_id = bound_id_by_obj [device.id]
+    bound_id_by_obj [device.id] = nil
     if bound_id then
       last_avail [bound_id] = nil
       pending_switch [bound_id] = nil
     end
+  end
+}:register ()
+
+SimpleEventHook {
+  name = "device/j616-jack-autoswitch-metadata",
+  interests = {
+    EventInterest {
+      Constraint { "event.type", "=", "metadata-changed" },
+      Constraint { "metadata.name", "=", "default" },
+      Constraint { "event.subject.key", "=", "default.configured.audio.sink" },
+    },
+  },
+  execute = function (_event)
+    -- If default.configured.audio.sink is changed while a plug-in switch is
+    -- still pending (e.g. user manually picked another sink while the jack card
+    -- stayed on the "off" profile), disarm any stale pending switch.
+    pending_switch = {}
   end
 }:register ()
 

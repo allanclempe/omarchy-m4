@@ -86,8 +86,9 @@ local fake_source = {
   end,
 }
 
-local function make_device(bound_id, autoswitch, routes)
+local function make_device(obj_id, bound_id, autoswitch, routes)
   return {
+    id = obj_id,
     ["bound-id"] = bound_id,
     properties = { ["asahi.jack.autoswitch"] = autoswitch },
     iterate_params = function(_self, _kind)
@@ -124,31 +125,38 @@ end
 assert(loadfile(script_path))()
 
 local JACK_SINK = "alsa_output.platform-sound-jack.HiFi__Headphones__sink"
+local SPA_ID_INVALID = 0xffffffff
 
 -- 1. Startup with jack unplugged: no switch.
-hooks["device/j616-jack-autoswitch-init"](make_event(make_device(56, "true", {
+hooks["device/j616-jack-autoswitch-init"](make_event(make_device(1, 56, "true", {
   { index = 0, name = "[Out] Headphones", direction = "Output", available = "no" },
   { index = 1, name = "[In] Headset", direction = "Input", available = "no" },
 })))
 assert(#metadata_sets == 0, "startup unplugged must not switch")
 
 -- 2. Startup with another jack already plugged in: no switch.
-hooks["device/j616-jack-autoswitch-init"](make_event(make_device(57, "true", {
+hooks["device/j616-jack-autoswitch-init"](make_event(make_device(2, 57, "true", {
   { index = 0, name = "[Out] Headphones", direction = "Output", available = "yes" },
 })))
 assert(#metadata_sets == 0, "startup already plugged in must not switch")
 
 -- 3. Input-only route becoming available must not switch sink.
-hooks["device/j616-jack-autoswitch-route"](make_event(make_device(56, "true", {
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
   { index = 0, name = "[Out] Headphones", direction = "Output", available = "no" },
   { index = 1, name = "[In] Headset", direction = "Input", available = "yes" },
 })))
 assert(#metadata_sets == 0, "input route change must not switch sink")
 
 -- 4. Plug-in on device 56 while profile is still "off" (no sink node yet):
---    arms pending switch, then session-item-added promotes the sink.
-hooks["device/j616-jack-autoswitch-route"](make_event(make_device(56, "true", {
+--    arms pending switch; an intermediate EnumRoute update (e.g. mic route)
+--    keeps it armed until session-item-added promotes the sink.
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
   { index = 0, name = "[Out] Headphones", direction = "Output", available = "yes" },
+  { index = 1, name = "[In] Headset", direction = "Input", available = "no" },
+})))
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
+  { index = 0, name = "[Out] Headphones", direction = "Output", available = "yes" },
+  { index = 1, name = "[In] Headset", direction = "Input", available = "yes" },
 })))
 assert(#metadata_sets == 0, "must wait for sink node when profile was off")
 
@@ -157,40 +165,79 @@ assert(#metadata_sets == 1, "expected 1 default sink promotion")
 assert(metadata_sets[1].key == "default.configured.audio.sink")
 assert(metadata_sets[1].val == '{"name":"' .. JACK_SINK .. '"}')
 
--- 5. A second session-item-added without unplug/replug must not re-promote.
+-- 5. A second session-item-added or repeated EnumRoute while still plugged in
+--    must not re-promote.
 hooks["device/j616-jack-autoswitch-sink"](make_event(make_si(56, JACK_SINK)))
-assert(#metadata_sets == 1, "pending switch must be cleared after promotion")
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
+  { index = 0, name = "[Out] Headphones", direction = "Output", available = "yes" },
+  { index = 1, name = "[In] Headset", direction = "Input", available = "no" },
+})))
+assert(#metadata_sets == 1, "must not re-promote while jack stays plugged in")
 
 -- 6. Unplug then replug when sink node already exists: promotes immediately.
-hooks["device/j616-jack-autoswitch-route"](make_event(make_device(56, "true", {
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
   { index = 0, name = "[Out] Headphones", direction = "Output", available = "no" },
 })))
 active_nodes = {
   { properties = { ["device.id"] = "56", ["node.name"] = JACK_SINK } },
 }
-hooks["device/j616-jack-autoswitch-route"](make_event(make_device(56, "true", {
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
   { index = 0, name = "[Out] Headphones", direction = "Output", available = "yes" },
 })))
 assert(#metadata_sets == 2, "expected immediate promotion when sink already exists")
 assert(metadata_sets[2].val == '{"name":"' .. JACK_SINK .. '"}')
 
--- 7. Device without asahi.jack.autoswitch is ignored.
+-- 7. Unplug while pending_switch is armed (before session-item-added arrives)
+--    disarms it so a late session-item-added does not promote.
 active_nodes = {}
-hooks["device/j616-jack-autoswitch-init"](make_event(make_device(99, nil, {
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
   { index = 0, name = "[Out] Headphones", direction = "Output", available = "no" },
 })))
-hooks["device/j616-jack-autoswitch-route"](make_event(make_device(99, nil, {
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
+  { index = 0, name = "[Out] Headphones", direction = "Output", available = "yes" },
+})))
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
+  { index = 0, name = "[Out] Headphones", direction = "Output", available = "no" },
+})))
+hooks["device/j616-jack-autoswitch-sink"](make_event(make_si(56, JACK_SINK)))
+assert(#metadata_sets == 2, "unplug before sink appears must cancel pending switch")
+
+-- 8. External default.configured.audio.sink change while pending_switch is
+--    armed disarms the stale pending switch.
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
+  { index = 0, name = "[Out] Headphones", direction = "Output", available = "yes" },
+})))
+hooks["device/j616-jack-autoswitch-metadata"](make_event(nil))
+hooks["device/j616-jack-autoswitch-sink"](make_event(make_si(56, JACK_SINK)))
+assert(#metadata_sets == 2, "manual sink selection must disarm stale pending switch")
+
+-- 9. Device without asahi.jack.autoswitch is ignored.
+hooks["device/j616-jack-autoswitch-init"](make_event(make_device(3, 99, nil, {
+  { index = 0, name = "[Out] Headphones", direction = "Output", available = "no" },
+})))
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(3, 99, nil, {
   { index = 0, name = "[Out] Headphones", direction = "Output", available = "yes" },
 })))
 hooks["device/j616-jack-autoswitch-sink"](make_event(make_si(99, "other-sink")))
 assert(#metadata_sets == 2, "device without asahi.jack.autoswitch must be ignored")
 
--- 8. Device removal clears state so a re-added already-plugged device does not switch.
-hooks["device/j616-jack-autoswitch-removed"](make_event(make_device(56, "true", {})))
-hooks["device/j616-jack-autoswitch-route"](make_event(make_device(56, "true", {
+-- 10. Device removal cleans up via local object id even though bound-id is
+--     SPA_ID_INVALID on device-removed, so a recycled bound-id (56) neither
+--     inherits a leaked pending_switch nor a stale "no" last_avail.
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
+  { index = 0, name = "[Out] Headphones", direction = "Output", available = "no" },
+})))
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(1, 56, "true", {
   { index = 0, name = "[Out] Headphones", direction = "Output", available = "yes" },
 })))
-assert(#metadata_sets == 2, "re-added already-plugged device must not switch")
+hooks["device/j616-jack-autoswitch-removed"](make_event(make_device(1, SPA_ID_INVALID, "true", {})))
+hooks["device/j616-jack-autoswitch-sink"](make_event(make_si(56, "unrelated-recycled-sink")))
+assert(#metadata_sets == 2, "removed device must clear pending_switch via device.id")
 
-print("j616-jack-autoswitch-test: all 8 cases passed")
+hooks["device/j616-jack-autoswitch-route"](make_event(make_device(4, 56, "true", {
+  { index = 0, name = "[Out] Headphones", direction = "Output", available = "yes" },
+})))
+assert(#metadata_sets == 2, "re-added already-plugged device on recycled bound-id must not switch")
+
+print("j616-jack-autoswitch-test: all 10 cases passed")
 EOF
