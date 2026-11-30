@@ -2039,5 +2039,22 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
 - **When hyprwm's fixes reach edge:** drop the `aquamarine` and `hyprland` pins and the `IgnorePkg`
   holds on `aquamarine`, `hyprland`, `hyprpm` and `omarchy-hyprland-titlebars` from
   `tools/derive-j616c-image`, and update the aquamarine and Hyprland rows in AGENTS.md's hand-fix
-  table. If edge ships `aquamarine 1.3` and `hyprland -11` first, the image can move to those and
-  drop its own builds sooner.
+  table. If edge ships `aquamarine 1.4` and `hyprland -12` (see below) first, the image can move to
+  those and drop its own builds sooner.
+- **Joshua: open it as a new PR** (#2739, 2026-11-30): the 0005 sha256 matches his exactly, and he
+  closes #2739 with a link to it. Overnight master had moved both packages again: aquamarine to
+  `0.16.0-1.3` (DHH's 43d59acb, hyprwm's d2aca076 for the pre-Vega amdgpu cursor on Linux 7.3,
+  another DRM.cpp patch) and Hyprland to `0.57.2-11` (a rebuild, 153dbe20). So, 2026-12-01:
+  - **#4217**, `aquamarine 0.16.0-1.4`: master's `1.3` plus 0005, unchanged, applied last with
+    `--fuzz=0`, Joshua as co-author (commit `adedf374`). All seven patches apply to the 0.16.0
+    tarball with no fuzz (offsets only). It builds for x86_64 in a clean Arch container, where 0005's
+    `scanoutAlias` test and `commitThread` pass; `simpleWindow` fails there only because no Wayland
+    compositor runs. Not yet built or run on a Mac with the cursor patch.
+  - **#3854** rebased again as `hyprland 0.57.2-12` (head `62f6e527`, the patch unchanged), its
+    README and description naming #4217 in place of #2739.
+  - Both opened or kept as drafts until both were pushed, then marked ready together; this
+    repository builds only non-draft PRs and auto-merges them once CI is green. Linked #4217 on #2739.
+  - **Name clash:** edge's `aquamarine 0.16.0-1.4` is not this repo's Mac-built `1.4` (that one is
+    edge's old `1.2` plus 0005, without the cursor patch). The Mac holds aquamarine in `IgnorePkg`,
+    so nothing changes there by itself. When the image moves to edge's build, take it from
+    `[omarchy]` by checksum, not by version.
