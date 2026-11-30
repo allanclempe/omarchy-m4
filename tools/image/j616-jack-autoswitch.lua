@@ -148,8 +148,12 @@ SimpleEventHook {
   },
   execute = function (event)
     local device = event:get_subject ()
-    local bound_id = bound_id_by_obj [device.id]
-    bound_id_by_obj [device.id] = nil
+    local obj_id = device.id
+    if obj_id == nil then
+      return
+    end
+    local bound_id = bound_id_by_obj [obj_id]
+    bound_id_by_obj [obj_id] = nil
     if bound_id then
       last_avail [bound_id] = nil
       pending_switch [bound_id] = nil

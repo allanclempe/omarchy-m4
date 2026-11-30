@@ -383,6 +383,7 @@ container() {
   # is stored in WirePlumber's default-nodes (OMS-54).
   grep -q 'platform-sound-jack' "$T/usr/share/wireplumber/wireplumber.conf.d/99-asahi-j616.conf" 2>/dev/null ||
     fail "99-asahi-j616.conf no longer names platform-sound-jack; recheck 99-j616-jack-autoswitch.conf (OMS-54)"
+  local wp_ver
   wp_ver=$(in_chroot pacman -Q wireplumber 2>/dev/null || true)
   [[ $wp_ver == "wireplumber 0.5."* ]] ||
     fail "expected wireplumber 0.5.x for j616-jack-autoswitch.lua, got '${wp_ver:-missing}'"
