@@ -2000,3 +2000,156 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
 
   This is the collision the package audit predicted (OMS-18). It's unrelated to Touch ID or the boot scripts. OMS-38 tracks it.
 - **Proposed hand fix for the soak-test Mac:** hold `spandsp` at 0.0.6 too. It leaves the working audio stack exactly as installed, and nothing in the pending update needs `spandsp` 3. The alternative, pulling `[extra]`'s PipeWire `1.6.11-2` explicitly, changes the audio packages, so it waits for OMS-38's decision.
+
+### 9.94 Deep sleep bisected: the DCPs' own suspend touched powered-off blocks; the sleep entry is what's left (OMS-53, 2026-11-29)
+- **Where this follows:** 9.92 and 9.93 are on the OMS-48 branch, not yet on this one. The Mac
+  (`clempe-apple-macbookpro-2`) runs `linux-aurora 7.3.0.aurora1-1.7`, built at 17:53 from
+  `patches/linux-t6041-26b123-s2r-dcp.patch` as it was then. Its Stage 2 has been aura
+  `1.0.0b17-g36b6f2bd` (edge's `aura 1.0.0b17.r20261129-1`, tested for OMS-48) since the 18:57 boot.
+  Earlier runs were on the pinned `1.0.0b17`. The bisect `appledrm.ko` is built on the Mac in
+  `~/build/oms53/k-bisect` against the `1.7` headers. Each run is one `rtcwake -d rtc1 -m mem -s 15`
+  from a fresh boot.
+- **Correction:** the 18:37 boot's three "clean" deep suspends were bisect aborts at stage 10
+  (`T6041 S2R bisect: internal power-off + D572 ok`), not real sleeps. On `1.7` a real deep sleep
+  resets within seconds, with either Stage 2: at 19:01:32 on `g36b6f2bd` it did the same.
+- **The display's suspend works on firmware 27.** Stages of `appledrm.t6041_s2r_stage`:
+
+  | Stage | Runs, then aborts | Result |
+  | --- | --- | --- |
+  | 10 | internal DCP power-off, `D572` | ok (18:38) |
+  | 11 | + `A550` | ok (19:04:57) |
+  | 12 | + RTKit idle | ok, status `0x6d` (19:11:48) |
+  | 1 (older build) | + every DCP's firmware stop | `FW_STOP ok, unwinding` (18:32) |
+  | 2 | + all five power chains down | ok, restart returned 0, display back (19:27) |
+  | 3 | + held down 3 s | ok, display back (19:31) |
+
+  The chains go down in register order: `ext3`, `ext2`, `ext1`, `ext0`, then `main` (14 domains,
+  with the fabric). Each starts at sys `0xff` fe `0xff` cpu `0x1f0003ff`. The external chains end at
+  sys `0x100` fe `0x300` cpu `0xf000300`, and `main` at sys `0x300` fe `0x300` cpu `0xf000300`, with
+  no PARENT_OFF latch (`0x800`).
+- **Abort artefacts, not the bug:** an abort at stages 10 to 12 can't bring the display back. It
+  doesn't undo `A550`, and the restart after idle times out (`-110`). So the screen stays dark while
+  the kernel runs (Caps Lock toggles), and the next suspend is refused (`GPU refused sleep: EBUSY`).
+  The ticket's "stage 1 froze" is the same: `START after FW_STOP returned -62`, then the next
+  suspend.
+- **The module loads from the initramfs.** omarchy-mac-boot's display drop-in puts `appledrm` there,
+  so a swapped module only runs after `limine-mkinitcpio`. The stage-12 module installed at 18:36
+  went live only through the initramfs rebuild of 18:42's `omarchy update`.
+- **Device order:** an s2idle run with `pm_async=0`, `pm_print_times=1` and `log_buf_len=16M` (the
+  default 256 KiB buffer missed 820 messages to DCP firmware syslog). After `display-subsystem`
+  (#48), the suspend runs each DCP's own platform device (#62, #78 to #80, the internal one at #216),
+  then the display DARTs.
+- **Root cause of the device-phase reset:** a deep sleep is firmware-driven
+  (`pm_suspend_via_firmware()`), so each DCP's own `dcp_platform_suspend()` took its firmware-sleep
+  branches. By then the display's host-driven stop had already stopped those DCPs and lowered their
+  power words. On this fabric, a read of a powered-down block stalls the CPU instead of faulting
+  (the comment in `apple-dart.c`'s interrupt handler), and the chip resets. Only `ext_dead`
+  returned early, and the stop sets it only for a DCP whose firmware ran. `dcp_platform_resume()`
+  runs before the display's resume, so it would have hit the same blocks.
+- **Fix:** both callbacks return at once while `dcp_t6041_down` says the host stop has the display
+  down. The display subsystem's resume starts every DCP afterwards. It's in the patch as two more
+  hunks; the patch applies to `07ab25e`, and the result matches the tested source.
+- **With the fix:** `pm_test` passes at every level, each holding 5 s and resuming in the same boot:
+  `devices` (19:52), `platform` (19:56:03), `processors` (19:56:36, CPU2 to CPU13 back) and `core`.
+  All five DCPs log `down by the host stop, own suspend skipped` and `still down by the host stop,
+  own resume skipped`. The GPU's `sleep refused before the commit: GPU firmware never stopped` is
+  expected there: `pm_test` stops before the commit that stops the GPU.
+- **Still broken:** a real deep sleep (19:54) resets, well before the 15 s wake. It's in
+  `t6041_sleep_enter()`: the Secure Enclave stop, the coprocessor stops, the commit with the GPU's
+  stop, the commit register, and aura's S2R mailbox. The driver's header says these follow macOS
+  26.6.2's last steps and values; this Mac runs 27.2 firmware.
+- **Hand changes on the Mac, to undo when OMS-53 is done:**
+  - The bisect `appledrm.ko` in `/lib/modules` and the UKI. The UKI before it is
+    `~/build/oms53/omarchy_linux-aurora.efi.stage12`; reinstalling `linux-aurora` `1.7` brings back
+    the packaged module.
+  - `log_buf_len=16M` in `/etc/default/grub`. Undo: restore `/etc/default/grub.oms53-bak`, then run
+    `limine-mkinitcpio`.
+- **Next:** bisect the sleep entry the same way, aborting before the enclave stop, before the
+  coprocessor stops, and before the commit.
+
+### 9.95 The commit write resets the chip on 27.2 (OMS-53, 2026-11-30)
+- **Kernels:** built on the Mac from the `1.7` recipe, with the S2R patch as of 9.94 (DCP guard in
+  the packaged `appledrm`) and a debug-only patch adding `t6041_sleep.stage`. The debug patch
+  never goes into the image. The builds were `1.8` (stages 1 to 4, `~/build/oms53/k-s2r3`), `1.9`
+  (+ hold points 5 to 14 in the commit, `k-s2r4`) and `1.10` (holds 12 and up never arm WD2,
+  + holds 15 and 16, `k-s2r5`). The Mac runs `1.10` with the stage at 0. Stage 2 is still aura
+  `1.0.0b17-g36b6f2bd`.
+- **Results**, one `rtcwake -d rtc1 -m mem -s 15` per fresh boot:
+
+  | Stage | Runs up to | Result |
+  | --- | --- | --- |
+  | 1 | the refusal checks (display domains, parked-CPU hold, coprocessors) | refused, Mac up (08:46) |
+  | 2 | + Secure Enclave stop | refused, Mac up (08:48) |
+  | 3 | + coprocessor stops (PMP, ANS) | no reset; Mac up without storage, mouse dead |
+  | 4 | the full commit without arming WD2 | reset (08:44, `1.8`) |
+  | 11 | the commit up to before the PTD pulse and WD2 | frozen, no reset |
+  | 13 | + WD2's disables (not armed), clocks, aura's resume address, SPMI idle, keep-alive tables | frozen, no reset |
+  | 14 | + the commit write (`writel(1, s->commit)`) | reset |
+
+  Stage 13 on `1.9` reset only because WD2 was armed before that hold (5 s at 24 MHz); `1.10`
+  fixed that.
+- **Timing:** at stage 14, `rtcwake` ran at 09:26:48 and the next kernel started at 09:27:08. A
+  normal reboot takes about 15 s from command to kernel, so the reset comes a few seconds after the
+  commit, well before the RTC wake. It isn't the wake path, and it isn't WD2.
+- **So:** everything the driver does before the commit write runs without a reset. The driver's
+  last steps and values come from a macOS 26.6.2 trace. The resets are the same with aura
+  `1.0.0b17` and `1.0.0b17-g36b6f2bd`.
+- **Correction (same day, from a review of the bisect by Gemini Neon, checked in `sleep.c`):**
+  stage 14 doesn't show that the commit write itself resets. The engine gives the cores 33 ms
+  from the commit to their WFI ("A hang from here ends at the watchdog"), and stage 14 spins
+  instead of entering WFI, so it resets even if the sleep works. Stage 4 (the full commit, with the
+  real WFI) fits two readings:
+  - (A) the engine stalls on the way down over a precondition.
+  - (B) the chip sleeps, wakes at once on a pending wake source, and the wake fails in aura or
+    `cpu_resume`. The wake program leaves WD2 running for 5 s, which matches the timing.
+- **Upstream:** aurora-silicon/linux#3421 (open) restores the GP PCIe ports and display clusters on
+  wake. It doesn't touch the commit, and its J575c deep-sleep cycles don't say which stub.
+- **Next:** see what the driver flags before the commit (its late counters are only printed after
+  a wake), for which a log that survives the reset is worth trying. Failing that, a macOS 27.2
+  trace of the last steps under aura's hypervisor.
+- **Hand changes on the Mac:** `linux-aurora 1.10`, a debug build, in place of `1.7`. Installing
+  `1.8` already removed 9.94's hand-built `appledrm.ko` along with `1.7`'s module directory.
+  Undo: `pacman -U` the `1.7` packages from `~/build/oms53/k-s2r2`, or a release build of the patch.
+  9.94's `log_buf_len=16M` is still in `/etc/default/grub`.
+
+### 9.96 Deep sleep wakes once the Secure Enclave is told to sleep (OMS-53, 2026-11-30)
+- **Notes that survive the reset:** the debug patch writes up to 23 bytes into PMU scratch
+  `0x8308..0x831e`, the range `sleep.c` already uses for other chips ("readable after a reset";
+  `0x831f` up isn't Linux's). They're read after the next boot from
+  `/sys/bus/nvmem/devices/spmi_nvmem0/nvmem` (`dd … | od -An -tx1`; `xxd` isn't installed).
+  Gemini Neon reviewed each version. Its first review moved the commit notes before the commit's
+  tail, so they don't eat into the engine's 33 ms window. PMU `0xf801` reads `0x30` after every
+  boot, so it says nothing about a sleep.
+- **`1.12`, stage 0, restart after about 6 s:** every counter was clean and every power domain
+  off at hold 10, except the SEP word: `0x4f` / `0x0c` (actual 4, bits 10 and 11). The wake marker
+  was never written.
+- **`1.13`, the SEP word at seven points, restart after about 8 s:** from before the SEP stop until
+  just before `t6041_wake_sep()`, the SEP domain stayed fully on (`ff/00`, auto state `f`). The
+  500 ms wait for it to reach off timed out. `ps_match_all()`'s auto-state write didn't take.
+  Only `t6041_wake_sep()`'s disable bit moved it, to `4f/0c`.
+- **Cause: no one told the SEP to sleep.** Touch ID wasn't on on this install
+  (`/etc/omarchy-mac/touchid-on` absent, `omarchy-mac-touchid-load` skipped every boot), so
+  `apple-sep` never loaded and nothing registered the enclave stop.
+  `apple_sleep_enclave_stop_all()` then returns 0 without sending `SEP SLEEP`, and the driver
+  commits with the Secure Enclave running. `sleep.c` refuses exactly this on other chips ("refused:
+  SEP has no prepared irreversible sleep request"); `t6041_sleep_enter()` doesn't check.
+- **With Touch ID on (11:15):** `apple_sep` bound to `406600000.sep`, status `ready`.
+  `sleep_refuse_before_send=1` showed the enclave stop registered and reached (`test: precommit
+  refusal before SEP SLEEP; request not sent`, `refused before SEP SLEEP was sent: -125`).
+- **The deep sleep worked (11:19:15 to 11:19:34, same boot):**
+  `a5 20 00 4f 03 14 0f 07 00 0f 07 0f 07 0f 07 0f 07 10 0f 07 0f 07 10`.
+  - The wake step `0x20` was written: the Mac slept and came back into Linux.
+  - Right after `SEP SLEEP`, the SEP word was `0f/07` (actual 0, disable set), with a 0 ms wait.
+  - At the commit it was `0f/07/10`, as `sleep.c` records for macOS (`0x0f`, `0x10`).
+  - No failed units; display, Wi-Fi and Touch ID back. `the enclave is back from its sleep
+    request`; both PCIe links came back.
+- **Still wrong on the wake:** the PMP didn't restart (`RTKit: endpoint discovery failed: -62`,
+  `firmware did not come back from sleep: -62`, `PMP did not acknowledge requests 0x3c00`). Before
+  the sleep it already logged `PMP still acknowledges withdrawn requests 0x3c00`. From the same
+  burst on, `apple_soc_edac` reports `hardware error: event-log source 9` every few seconds.
+- **To fix in the driver:** `t6041_sleep_enter()` should refuse a deep sleep when the SEP is
+  running and no enclave stop is registered, so a Mac without Touch ID fails cleanly instead of
+  resetting.
+- **Not to use with `apple_sep` loaded:** stages 2 and 3, which abort after `SEP SLEEP` went out.
+  `sep_pm_commit_finish()` panics on that on purpose ("SEP SLEEP was sent without a physical
+  sleep/wake").
