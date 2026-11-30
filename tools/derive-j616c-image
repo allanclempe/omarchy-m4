@@ -375,6 +375,12 @@ container() {
   if grep -Eq '^KERNEL==.*ATTRS\{id\}=="AppleJ616".*SYSTEMD_WANTS' "$T/usr/lib/udev/rules.d/95-speakersafetyd.rules" 2>/dev/null; then
     log "note: speakersafetyd's own rule now starts it for AppleJ616; 96-speakersafetyd-j616.rules can go"
   fi
+  # Auto-select the 3.5 mm headphone jack when plugged in, even when another sink
+  # is stored in WirePlumber's default-nodes (OMS-54).
+  install -D -m 0644 /tools/image/99-j616-jack-autoswitch.conf \
+    "$T/etc/wireplumber/wireplumber.conf.d/99-j616-jack-autoswitch.conf"
+  install -D -m 0644 /tools/image/j616-jack-autoswitch.lua \
+    "$T/usr/local/share/wireplumber/scripts/device/j616-jack-autoswitch.lua"
 
   log "checking the VA-API bridge for the video decoder"
   # libva loads <DRM driver name>_drv_video.so, and the kernel names the GPU's driver "aurora" (OMS-4).
