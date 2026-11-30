@@ -2027,13 +2027,14 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   go once the hyprwm PRs merge.
   - **#3854:** edge's Hyprland is now `0.57.2-10` (ABI rebuild triggers, #3868), so #3854 was
     rebased onto omarchy-pkgs `master` (the patch applied unchanged) as `-11`, the README naming the
-    M5 Air too; head `f13ad9c7`, marked ready for review.
+    M5 Air too; head `f13ad9c7`. Marked ready, then back to draft until Joshua answers on #2739, since
+    this repository publishes a non-draft PR once CI is green and the two should land together.
   - **#2739** (Joshua's) conflicts: edge moved aquamarine to `0.16.0-1.2` for the boot splash
     (#3719). Rebased locally as `0.16.0-1.3`: edge's `1.2` plus #2739's unchanged 0005 (sha256
     `c1a7f202…d1cc`) applied last with `--fuzz=0`, the same patch set as this repo's `1.4` build.
     All six patches apply to the 0.16.0 tarball with no fuzz; the result has both the fallback
     message and `showsAdoptedPicture`. Commit `4fb15eb1` on a local branch, not pushed: the rebase is
-    Joshua's, or Allan's if Joshua agrees. Allan has no push access to omacom/omarchy-pkgs, so
+    Joshua's, or Allan's if Joshua agrees. Asked on #2739 (2026-11-30) whether he rebases or takes Allan's. Allan has no push access to omacom/omarchy-pkgs, so
     merging, promoting and closing #2956 are for its maintainers and Joshua.
 - **When hyprwm's fixes reach edge:** drop the `aquamarine` and `hyprland` pins and the `IgnorePkg`
   holds on `aquamarine`, `hyprland`, `hyprpm` and `omarchy-hyprland-titlebars` from
