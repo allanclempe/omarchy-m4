@@ -2217,3 +2217,46 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   - A second sleep in one boot, and a lid close.
 - **On the Mac:** `linux-aurora 1.16`, a debug build (stage parameter, holds, PMU notes, PMP
   logging), and Touch ID on. 9.94's `log_buf_len=16M` is still in `/etc/default/grub`.
+
+### 9.99 Sent upstream: the DCP and PMP fixes, and rows for #3670 (OMS-53, 2026-11-30)
+- **Search first, as aurora-silicon's rules ask:**
+  - aurora-silicon/linux#3670 (RyanTheTide, open) already refuses a T6041 deep sleep with no
+    SEP sleep request registered. It's simpler than our guard (no SEP-word check), and its Not
+    yet asked for the refusal path on hardware and a J616c row. So our SEP-guard patch wasn't
+    sent; the rows went to #3670 instead.
+  - No open PR touched the T6041 PMP's SRAM range or the DCPs' own sleep callbacks.
+- **Rebase onto main `45d7f828`:** the PMP patch applied as is. The DCP patch's power-off and
+  recommit hunks failed against main's newer T6040 handling and waitqueue idle waits. Gemini Neon
+  rebased them, listed what in main's stop and recommit could change the tested behaviour, and
+  proposed the split into two commits. Checked: its diff applies to main and gives its `dcp.c`,
+  and every hunk matches the tested one.
+- **One hardware row for all three** (their rules count a row for each PR whose commits a tree
+  carries unchanged). The tree was main `45d7f828` + the DCP rebase + the PMP fix + #3670 at
+  `0d460a7`, with no debug code, built on the Mac as `linux-aurora 7.3.0.aurora1-2.1`
+  (`~/build/oms53/k-main1`), default command line:
+  - With `apple_sep` bound: slept 14:29:25 to 14:29:42, same boot. All five DCPs skipped their
+    own callbacks, the PMP restarted, the SEP came back, 0 failed units. The only kernel errors
+    were the ANE and DCP `init props` lines every boot has, plus `event-log source 9` after the
+    wake.
+  - With `apple_sep` not loaded (`touchid-on` moved aside for one boot): `refused: no SEP has a
+    sleep request ready` at 14:32:56, and the Mac stayed up.
+- **Posted (Allan's go-ahead):**
+  - Commits created on `allanclempe/linux` through GitHub's git-data API: Allan as author and
+    committer, `Signed-off-by` only, no attribution. Each branch's file is byte for byte the
+    tested one.
+  - [#3687](https://github.com/aurora-silicon/linux/pull/3687) "drm/apple: T6041 host-driven
+    sleep on DCP firmware 27": `7c2bf06` (skip the DCPs' own sleep callbacks while the T6041
+    host stop has them down) and `3294c96` (the firmware 27 calls).
+  - [#3688](https://github.com/aurora-silicon/linux/pull/3688) "soc: apple: pmp: take the T6041
+    data segment offset from the SRAM header": `f919dbb`.
+  - The two rows as a comment on #3670.
+  - The `leaving-pr-comments` skill's AI callout was left off that comment: aurora-silicon
+    forbids any AI attribution, and the repo's own rules win.
+- **Still open on OMS-53:**
+  - `event-log source 9` after the wake.
+  - The SD reader and Bluetooth after the wake.
+  - A second sleep in one boot, and a lid close.
+  - J614c and J575c rows for #3687 and #3688.
+  - On the Mac: `linux-aurora 2.1` (main + the three PRs, no encoder fix) is installed. A build
+    with the encoder fix (OMS-48, aurora-silicon/linux#3596) and these goes back on once
+    they're in.
