@@ -2000,3 +2000,37 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
 
   This is the collision the package audit predicted (OMS-18). It's unrelated to Touch ID or the boot scripts. OMS-38 tracks it.
 - **Proposed hand fix for the soak-test Mac:** hold `spandsp` at 0.0.6 too. It leaves the working audio stack exactly as installed, and nothing in the pending update needs `spandsp` 3. The alternative, pulling `[extra]`'s PipeWire `1.6.11-2` explicitly, changes the audio packages, so it waits for OMS-38's decision.
+
+### 9.100 The Neural Engine admits the 32-core J616C's 27.2 preload (OMS-47, 2026-11-30)
+- **Why it refused:** aurora-silicon/linux `main` (`42169a04`) has one H16 27.2 (26B123) profile,
+  added by linux#1954 with the 40-core J616C's preload digest (`d1bdb9d0…`). This Mac's preload has
+  the same layout (26A428 patchbay cells, zeroed range `0x17c80..0x18320`) but digest
+  `9189fac9bff34a68ab1939e88e244e2584bff8d4ee0facecffbcddb0e3b71182`, the same on 9.63's boot
+  (2026-11-28, edge's `1.1`) and on today's (`2.2`). So the digest is stable across boots and
+  kernels: iBoot leaves a machine-specific preload, as on 25G83, where the 32-core J616C and the
+  J614C each have their own entry. No open aurora-silicon/linux PR admits it. `main`'s ANE driver
+  is identical to the one in `2.2`'s tree (`37a19f92`).
+- **The fix:** `patches/linux-t6041-26b123-32core-ane.patch`, one commit on `main` `42169a04`
+  (`671b16e2`, not pushed): a profile "H16 27.2 26B123 J616C 32-core" with the 26A428 cells,
+  the same zeroed range and this machine's digest, on the 26A428 build with
+  `require_dart_unlocked` like the other 26B123 entry. KUnit's `preload_profiles_test` tied that
+  flag to the one 26B123 rule, so it now takes both. Modelled on Jos Dehaes's J614C 25G83 admission
+  (`f94d3a64`). `checkpatch --strict` 0/0/0.
+- **KUnit:** `kunit.py run --arch=arm64` with `drivers/accel/ane/boot.kunitconfig` and
+  `transport.kunitconfig`, LLVM 18, under QEMU on the Mac: 307 of 307 pass each,
+  `preload_profiles_test` and `preload_26b123_ce_script_test` included.
+- **Test kernel:** `linux-aurora 7.3.0.aurora1-2.3`, OMS-53's `2.2` recipe (9.99) plus the patch,
+  built natively on the Mac (`~/build/oms47/k-ane`): sha256 `2b58e274…4817`, headers
+  `4ced2369…d408`. Allan installed it and rebooted (2026-11-30 16:56).
+- **On `2.3`:** "H16 preload identity H16 27.2 26B123 J616C 32-core accepted", the firmware starts
+  (READY, startup acks, CONFIG_GET, five SHAREDMALLOC regions), "[drm] Initialized ane 3.1.0",
+  "H16 accel node ready (ABI 3, …)", "H16 stage program complete; held until reboot", then
+  "powered down" and "idle: parked until the next request". `/dev/accel/accel0` exists. Kernel
+  errors: one (the DCP's `AFK[ep:20] … init props` line every boot has). The `2.2` boot's two ANE
+  refusals are gone. Its EDAC `event-log source 9` lines all followed a deep sleep at 1860 s, so the
+  two error lists don't compare beyond the ANE. 0 failed units, no core dumps, greetd and
+  speakersafetyd active, the GPU's `renderD128` present.
+- **Not in the build:** the image's kernel pin is split across open work (main `1.1`, OMS-48's
+  `1.5`, OMS-53's `2.x` outside the derivation), so the derivation takes this patch when one kernel
+  carries all three. Nothing here runs a model on the engine: what uses it in userspace is outside
+  OMS-47.
