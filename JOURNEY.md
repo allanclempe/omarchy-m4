@@ -2044,3 +2044,8 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   `1.5`, OMS-53's `2.x` outside the derivation), so the derivation takes this patch when one kernel
   carries all three. Nothing here runs a model on the engine: what uses it in userspace is outside
   OMS-47.
+- **Sent** as a draft, aurora-silicon/linux#3690 (2026-11-30), from `allanclempe:fix/t6041-26b123-32core-ane-h16`
+  at `1e0e243a` (the fork's `main` fast-forwarded to `42169a04` first), in Aurora's
+  What/Tested/Risk/Not yet form with Allan's `Signed-off-by` only. It's a draft because Aurora's
+  checklist wants a run at the PR head, and this one ran on `37a19f92`'s tree with the same ANE
+  driver.
