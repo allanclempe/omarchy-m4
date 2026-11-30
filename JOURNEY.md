@@ -2022,10 +2022,21 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   takes both fixes to hyprwm, crediting their authors: aquamarine from #2739's 0005, and Hyprland's
   `ensureBufferPresent` fix (`patches/hyprland-alpha-variant-buffer-present.patch`, #3854). The M5
   result goes on #2739 and #2956.
-- **#3854 rebased:** edge's Hyprland is now `0.57.2-10` (ABI rebuild triggers, #3868), so #3854 moved
-  to `-11`: rebased onto omarchy-pkgs `master` (the patch applied unchanged), `pkgrel=11`, the README
-  naming the M5 Air too; head `f13ad9c7`, still a draft.
+- **Edge carries both until then** (Scott's call, since hyprwm may take a while): the two land and
+  are promoted together, as the fallback alone makes typed text flicker; #2956 closes; both patches
+  go once the hyprwm PRs merge.
+  - **#3854:** edge's Hyprland is now `0.57.2-10` (ABI rebuild triggers, #3868), so #3854 was
+    rebased onto omarchy-pkgs `master` (the patch applied unchanged) as `-11`, the README naming the
+    M5 Air too; head `f13ad9c7`, marked ready for review.
+  - **#2739** (Joshua's) conflicts: edge moved aquamarine to `0.16.0-1.2` for the boot splash
+    (#3719). Rebased locally as `0.16.0-1.3`: edge's `1.2` plus #2739's unchanged 0005 (sha256
+    `c1a7f202…d1cc`) applied last with `--fuzz=0`, the same patch set as this repo's `1.4` build.
+    All six patches apply to the 0.16.0 tarball with no fuzz; the result has both the fallback
+    message and `showsAdoptedPicture`. Commit `4fb15eb1` on a local branch, not pushed: the rebase is
+    Joshua's, or Allan's if Joshua agrees. Allan has no push access to omacom/omarchy-pkgs, so
+    merging, promoting and closing #2956 are for its maintainers and Joshua.
 - **When hyprwm's fixes reach edge:** drop the `aquamarine` and `hyprland` pins and the `IgnorePkg`
   holds on `aquamarine`, `hyprland`, `hyprpm` and `omarchy-hyprland-titlebars` from
-  `tools/derive-j616c-image`, close #3854 if hyprwm's Hyprland fix lands first, and update the
-  aquamarine and Hyprland rows in AGENTS.md's hand-fix table.
+  `tools/derive-j616c-image`, and update the aquamarine and Hyprland rows in AGENTS.md's hand-fix
+  table. If edge ships `aquamarine 1.3` and `hyprland -11` first, the image can move to those and
+  drop its own builds sooner.
