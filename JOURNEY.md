@@ -2154,6 +2154,41 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   `sep_pm_commit_finish()` panics on that on purpose ("SEP SLEEP was sent without a physical
   sleep/wake").
 
+### 9.97 The PMP restarts after a wake, and deep sleep without Touch ID is refused (OMS-53, 2026-11-30)
+- **The PMP's power words (`1.15`, run A, `pmp_off` off):**
+  `before 0x1f0f03ff/0x1f0002ff/0x1f0003ff, at the commit (same), woke 0xf000300/0x1f0002ff/0xf000300,
+  restored 0x1f0003ff/0x1f0002ff/0x1f0003ff` (pmp / pms / pms_sram).
+  - The sleep turned the PMP's domain and its SRAM off, and the wake's restore raised both.
+  - The PMP still failed with `-62`. Lowering the domain at the commit ourselves (`pmp_off`, as
+    `sleep.c` does for the T8142) would add nothing, so run B wasn't needed.
+  - Bits 19:16 of the pmp word (`f` before, 0 after) aren't put back by `t6041_ps_restore()`.
+    `1 power domains took more than 3 ms to come back` is now a warning.
+- **Cause: the SRAM range.** The PMP node has no `apple,sram-keep`, so `pmp.rs` falls back to
+  `HW_CFG_T6041`: `sram_backup: Some((0x61000, 0x7d000))`, `sram_backup_data: false`. Its own
+  comment says 27.2's firmware has `__DATA` at `0x62000`. The wake wrote back a range a page too low,
+  into an SRAM that had lost power. The T8132 had the same 26.6.2-to-27.2 shift and reads the offset
+  from the SRAM header (word `0x234`). Found with Gemini Neon, checked in `pmp.rs`.
+- **Fixes, as patches against `07ab25e` (in `patches/`, listed in its README):**
+  - `linux-t6041-pmp-sram-data.patch`: `sram_backup_data: true` for the T6041.
+  - `linux-t6041-sleep-sep-guard.patch`: `t6041_sleep_enter()` refuses while the SEP runs and no
+    enclave stop is registered (`apple_sleep_enclave_prepared()`, new in `sleep.c`).
+  - Both reviewed by Neon. It found no path where the guard refuses a valid sleep: the SEP driver
+    registers its stop from its own suspend, before the sleep entry.
+- **`1.16`** (the `1.15` recipe plus both, built on the Mac in `~/build/oms53/k-s2r11`):
+  - **Touch ID on (13:08):** slept and woke. The PMP restarted (`RTKit: Initializing`), with no
+    `-62` and no `PMP did not acknowledge requests`.
+  - **Touch ID off for one boot** (`touchid-on` moved aside, `apple_sep` not loaded): the sleep
+    was refused at 13:20:55 (`refused: the SEP is running (0x1f0000ff) and no driver will put it to
+    sleep`), and the Mac stayed up.
+- **Still open:**
+  - `apple_soc_edac … event-log source 9` keeps firing after the wake. It isn't the PMP.
+  - The SD reader and Bluetooth resume before their PCIe links are retrained (`D3hot to D0,
+    device inaccessible`).
+  - Which domain takes more than 3 ms; bits 19:16 of the pmp word.
+  - A second sleep in one boot, and a lid close.
+- **On the Mac:** `linux-aurora 1.16`, a debug build (stage parameter, holds, PMU notes, PMP
+  logging), and Touch ID on. 9.94's `log_buf_len=16M` is still in `/etc/default/grub`.
+
 ### 9.97 An M5 Air needs the same alpha fallback; it goes to hyprwm (OMS-30, 2026-11-30)
 - **The M5:** after the 2026-11-29 edge update, Scott's M5 Air (J815) failed to start Hyprland on
   some boots, at greetd and in the session, with aquamarine's `format XR24 isn't supported by primary
