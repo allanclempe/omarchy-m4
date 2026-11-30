@@ -1,7 +1,7 @@
-From 671b16e2fafe8369d3fb7de1f68e3cbc39b36a0b Mon Sep 17 00:00:00 2001
+From 1e0e243ac3af178a935ed4f34439f87e0e9a94ce Mon Sep 17 00:00:00 2001
 From: Allan Clempe <allan.clempe@gmail.com>
 Date: Mon, 30 Nov 2026 16:36:59 +1000
-Subject: [PATCH] accel/ane: admit the H16 26B123 preload of the 32-core J616C
+Subject: [PATCH] accel/ane: h16: admit the 26B123 preload of the 32-core J616C
 
 iBoot leaves a machine-specific ANE preload, and the J616C with 32 GPU
 cores (MacBook Pro 16", M4 Max, macOS 27.2 26B123 stub) matches none of
@@ -12,23 +12,52 @@ the six profiles, so the ANE stays off:
   H16 preload matches none of 6 firmware profiles, error -8
   H16 stage program refused before RUN, error -8
 
-The 26B123 entry carries the 40-core J616C's digest. The preload has its
+The 26B123 entry carries another J616C's digest. The preload has its
 layout, and the digest is the same on every boot. Admit it as its own
 profile, as the 25G83 entries do for each machine: the 26A428 patch cells
 and zeroed range with this machine's digest, on the 26A428 build, with
 the 26B123 DART protection refusal. The KUnit check that ties that
-refusal to the 26B123 rule now takes both 26B123 rules.
+refusal to the 26B123 rule now takes both 26B123 rules, and the
+documentation names both profiles.
+
+On this J616C the preload then matches, the H16 firmware starts (READY,
+startup acks, CONFIG_GET), the program stage completes and the accel
+node is registered: "H16 accel node ready (ABI 3, ...)",
+/dev/accel/accel0. KUnit (boot and transport configs) passes on arm64.
 
 Signed-off-by: Allan Clempe <allan.clempe@gmail.com>
 ---
- drivers/accel/ane/ane_h16_boot_data.h    | 23 +++++++++++++++++++++++
+ Documentation/accel/apple-ane.rst        |  2 +-
+ drivers/accel/ane/ane_h16_boot_data.h    | 25 +++++++++++++++++++++++-
  drivers/accel/ane/ane_h16_preload_test.c |  4 +++-
- 2 files changed, 26 insertions(+), 1 deletion(-)
+ 3 files changed, 28 insertions(+), 3 deletions(-)
 
+diff --git a/Documentation/accel/apple-ane.rst b/Documentation/accel/apple-ane.rst
+index ccae21f69edc..06a491203435 100644
+--- a/Documentation/accel/apple-ane.rst
++++ b/Documentation/accel/apple-ane.rst
+@@ -708,7 +708,7 @@ DAPF records per instance against ``apple,dapf-ranges``. The ANE backend
+ writes no engine, DART or DAPF register at this rung. Genpd owns power writes.
+ 
+ ``map`` logs all three DART protection words (enforcing bit 0 clear on the
+-27.2 26B123 profile) before claiming an exclusive, singleton IOMMU group and an unmanaged domain
++27.2 26B123 profiles) before claiming an exclusive, singleton IOMMU group and an unmanaged domain
+ covering the three SID-0 DART instances. Private surfaces currently require
+ a DMA-coherent client; noncoherent clients refuse pool allocation before RUN. No
+ unexported architecture cache helper is called from the module. It checks
 diff --git a/drivers/accel/ane/ane_h16_boot_data.h b/drivers/accel/ane/ane_h16_boot_data.h
-index 8298ab635b7d..690be87bed13 100644
+index 8298ab635b7d..674268580a3e 100644
 --- a/drivers/accel/ane/ane_h16_boot_data.h
 +++ b/drivers/accel/ane/ane_h16_boot_data.h
+@@ -551,7 +551,7 @@ static const struct ane_h16_profile ane_t8132_profiles_26b123[] __maybe_unused =
+ 	},
+ };
+ 
+-/* 27.2 (26B123) preload on T6041 (J616c): 26A428 DATA layout and zeroed range. */
++/* 27.2 (26B123) preload on one T6041 J616C: 26A428 DATA layout and zeroed range. */
+ static const struct ane_h16_preload_rule ane_h16_preload_26b123 = {
+ 	.cells = ane_h16_patchbay_26a428,
+ 	.cell_count = ARRAY_SIZE(ane_h16_patchbay_26a428),
 @@ -565,6 +565,23 @@ static const struct ane_h16_preload_rule ane_h16_preload_26b123 = {
  	},
  };
