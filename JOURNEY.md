@@ -2049,3 +2049,12 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   What/Tested/Risk/Not yet form with Allan's `Signed-off-by` only. It's a draft because Aurora's
   checklist wants a run at the PR head, and this one ran on `37a19f92`'s tree with the same ANE
   driver.
+- **Run at the head** (2026-11-30 21:37): `linux-aurora 7.3.0.aurora1-2.4`, aurora `main` `42169a04`
+  plus `1e0e243a` and nothing else, edge's recipe and config (`~/build/oms47/k-head`), sha256
+  `5e88662d…860f`, headers `f904a924…0ec1`, installed by Allan. The preload is accepted, the program
+  stage completes, `/dev/accel/accel0` exists. Kernel errors after 200 s: the DCP's init-props line
+  and the GPU statistics-ring line, both also on `2.2` and `2.3`. 0 failed units, no core dumps,
+  greetd and speakersafetyd active (with #210's helper), GPU on the 32-core image. No sleep on
+  `2.4`, since it lacks OMS-53's DCP and PMP fixes. #3690's description has the head run, and the
+  PR is marked ready. The Mac goes back to `2.3`.
+
