@@ -2033,6 +2033,13 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   refusals are gone. Its EDAC `event-log source 9` lines all followed a deep sleep at 1860 s, so the
   two error lists don't compare beyond the ANE. 0 failed units, no core dumps, greetd and
   speakersafetyd active, the GPU's `renderD128` present.
+- **Deep sleep on `2.3`** (Allan closed the lid, 2026-11-30 17:11): `PM: suspend entry (deep)` at
+  17:11:22, exit at 17:13:06 (104 s), then a normal sign-in. The ANE was parked (runtime-suspended
+  since boot, "idle: parked until the next request") and logged nothing across the sleep. After the
+  wake `/dev/accel/accel0` is still there and still runtime-suspended. greetd and speakersafetyd
+  are active, 0 failed units, no core dumps. The six EDAC `event-log source 9` pairs after the wake
+  follow the same pattern as `2.2`'s sleep, without the ANE. Not covered: a sleep while a request
+  holds the engine up, since nothing here runs work on it.
 - **Not in the build:** the image's kernel pin is split across open work (main `1.1`, OMS-48's
   `1.5`, OMS-53's `2.x` outside the derivation), so the derivation takes this patch when one kernel
   carries all three. Nothing here runs a model on the engine: what uses it in userspace is outside
