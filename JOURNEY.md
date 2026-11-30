@@ -2057,4 +2057,15 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   greetd and speakersafetyd active (with #210's helper), GPU on the 32-core image. No sleep on
   `2.4`, since it lacks OMS-53's DCP and PMP fixes. #3690's description has the head run, and the
   PR is marked ready. The Mac goes back to `2.3`.
+- **The image takes `2.3` as it is** (Allan, 2026-11-30: "exactly what we had in 2.3 + the neural
+  engine"). `2.3` is aurora-silicon/linux `37a19f92` (already carrying the 32-core GPU image, #3496,
+  and the encoder's 27.2 build, #3596) plus OMS-53's three sleep patches (#3670, #3687, #3688) and
+  the ANE patch, the kernel the Mac ran its sleep and ANE checks on. A `3.1` on `main` `42169a04` with
+  the same four changes was started and stopped. `tools/derive-j616c-image` now pins
+  `linux-aurora 7.3.0.aurora1-2.3` and its headers (sha256 `2b58e274…4817`, `4ced2369…d408`, copied
+  into the `PKGS` input), and checks in its modules the GPU image, the encoder's TEXT CRC, the ANE
+  profile "H16 27.2 26B123 J616C 32-core" and the DCP's "T6041 S2R" sleep path (all four found in the
+  built package's modules). An aurora-`main`-based kernel needs root to select the speaker interface
+  (9.72), so the image carries #31's `select-speaker-volume-unlock` and its drop-in, unchanged from
+  OMS-48's branch. `tools/tests` pass. The derivation hasn't run yet: it needs the Mac in macOS.
 
