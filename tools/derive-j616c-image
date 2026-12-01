@@ -15,10 +15,12 @@
 #     alias (OMS-4); the titlebars plugin built for edge's Hyprland;
 #   - installs three patched builds from the PKGS input, each pinned by sha256,
 #     and holds them in pacman.conf's IgnorePkg (HOLDS) so omarchy update keeps
-#     them: linux-aurora 7.3.0.aurora1-1.5 (aurora-silicon/linux main
-#     c3fbd236, which carries #1954, #2233 and #3496, the 32-core J616c's
-#     26B123 GPU image, plus patches/linux-t6041-26b123-ave.patch, the
-#     encoder's 27.2 firmware; all four checked in its modules; OMS-48);
+#     them: linux-aurora 7.3.0.aurora1-2.3 (aurora-silicon/linux 37a19f92,
+#     which carries #1954, #2233, the 32-core J616c's 26B123 GPU image (#3496)
+#     and the encoder's 27.2 build (#3596), plus OMS-53's T6041 deep-sleep
+#     patches (#3670, #3687, #3688) and patches/linux-t6041-26b123-32core-ane.patch
+#     (#3690), the 32-core J616c's 27.2 Neural Engine preload; checked in its
+#     modules; OMS-47, JOURNEY 9.100);
 #     aquamarine 0.16.0-1.4 (edge's 1.2 plus omarchy-pkgs#2739's alpha-variant
 #     scanout fallback: on firmware 27 the T6041 primary plane offers no
 #     XRGB8888, and stock aquamarine makes Hyprland crash-loop); and hyprland
@@ -99,8 +101,8 @@ declare -A EDGE_PINS=(
 # built for this Hyprland), so omarchy update keeps them until edge carries
 # the fixes; drop each hold with its package.
 declare -A PATCHED=(
-  [linux-aurora]=7.3.0.aurora1-1.5
-  [linux-aurora-headers]=7.3.0.aurora1-1.5
+  [linux-aurora]=7.3.0.aurora1-2.3
+  [linux-aurora-headers]=7.3.0.aurora1-2.3
   [aquamarine]=0.16.0-1.4
   [hyprland]=0.57.2-9.2
   [omarchy-mac-boot]=20261128-0.1
@@ -129,13 +131,12 @@ declare -A PKG_SHA256=(
   [qemu-user-static-$QEMU_VERSION-aarch64.pkg.tar.zst]=544e83b4586d99a56a5875b0de1e559750a14ab49d7056bc01a03daa94456fca
   [qemu-user-static-binfmt-$QEMU_VERSION-aarch64.pkg.tar.zst]=693bd474721d3c1edc9b96e8677081c4081a932ee925cb3136c5884a8768ab43
   [aurora-userpages-7.3.0.aurora1-41-aarch64.pkg.tar.xz]=4188aeac66a586b210d97e5b35a2edf0ab250939d1221b59bef296db69cd5f68
-  # JOURNEY 9.92: edge's linux-aurora recipe and config built natively on the J616c from
-  # allanclempe/linux 07ab25e0 (aurora-silicon/linux main c3fbd236 plus the encoder patch,
-  # the head of its upstream PR), pkgrel 1.5.
-  [linux-aurora-7.3.0.aurora1-1.5-aarch64.pkg.tar.xz]=3b5a92665511850fe5c878fbd01653760d9e12f381d66562b7017be18206d880
+  # JOURNEY 9.100: edge's linux-aurora recipe and config built natively on the J616c from
+  # aurora-silicon/linux 37a19f92 plus OMS-53's three sleep patches and the ANE patch, pkgrel 2.3.
+  [linux-aurora-7.3.0.aurora1-2.3-aarch64.pkg.tar.xz]=2b58e274d6fdfe12be2e6fc81ecd13b0580f3abc9a93c1ab5eb7122c87354817
   # Its headers, from the same build: edge's image ships linux-aurora-headers, which must
   # match the kernel (DKMS), and edge's -1 would keep its old module directory.
-  [linux-aurora-headers-7.3.0.aurora1-1.5-aarch64.pkg.tar.xz]=4ce25135c8e4a8a3a6c24cf40dc879962eaa370d3c0174f5d90df9ce288c3a82
+  [linux-aurora-headers-7.3.0.aurora1-2.3-aarch64.pkg.tar.xz]=4ced2369c0daae8639ebc84e538ac238ba1f35d9d9840159b9feb25e0c8cd408
   # JOURNEY 9.64: built natively on the J616c from the edge recipes plus the patches.
   [aquamarine-0.16.0-1.4-aarch64.pkg.tar.xz]=5d52ab0ce1aa42e3210163885e2f32017e0c164a55cad6fe3d862db3d6dd237b
   [hyprland-0.57.2-9.2-aarch64.pkg.tar.xz]=bf3b315315da783e3f6fccab0e348ae7e593c4cf0a1a2501426a9ed504beab64
@@ -325,7 +326,7 @@ container() {
     grep -qF 'enable --force greetd.service' "$T/usr/lib/omarchy/mac-first-boot/omarchy-mac-first-boot" ||
       fail "the runtime ships greetd, but omarchy-mac-boot's first boot enables only SDDM (omarchy-mac-pkgs#209)"
   fi
-  # The patched kernel's release (7.3.0-1-1.5-ARCH) differs from edge's, and the upgrade
+  # The patched kernel's release (7.3.0-1-2.3-ARCH) differs from edge's, and the upgrade
   # leaves edge's module directory behind holding only files no package owns (depmod's
   # output). Remove such a directory; one a package still owns stops the build below.
   local mdir owned
@@ -366,8 +367,12 @@ container() {
     fail "the kernel's GPU driver does not admit the 32-core J616c's 26B123 image (aurora-silicon/linux#3496)"
   # The encoder's 27.2 build, by its TEXT CRC 05baded1 as the module stores it (little endian).
   module_has "$kver" drivers/media/platform/apple/ave/apple-ave $'\xd1\xde\xba\x05' ||
-    fail "the kernel's encoder driver does not admit the J616c's 27.2 firmware (patches/linux-t6041-26b123-ave.patch)"
-  log "kernel $kver, with linux#1954, #2233, the 32-core J616c's 26B123 GPU image and the encoder's 27.2 build"
+    fail "the kernel's encoder driver does not admit the J616c's 27.2 firmware (aurora-silicon/linux#3596)"
+  module_has "$kver" drivers/accel/ane/ane_t6021 "H16 27.2 26B123 J616C 32-core" ||
+    fail "the kernel's ANE driver does not admit the 32-core J616c's 27.2 preload (patches/linux-t6041-26b123-32core-ane.patch)"
+  module_has "$kver" drivers/gpu/drm/apple/appledrm "T6041 S2R: down by the host stop, own suspend skipped" ||
+    fail "the kernel's DCP driver lacks the T6041 firmware 27 sleep fix (aurora-silicon/linux#3687)"
+  log "kernel $kver, with the 32-core J616c's GPU image, the encoder's and ANE's 27.2 builds and the DCP sleep fix"
 
   log "checking the audio stack and starting speakersafetyd on the J616"
   grep -q '^\[Speaker/' "$T/usr/share/speakersafetyd/apple/j616.conf" 2>/dev/null ||
