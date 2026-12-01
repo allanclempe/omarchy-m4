@@ -1,0 +1,153 @@
+diff --git a/drivers/media/platform/apple/ave/ave-abi-test.c b/drivers/media/platform/apple/ave/ave-abi-test.c
+index d81fbc5db49c..296f6cba2572 100644
+--- a/drivers/media/platform/apple/ave/ave-abi-test.c
++++ b/drivers/media/platform/apple/ave/ave-abi-test.c
+@@ -1633,6 +1633,49 @@ static void ave_t8112_26b123_build(struct kunit *test)
+ 			    &ave_layout_6070_11_1);
+ }
+ 
++/*
++ * The M4 Max with the 27.2 stub: its segment sizes select the 27.2 build's
++ * own start (device 25, handshake type 25) and the 26B123 layout; 25G83
++ * keeps device 27. A near miss, the M4's 27.2 sizes, stays refused.
++ */
++static void ave_t6041_26b123_build(struct kunit *test)
++{
++	const struct ave_variant *n = ave_t6041.next_build;
++
++	KUNIT_ASSERT_NOT_NULL(test, n);
++	KUNIT_EXPECT_PTR_EQ(test, ave_fw_select_build(&ave_t6041, 0x14c000, 0x130000),
++			    &ave_t6041);
++	KUNIT_EXPECT_PTR_EQ(test, ave_fw_select_build(&ave_t6041, 0x14c000, 0x12c000),
++			    &ave_t6041);
++	KUNIT_EXPECT_PTR_EQ(test, ave_fw_select_build(&ave_t6041, 0x154000, 0x130000), n);
++	KUNIT_EXPECT_PTR_EQ(test, ave_fw_select_build(&ave_t6041, 0x154000, 0x12c000),
++			    &ave_t6041);
++	KUNIT_EXPECT_FALSE(test, ave_fw_sizes_match(&ave_t6041, 0x154000, 0x12c000));
++	KUNIT_EXPECT_FALSE(test, ave_fw_sizes_match(n, 0x154000, 0x12c000));
++	KUNIT_EXPECT_FALSE(test, ave_fw_sizes_match(n, 0x14c000, 0x130000));
++	KUNIT_EXPECT_TRUE(test, ave_fw_sizes_match(n, 0x154000, 0x130000));
++	KUNIT_EXPECT_NULL(test, n->next_build);
++	KUNIT_EXPECT_TRUE(test, n->boot_qualified);
++	KUNIT_EXPECT_PTR_EQ(test, n->regs, ave_t6041.regs);
++	KUNIT_EXPECT_EQ(test, ave_t6041.boot_device_id, 27U);
++	KUNIT_EXPECT_EQ(test, n->boot_device_id, 25U);
++	KUNIT_EXPECT_EQ(test, n->device_type, 25U);
++	KUNIT_EXPECT_EQ(test, n->boot_arg_value, ave_t6041.boot_arg_value);
++	KUNIT_EXPECT_EQ(test, n->timebase_multiplier, 1U);
++	KUNIT_EXPECT_EQ(test, n->vcbar_mask, ave_t6041.vcbar_mask);
++	KUNIT_EXPECT_EQ(test, n->vcbar_flags, ave_t6041.vcbar_flags);
++	KUNIT_EXPECT_EQ(test, n->lfs_ref_scale, 2U);
++	KUNIT_EXPECT_EQ(test, n->mbox_idle, 0U);
++	KUNIT_EXPECT_FALSE(test, n->restore_data_first);
++	KUNIT_EXPECT_EQ(test, n->text_link_cell, 0U);
++	KUNIT_ASSERT_EQ(test, n->build_count, 1U);
++	KUNIT_EXPECT_EQ(test, n->builds[0].text_boot_word, 0x4224U);
++	KUNIT_EXPECT_EQ(test, n->builds[0].text_crc, AVE_FW_TEXT_CRC_T6041_26B123);
++	KUNIT_EXPECT_PTR_EQ(test, ave_layout_for_crc(n->builds[0].text_crc), &ave_layout_26b123);
++	KUNIT_EXPECT_PTR_EQ(test, ave_layout_for_crc(AVE_FW_TEXT_CRC_T6041_25G83),
++			    &ave_layout_9003_78_0);
++}
++
+ /*
+  * HEVC B flag with a PPS whose num_extra_slice_header_bits is 2. The PPS
+  * comes with the IDR access unit; the B slice after it has two extra bits
+@@ -1949,6 +1992,7 @@ static struct kunit_case ave_abi_cases[] = {
+ 	KUNIT_CASE(ave_m3_probe_only),
+ 	KUNIT_CASE(ave_26b123_layout),
+ 	KUNIT_CASE(ave_t8112_26b123_build),
++	KUNIT_CASE(ave_t6041_26b123_build),
+ 	KUNIT_CASE(ave_hevc_bframe_extra_bits),
+ 	KUNIT_CASE(ave_t8103_26b123_build),
+ 	KUNIT_CASE(ave_t8103_cpu_dart_filter),
+diff --git a/drivers/media/platform/apple/ave/ave-drv.c b/drivers/media/platform/apple/ave/ave-drv.c
+index 08bf915794ff..c0f6dd664f0d 100644
+--- a/drivers/media/platform/apple/ave/ave-drv.c
++++ b/drivers/media/platform/apple/ave/ave-drv.c
+@@ -155,6 +155,37 @@ const struct ave_variant ave_t8103 = {
+ 	.boot_qualified = true,
+ };
+ 
++/*
++ * The M4 Max with the macOS 27.2 (26B123) stub, as on the MacBook Pro
++ * (J616c): the bootloader preloads TEXT 0x154000 and DATA 0x130000 (ADT
++ * segment-ranges) and records TEXT CRC 05baded1. It is the M4 Max's build
++ * of the firmware version the M4 runs on 27.2, and it starts as the other
++ * 27.2 builds do: the boot configuration names the same device number as
++ * the handshake type, here 25, and it speaks the 26B123 command layout. The
++ * 25G83 start (device 27) does not apply to it. The coprocessor and its
++ * start are the M4 Pro's. The word at TEXT 0x4224 is left zero by the
++ * J616c's loader; a loader that sets it is retried with it zeroed. Both
++ * encoders take this build; only the first (ADT ave0) has run it, as the
++ * loader leaves the second disabled.
++ */
++static const struct ave_fw_build ave_t6041_26b123_builds[] = {
++	{ "26B123", 0x154000, 0x130000, AVE_FW_TEXT_CRC_T6041_26B123, 0x4224 },
++};
++
++static const struct ave_variant ave_t6041_26b123 = {
++	.regs = &ave_coproc_v40,
++	.builds = ave_t6041_26b123_builds,
++	.build_count = ARRAY_SIZE(ave_t6041_26b123_builds),
++	.boot_device_id = 25,
++	.boot_arg_value = AVE_COPROC_BOOT_ARG_VALUE,
++	.timebase_multiplier = 1,
++	.vcbar_mask = U64_MAX,
++	.vcbar_flags = AVE_COPROC_VCBAR_VALID,
++	.device_type = 25,
++	.lfs_ref_scale = 2,
++	.boot_qualified = true,
++};
++
+ /*
+  * The M4 Pro (T6040 in the ADT, apple,t6041 in the DT) starts its encoder
+  * like the A18 Pro: same coprocessor registers and boot sequence, its own
+@@ -180,6 +211,7 @@ const struct ave_variant ave_t6041 = {
+ 	.device_type = 25,
+ 	.lfs_ref_scale = 2,
+ 	.boot_qualified = true,
++	.next_build = &ave_t6041_26b123,
+ };
+ 
+ /*
+diff --git a/drivers/media/platform/apple/ave/ave-fw.c b/drivers/media/platform/apple/ave/ave-fw.c
+index 9eb4ca123968..7d10df6e0f09 100644
+--- a/drivers/media/platform/apple/ave/ave-fw.c
++++ b/drivers/media/platform/apple/ave/ave-fw.c
+@@ -40,6 +40,7 @@ static const u32 ave_known_text_crc[] = {
+ 	0x69c54454, /* encoder firmware 9003.78.0 (macOS 26.0.x) */
+ 	AVE_FW_TEXT_CRC_T6040_25G83, /* encoder firmware 9003.78.0 / T6040 */
+ 	AVE_FW_TEXT_CRC_T6041_25G83, /* encoder firmware 9003.78.0 / M4 Max */
++	AVE_FW_TEXT_CRC_T6041_26B123, /* encoder firmware macOS 27.2 26B123 / M4 Max */
+ 	AVE_FW_TEXT_CRC_T6050_26A428, /* encoder firmware macOS 27.0 26A428 / T6050 */
+ 	AVE_FW_TEXT_CRC_T6050_26C5035, /* encoder firmware macOS 27.3 26C5035r / T6050 */
+ 	AVE_FW_TEXT_CRC_T6050_26B8125, /* encoder firmware macOS 27.2 26B8125 / T6050 */
+diff --git a/drivers/media/platform/apple/ave/ave-layout.c b/drivers/media/platform/apple/ave/ave-layout.c
+index e2e03c86cf79..17bd3579dd17 100644
+--- a/drivers/media/platform/apple/ave/ave-layout.c
++++ b/drivers/media/platform/apple/ave/ave-layout.c
+@@ -1008,6 +1008,7 @@ const struct ave_fw_layout *ave_layout_for_crc(u32 crc)
+ 	    crc == AVE_FW_TEXT_CRC_T6050_26B8125)
+ 		return &ave_layout_26a428;
+ 	if (crc == AVE_FW_TEXT_CRC_T8132_26B123 ||
++	    crc == AVE_FW_TEXT_CRC_T6041_26B123 ||
+ 	    crc == AVE_FW_TEXT_CRC_T8122_26B123 ||
+ 	    crc == AVE_FW_TEXT_CRC_T8112_26B123 ||
+ 	    crc == AVE_FW_TEXT_CRC_T8103_26B123)
+diff --git a/drivers/media/platform/apple/ave/ave.h b/drivers/media/platform/apple/ave/ave.h
+index b4d51c9628c0..98a378a360d7 100644
+--- a/drivers/media/platform/apple/ave/ave.h
++++ b/drivers/media/platform/apple/ave/ave.h
+@@ -182,6 +182,12 @@ enum ave_opcode {
+  * this is the TEXT CRC with that word zeroed.
+  */
+ #define AVE_FW_TEXT_CRC_T6041_25G83 0x9a080cad
++/*
++ * The M4 Max build preloaded by the macOS 27.2 (26B123) stub: TEXT 0x154000,
++ * DATA 0x130000. The J616c's loader records this CRC, with the word at
++ * TEXT 0x4224 zero.
++ */
++#define AVE_FW_TEXT_CRC_T6041_26B123 0x05baded1
+ #define AVE_FW_TEXT_CRC_T6050_26A428 0x87279429
+ /* macOS 27.3 beta 1 (26C5035r) / T6050: TEXT 0x158000, DATA 0x134000. */
+ #define AVE_FW_TEXT_CRC_T6050_26C5035 0xc25b4ddb

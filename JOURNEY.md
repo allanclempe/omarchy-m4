@@ -2000,3 +2000,97 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
 
   This is the collision the package audit predicted (OMS-18). It's unrelated to Touch ID or the boot scripts. OMS-38 tracks it.
 - **Proposed hand fix for the soak-test Mac:** hold `spandsp` at 0.0.6 too. It leaves the working audio stack exactly as installed, and nothing in the pending update needs `spandsp` 3. The alternative, pulling `[extra]`'s PipeWire `1.6.11-2` explicitly, changes the audio packages, so it waits for OMS-38's decision.
+
+### 9.92 The video encoder admits its 27.2 firmware: device 25 in the new table (OMS-48, OMS-4, 2026-11-29)
+- **Correction to 9.60 and 9.63:** `apple-ave` is the video *encoder*. Hardware decode is the AVD
+  (`apple-avd`) and works on 27.2 (9.66). Checked again today on the `1.2` soak: ffmpeg decoded a
+  1080p H.264 clip through VA-API on `/dev/video12 [avd]`, 90 of 90 frames, 0 decode errors, with
+  Omarchy's own `libva-v4l2_request-avd 1.3.r11.r169.gc653eaa-2`. OMS-4 is closed.
+- **Nobody upstream had it:** aurora-silicon/linux `main` (`5fb37b42`) and its open PRs admit no
+  27.2 encoder build for T6041, nor for the M4 Pro. #3304 (merged today) enables T6041's second
+  encoder and reads CRCs per node, but admits only 25G83 (TEXT 0x14c000). #3496 (the 32-core GPU
+  image, 9.72) is now merged into `main`.
+- **The CRC:** computed from the encoder firmware in Apple's public Mac16,5 27.2 (26B123) image,
+  fetched by HTTP range requests and kept privately (none of it is in this repo). The method
+  reproduces the driver's known CRCs (25G83 M4 Max `9a080cad`, 26B123 M4 `99fc929a`). The M4 Max's
+  26B123 build is the firmware version the M4 runs on 27.2: TEXT 0x154000 CRC **`05baded1`**, DATA
+  0x130000. Aura records `aurora,ave-text-crc32 = 05baded1` in `/chosen`, so the J616c's loader
+  leaves the word at TEXT 0x4224 zero; our own trace gives the same CRC. The M4 Pro's build has
+  TEXT 0x154000 and DATA 0x12c000; with no M4 Pro here, it's left out.
+- **The device number:** the 27.2 firmware numbers the M4, M4 Pro and M4 Max chips 23, 24 and 25,
+  and boots each as the device of the same number, as every 27.2 entry in `main` does (T8132 23/23,
+  T8122 17/17, T8112 12/12, T8103 7/7). So the M4 Max's build boots as device 25 with handshake
+  type 25. In 25G83 the M4 Max was chip 26, device 28; `main` boots it as device 27 (the M4 Pro's)
+  with type 25, which works. The first write-up of this bullet got the 25G83 numbers wrong, though
+  it gave the same 25/25; the review on PR #31 caught it. An M4 Pro 27.2 entry would need device 24.
+  The upstream patch justifies 25 from the 27.2 builds' pattern and the hardware run alone.
+- **The patch** (`patches/linux-t6041-26b123-ave.patch`, on `main` `5fb37b42`): a T6041 `next_build`
+  variant for 0x154000/0x130000 with CRC `05baded1` and boot word 0x4224, device 25, type 25, the
+  `26B123` command layout, and a KUnit case. The host tests (`tests/run.py`, `run-input.py`,
+  `run-ipc.py`, `run-recovery.py`) pass. The review's fixes after the Mac run changed only the
+  variant's comment and one KUnit assertion (the reasoning above), nothing at runtime. At that point `checkpatch --strict`'s one error was the missing
+  `Signed-off-by`, and KUnit had not run (UML lacks `ARCH_APPLE`); both are settled below.
+- **Built and run on the Mac:** the 9.72 recipe copied to `~/build/oms48/k-ave`, source switched to
+  aurora-silicon/linux `5fb37b42` (as a tarball) with the patch in `source`, `pkgrel=1.3`.
+  `linux-aurora` sha256 `e8c44849…d384374`, headers `adfb4d1d…6b521b`. Allan installed it with
+  `pacman -U` and rebooted into `7.3.0-1-1.3-ARCH`:
+  - `apple-ave 283100000.video-codec: firmware build 26B123 (TEXT 0x154000 CRC 05baded1, DATA 0x130000)`,
+    `/dev/video14`; the firmware starts on the first encode with device 25, and the DARTs show 0 unsafe
+    streams before and after.
+  - 1080p30 testsrc2 clips, 60 frames each, all decoding with no error, PSNR per frame against the
+    source: ffmpeg `h264_v4l2m2m` (Main) average 45.2 dB, min 42.5; `hevc_v4l2m2m` (Main) 46.3/44.4;
+    `v4l2-ctl` with `video_b_frames=3` (3 I, 15 P, 42 B), H.264 45.6/42.5 and HEVC 46.5/44.4.
+    ffmpeg's wrapper ignores `-bf`, so its clips are I and P only.
+  - Against the `1.2` boot: no new kernel error, the two AVE refusal lines gone, 0 failed units, no core
+    dumps, speakersafetyd and greetd active, the 32-core GPU image admitted. `ave1` stays disabled, as
+    #3304 expects with aura b17.
+- **The upstream version** (2026-11-29, Allan's go-ahead): rebased onto aurora main `c3fbd236`. The
+  comment and commit message now justify each value from our own evidence: the ADT sizes, the CRC the
+  loader records, the 27.2 builds' device numbering and the hardware run. Nothing cites Apple's image,
+  as aurora-silicon's IP policy requires. Human `Signed-off-by`, no AI attribution (AGENTS.md's rule);
+  `checkpatch --strict` 0/0/0. A KUnit comment that named the M4 Pro's 27.2 sizes (known only from
+  the image) now names the M4's, which the driver already has. The commit is allanclempe/linux
+  `07ab25e0`, branch `fix/t6041-ave-26b123`. (`51d9b4b2` on `fix/ave-t6041-26b123` is the same
+  change before that comment.)
+- **KUnit:** `kunit.py run --arch=arm64` with `--kunitconfig=drivers/media/platform/apple/ave`, built
+  with LLVM 18 and run under QEMU on the Mac: 53 of 53 pass, `ave_t6041_26b123_build` included
+  (at `51d9b4b2`, which differs from `07ab25e0` only in that comment).
+- **Run at the head:** `linux-aurora 7.3.0.aurora1-1.4` (`51d9b4b2`) and then `1.5` (`07ab25e0`,
+  sha256 `3b5a9266…206d880`, headers `4ce25135…288c3a82`), the same recipe, installed by Allan. On
+  `1.5`: the same admission line; the same four encodes with the same numbers as on `1.3`; 0 new kernel
+  errors against `1.2`, 0 failed units, no core dumps, speakersafetyd on the J616 profile, greetd
+  active. The encoder's node moves between boots (`/dev/video14` on `1.4`, `/dev/video15` on `1.5`), so
+  a test must find it by name (`apple-ave` in `/sys/class/video4linux/*/name`).
+- **Sent:** aurora-silicon/linux#3596 (2026-11-29), in Aurora's What/Tested/Risk/Not yet form,
+  from `allanclempe:fix/t6041-ave-26b123`. It merges cleanly onto main `1957bb76`; the 10 commits since
+  `c3fbd236` touch nothing in the AVE driver.
+- **In the build:** `tools/derive-j616c-image` ships `1.5` from `PKGS` in place of edge-based `1.1`.
+  Edge's tree (omacom/linux-aurora `3058cc5c`) lacks the driver's `next_build` machinery, so the
+  patch doesn't apply there. It checks the encoder's 27.2 build in `apple-ave.ko` (by its CRC's bytes;
+  it matches in `1.4` and is absent from `1.2`), beside the GPU, ANE and ISP checks, which all hold on
+  aurora main's modules. Aurora main's kernel needs #210's speaker-interface helper, so the image
+  installs it at `/usr/local/lib/omarchy-j616c/` with its own drop-in until an omarchy-mac release
+  ships #210 (new test `tools/tests/select-speaker-volume-unlock-test.sh`). The derivation hasn't run
+  yet: it needs the Mac booted into macOS (9.67).
+- **The Mac stays on `1.5`** with #210's hand-installed helper from 9.72. Back to `1.2`:
+  `sudo pacman -U ~/build/oms30/k3496/*.pkg.tar.xz`, then reboot.
+
+### 9.93 Lid-close suspend: the display fails to suspend, and the Mac didn't resume (OMS-53, 2026-11-29)
+- **What happened:** during an omarchy-m-test run on `1.5` (9.92), Allan closed the lid for a 10-minute
+  battery test, and the Mac didn't come back; he powered it off. It was the first suspend on any
+  27.2 boot of this install.
+- **The previous boot's journal:** four deep suspends (15:56, 16:04, 16:04:40, 16:05:11), each with a
+  DCP crash (`RTKit: co-processor has crashed`, a different DCP each time, at 16:04 also the AOP),
+  then `apple-drm display-subsystem: PM: dpm_run_callback(): platform_pm_suspend returns -110`, a
+  fallback to s2idle, and an immediate return. The fifth (16:05:41) logged `PM: suspend entry (deep)`
+  and nothing after.
+- **Not the encoder:** with `apple_ave` unloaded (`modprobe -r`; the driver offers no unbind),
+  `systemctl suspend` at 16:31 failed the same way and came back. OMS-48's change is not involved.
+- **The second hang** (16:27 boot, encoder unloaded since 16:31): lid-close suspends at 16:31,
+  16:35:14 and 16:35:43 each crashed a DCP, failed with `-110` and came back. The next, at 16:36:13,
+  logged `Performing sleep operation 'suspend'` and nothing after. Both hangs came on an attempt
+  about 30 s after earlier failed ones, with several DCPs already crashed that boot. A suspend
+  from a clean boot is still to be tried, as is s2idle only.
+- **Until OMS-53 is settled:** shut down rather than close the lid, and run omarchy-m-test with
+  `--skip sleep`. Next: a baseline on `1.2`, s2idle only, and upstream's T6041 sleep work (#1664
+  merged, #3421 open).
