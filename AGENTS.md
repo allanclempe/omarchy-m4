@@ -174,10 +174,12 @@ Known-good values: ESP `nvme0n1p4`, PARTUUID `e137146e-a21b-4886-9c40-b3b147beb2
   file sums up private team discussion, so it stays on this machine: `.gitignore` excludes it.
   Never commit it, and don't quote it in public files.
 - No Claude Code or AI credit lines anywhere: not in files, code comments, commit messages
-  (no `Co-Authored-By` trailer) or PR descriptions. aurora-silicon forbids AI attribution too
-  (its pre-PR checklist, since 2026-11-21: human author and `Signed-off-by` only, checked in CI).
-  Its PRs target `main` from a `fix/` or `feat/` branch and follow its PR structure
-  (`What`/`Tested`/`Risk`/`Not yet`); see aurora-silicon/agent-guidelines.
+  (no `Co-Authored-By` trailer) or PR descriptions. When a repo or platform requires disclosing
+  that an agent wrote a comment, prefix it with `[Allan's agent]` (no model or tool names, no
+  callout banner). aurora-silicon forbids AI attribution too (its pre-PR checklist, since
+  2026-11-21: human author and `Signed-off-by` only, checked in CI). Its PRs target `main` from
+  a `fix/` or `feat/` branch and follow its PR structure (`What`/`Tested`/`Risk`/`Not yet`); see
+  aurora-silicon/agent-guidelines.
 
 ## Tasks
 
