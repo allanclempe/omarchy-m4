@@ -2001,6 +2001,360 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   This is the collision the package audit predicted (OMS-18). It's unrelated to Touch ID or the boot scripts. OMS-38 tracks it.
 - **Proposed hand fix for the soak-test Mac:** hold `spandsp` at 0.0.6 too. It leaves the working audio stack exactly as installed, and nothing in the pending update needs `spandsp` 3. The alternative, pulling `[extra]`'s PipeWire `1.6.11-2` explicitly, changes the audio packages, so it waits for OMS-38's decision.
 
+### 9.92 The video encoder admits its 27.2 firmware: device 25 in the new table (OMS-48, OMS-4, 2026-11-29)
+- **Correction to 9.60 and 9.63:** `apple-ave` is the video *encoder*. Hardware decode is the AVD
+  (`apple-avd`) and works on 27.2 (9.66). Checked again today on the `1.2` soak: ffmpeg decoded a
+  1080p H.264 clip through VA-API on `/dev/video12 [avd]`, 90 of 90 frames, 0 decode errors, with
+  Omarchy's own `libva-v4l2_request-avd 1.3.r11.r169.gc653eaa-2`. OMS-4 is closed.
+- **Nobody upstream had it:** aurora-silicon/linux `main` (`5fb37b42`) and its open PRs admit no
+  27.2 encoder build for T6041, nor for the M4 Pro. #3304 (merged today) enables T6041's second
+  encoder and reads CRCs per node, but admits only 25G83 (TEXT 0x14c000). #3496 (the 32-core GPU
+  image, 9.72) is now merged into `main`.
+- **The CRC:** computed from the encoder firmware in Apple's public Mac16,5 27.2 (26B123) image,
+  fetched by HTTP range requests and kept privately (none of it is in this repo). The method
+  reproduces the driver's known CRCs (25G83 M4 Max `9a080cad`, 26B123 M4 `99fc929a`). The M4 Max's
+  26B123 build is the firmware version the M4 runs on 27.2: TEXT 0x154000 CRC **`05baded1`**, DATA
+  0x130000. Aura records `aurora,ave-text-crc32 = 05baded1` in `/chosen`, so the J616c's loader
+  leaves the word at TEXT 0x4224 zero; our own trace gives the same CRC. The M4 Pro's build has
+  TEXT 0x154000 and DATA 0x12c000; with no M4 Pro here, it's left out.
+- **The device number:** the 27.2 firmware numbers the M4, M4 Pro and M4 Max chips 23, 24 and 25,
+  and boots each as the device of the same number, as every 27.2 entry in `main` does (T8132 23/23,
+  T8122 17/17, T8112 12/12, T8103 7/7). So the M4 Max's build boots as device 25 with handshake
+  type 25. In 25G83 the M4 Max was chip 26, device 28; `main` boots it as device 27 (the M4 Pro's)
+  with type 25, which works. The first write-up of this bullet got the 25G83 numbers wrong, though
+  it gave the same 25/25; the review on PR #31 caught it. An M4 Pro 27.2 entry would need device 24.
+  The upstream patch justifies 25 from the 27.2 builds' pattern and the hardware run alone.
+- **The patch** (`patches/linux-t6041-26b123-ave.patch`, on `main` `5fb37b42`): a T6041 `next_build`
+  variant for 0x154000/0x130000 with CRC `05baded1` and boot word 0x4224, device 25, type 25, the
+  `26B123` command layout, and a KUnit case. The host tests (`tests/run.py`, `run-input.py`,
+  `run-ipc.py`, `run-recovery.py`) pass. The review's fixes after the Mac run changed only the
+  variant's comment and one KUnit assertion (the reasoning above), nothing at runtime. At that point `checkpatch --strict`'s one error was the missing
+  `Signed-off-by`, and KUnit had not run (UML lacks `ARCH_APPLE`); both are settled below.
+- **Built and run on the Mac:** the 9.72 recipe copied to `~/build/oms48/k-ave`, source switched to
+  aurora-silicon/linux `5fb37b42` (as a tarball) with the patch in `source`, `pkgrel=1.3`.
+  `linux-aurora` sha256 `e8c44849…d384374`, headers `adfb4d1d…6b521b`. Allan installed it with
+  `pacman -U` and rebooted into `7.3.0-1-1.3-ARCH`:
+  - `apple-ave 283100000.video-codec: firmware build 26B123 (TEXT 0x154000 CRC 05baded1, DATA 0x130000)`,
+    `/dev/video14`; the firmware starts on the first encode with device 25, and the DARTs show 0 unsafe
+    streams before and after.
+  - 1080p30 testsrc2 clips, 60 frames each, all decoding with no error, PSNR per frame against the
+    source: ffmpeg `h264_v4l2m2m` (Main) average 45.2 dB, min 42.5; `hevc_v4l2m2m` (Main) 46.3/44.4;
+    `v4l2-ctl` with `video_b_frames=3` (3 I, 15 P, 42 B), H.264 45.6/42.5 and HEVC 46.5/44.4.
+    ffmpeg's wrapper ignores `-bf`, so its clips are I and P only.
+  - Against the `1.2` boot: no new kernel error, the two AVE refusal lines gone, 0 failed units, no core
+    dumps, speakersafetyd and greetd active, the 32-core GPU image admitted. `ave1` stays disabled, as
+    #3304 expects with aura b17.
+- **The upstream version** (2026-11-29, Allan's go-ahead): rebased onto aurora main `c3fbd236`. The
+  comment and commit message now justify each value from our own evidence: the ADT sizes, the CRC the
+  loader records, the 27.2 builds' device numbering and the hardware run. Nothing cites Apple's image,
+  as aurora-silicon's IP policy requires. Human `Signed-off-by`, no AI attribution (AGENTS.md's rule);
+  `checkpatch --strict` 0/0/0. A KUnit comment that named the M4 Pro's 27.2 sizes (known only from
+  the image) now names the M4's, which the driver already has. The commit is allanclempe/linux
+  `07ab25e0`, branch `fix/t6041-ave-26b123`. (`51d9b4b2` on `fix/ave-t6041-26b123` is the same
+  change before that comment.)
+- **KUnit:** `kunit.py run --arch=arm64` with `--kunitconfig=drivers/media/platform/apple/ave`, built
+  with LLVM 18 and run under QEMU on the Mac: 53 of 53 pass, `ave_t6041_26b123_build` included
+  (at `51d9b4b2`, which differs from `07ab25e0` only in that comment).
+- **Run at the head:** `linux-aurora 7.3.0.aurora1-1.4` (`51d9b4b2`) and then `1.5` (`07ab25e0`,
+  sha256 `3b5a9266…206d880`, headers `4ce25135…288c3a82`), the same recipe, installed by Allan. On
+  `1.5`: the same admission line; the same four encodes with the same numbers as on `1.3`; 0 new kernel
+  errors against `1.2`, 0 failed units, no core dumps, speakersafetyd on the J616 profile, greetd
+  active. The encoder's node moves between boots (`/dev/video14` on `1.4`, `/dev/video15` on `1.5`), so
+  a test must find it by name (`apple-ave` in `/sys/class/video4linux/*/name`).
+- **Sent:** aurora-silicon/linux#3596 (2026-11-29), in Aurora's What/Tested/Risk/Not yet form,
+  from `allanclempe:fix/t6041-ave-26b123`. It merges cleanly onto main `1957bb76`; the 10 commits since
+  `c3fbd236` touch nothing in the AVE driver.
+- **In the build:** `tools/derive-j616c-image` ships `1.5` from `PKGS` in place of edge-based `1.1`.
+  Edge's tree (omacom/linux-aurora `3058cc5c`) lacks the driver's `next_build` machinery, so the
+  patch doesn't apply there. It checks the encoder's 27.2 build in `apple-ave.ko` (by its CRC's bytes;
+  it matches in `1.4` and is absent from `1.2`), beside the GPU, ANE and ISP checks, which all hold on
+  aurora main's modules. Aurora main's kernel needs #210's speaker-interface helper, so the image
+  installs it at `/usr/local/lib/omarchy-j616c/` with its own drop-in until an omarchy-mac release
+  ships #210 (new test `tools/tests/select-speaker-volume-unlock-test.sh`). The derivation hasn't run
+  yet: it needs the Mac booted into macOS (9.67).
+- **The Mac stays on `1.5`** with #210's hand-installed helper from 9.72. Back to `1.2`:
+  `sudo pacman -U ~/build/oms30/k3496/*.pkg.tar.xz`, then reboot.
+
+### 9.93 Lid-close suspend: the display fails to suspend, and the Mac didn't resume (OMS-53, 2026-11-29)
+- **What happened:** during an omarchy-m-test run on `1.5` (9.92), Allan closed the lid for a 10-minute
+  battery test, and the Mac didn't come back; he powered it off. It was the first suspend on any
+  27.2 boot of this install.
+- **The previous boot's journal:** four deep suspends (15:56, 16:04, 16:04:40, 16:05:11), each with a
+  DCP crash (`RTKit: co-processor has crashed`, a different DCP each time, at 16:04 also the AOP),
+  then `apple-drm display-subsystem: PM: dpm_run_callback(): platform_pm_suspend returns -110`, a
+  fallback to s2idle, and an immediate return. The fifth (16:05:41) logged `PM: suspend entry (deep)`
+  and nothing after.
+- **Not the encoder:** with `apple_ave` unloaded (`modprobe -r`; the driver offers no unbind),
+  `systemctl suspend` at 16:31 failed the same way and came back. OMS-48's change is not involved.
+- **The second hang** (16:27 boot, encoder unloaded since 16:31): lid-close suspends at 16:31,
+  16:35:14 and 16:35:43 each crashed a DCP, failed with `-110` and came back. The next, at 16:36:13,
+  logged `Performing sleep operation 'suspend'` and nothing after. Both hangs came on an attempt
+  about 30 s after earlier failed ones, with several DCPs already crashed that boot. A suspend
+  from a clean boot is still to be tried, as is s2idle only.
+- **Until OMS-53 is settled:** shut down rather than close the lid, and run omarchy-m-test with
+  `--skip sleep`. Next: a baseline on `1.2`, s2idle only, and upstream's T6041 sleep work (#1664
+  merged, #3421 open).
+
+### 9.94 Deep sleep bisected: the DCPs' own suspend touched powered-off blocks; the sleep entry is what's left (OMS-53, 2026-11-29)
+- **Where this follows:** 9.92 and 9.93 are on the OMS-48 branch, not yet on this one. The Mac
+  (`clempe-apple-macbookpro-2`) runs `linux-aurora 7.3.0.aurora1-1.7`, built at 17:53 from
+  `patches/linux-t6041-26b123-s2r-dcp.patch` as it was then. Its Stage 2 has been aura
+  `1.0.0b17-g36b6f2bd` (edge's `aura 1.0.0b17.r20261129-1`, tested for OMS-48) since the 18:57 boot.
+  Earlier runs were on the pinned `1.0.0b17`. The bisect `appledrm.ko` is built on the Mac in
+  `~/build/oms53/k-bisect` against the `1.7` headers. Each run is one `rtcwake -d rtc1 -m mem -s 15`
+  from a fresh boot.
+- **Correction:** the 18:37 boot's three "clean" deep suspends were bisect aborts at stage 10
+  (`T6041 S2R bisect: internal power-off + D572 ok`), not real sleeps. On `1.7` a real deep sleep
+  resets within seconds, with either Stage 2: at 19:01:32 on `g36b6f2bd` it did the same.
+- **The display's suspend works on firmware 27.** Stages of `appledrm.t6041_s2r_stage`:
+
+  | Stage | Runs, then aborts | Result |
+  | --- | --- | --- |
+  | 10 | internal DCP power-off, `D572` | ok (18:38) |
+  | 11 | + `A550` | ok (19:04:57) |
+  | 12 | + RTKit idle | ok, status `0x6d` (19:11:48) |
+  | 1 (older build) | + every DCP's firmware stop | `FW_STOP ok, unwinding` (18:32) |
+  | 2 | + all five power chains down | ok, restart returned 0, display back (19:27) |
+  | 3 | + held down 3 s | ok, display back (19:31) |
+
+  The chains go down in register order: `ext3`, `ext2`, `ext1`, `ext0`, then `main` (14 domains,
+  with the fabric). Each starts at sys `0xff` fe `0xff` cpu `0x1f0003ff`. The external chains end at
+  sys `0x100` fe `0x300` cpu `0xf000300`, and `main` at sys `0x300` fe `0x300` cpu `0xf000300`, with
+  no PARENT_OFF latch (`0x800`).
+- **Abort artefacts, not the bug:** an abort at stages 10 to 12 can't bring the display back. It
+  doesn't undo `A550`, and the restart after idle times out (`-110`). So the screen stays dark while
+  the kernel runs (Caps Lock toggles), and the next suspend is refused (`GPU refused sleep: EBUSY`).
+  The ticket's "stage 1 froze" is the same: `START after FW_STOP returned -62`, then the next
+  suspend.
+- **The module loads from the initramfs.** omarchy-mac-boot's display drop-in puts `appledrm` there,
+  so a swapped module only runs after `limine-mkinitcpio`. The stage-12 module installed at 18:36
+  went live only through the initramfs rebuild of 18:42's `omarchy update`.
+- **Device order:** an s2idle run with `pm_async=0`, `pm_print_times=1` and `log_buf_len=16M` (the
+  default 256 KiB buffer missed 820 messages to DCP firmware syslog). After `display-subsystem`
+  (#48), the suspend runs each DCP's own platform device (#62, #78 to #80, the internal one at #216),
+  then the display DARTs.
+- **Root cause of the device-phase reset:** a deep sleep is firmware-driven
+  (`pm_suspend_via_firmware()`), so each DCP's own `dcp_platform_suspend()` took its firmware-sleep
+  branches. By then the display's host-driven stop had already stopped those DCPs and lowered their
+  power words. On this fabric, a read of a powered-down block stalls the CPU instead of faulting
+  (the comment in `apple-dart.c`'s interrupt handler), and the chip resets. Only `ext_dead`
+  returned early, and the stop sets it only for a DCP whose firmware ran. `dcp_platform_resume()`
+  runs before the display's resume, so it would have hit the same blocks.
+- **Fix:** both callbacks return at once while `dcp_t6041_down` says the host stop has the display
+  down. The display subsystem's resume starts every DCP afterwards. It's in the patch as two more
+  hunks; the patch applies to `07ab25e`, and the result matches the tested source.
+- **With the fix:** `pm_test` passes at every level, each holding 5 s and resuming in the same boot:
+  `devices` (19:52), `platform` (19:56:03), `processors` (19:56:36, CPU2 to CPU13 back) and `core`.
+  All five DCPs log `down by the host stop, own suspend skipped` and `still down by the host stop,
+  own resume skipped`. The GPU's `sleep refused before the commit: GPU firmware never stopped` is
+  expected there: `pm_test` stops before the commit that stops the GPU.
+- **Still broken:** a real deep sleep (19:54) resets, well before the 15 s wake. It's in
+  `t6041_sleep_enter()`: the Secure Enclave stop, the coprocessor stops, the commit with the GPU's
+  stop, the commit register, and aura's S2R mailbox. The driver's header says these follow macOS
+  26.6.2's last steps and values; this Mac runs 27.2 firmware.
+- **Hand changes on the Mac, to undo when OMS-53 is done:**
+  - The bisect `appledrm.ko` in `/lib/modules` and the UKI. The UKI before it is
+    `~/build/oms53/omarchy_linux-aurora.efi.stage12`; reinstalling `linux-aurora` `1.7` brings back
+    the packaged module.
+  - `log_buf_len=16M` in `/etc/default/grub`. Undo: restore `/etc/default/grub.oms53-bak`, then run
+    `limine-mkinitcpio`.
+- **Next:** bisect the sleep entry the same way, aborting before the enclave stop, before the
+  coprocessor stops, and before the commit.
+
+### 9.95 The commit write resets the chip on 27.2 (OMS-53, 2026-11-30)
+- **Kernels:** built on the Mac from the `1.7` recipe, with the S2R patch as of 9.94 (DCP guard in
+  the packaged `appledrm`) and a debug-only patch adding `t6041_sleep.stage`. The debug patch
+  never goes into the image. The builds were `1.8` (stages 1 to 4, `~/build/oms53/k-s2r3`), `1.9`
+  (+ hold points 5 to 14 in the commit, `k-s2r4`) and `1.10` (holds 12 and up never arm WD2,
+  + holds 15 and 16, `k-s2r5`). The Mac runs `1.10` with the stage at 0. Stage 2 is still aura
+  `1.0.0b17-g36b6f2bd`.
+- **Results**, one `rtcwake -d rtc1 -m mem -s 15` per fresh boot:
+
+  | Stage | Runs up to | Result |
+  | --- | --- | --- |
+  | 1 | the refusal checks (display domains, parked-CPU hold, coprocessors) | refused, Mac up (08:46) |
+  | 2 | + Secure Enclave stop | refused, Mac up (08:48) |
+  | 3 | + coprocessor stops (PMP, ANS) | no reset; Mac up without storage, mouse dead |
+  | 4 | the full commit without arming WD2 | reset (08:44, `1.8`) |
+  | 11 | the commit up to before the PTD pulse and WD2 | frozen, no reset |
+  | 13 | + WD2's disables (not armed), clocks, aura's resume address, SPMI idle, keep-alive tables | frozen, no reset |
+  | 14 | + the commit write (`writel(1, s->commit)`) | reset |
+
+  Stage 13 on `1.9` reset only because WD2 was armed before that hold (5 s at 24 MHz); `1.10`
+  fixed that.
+- **Timing:** at stage 14, `rtcwake` ran at 09:26:48 and the next kernel started at 09:27:08. A
+  normal reboot takes about 15 s from command to kernel, so the reset comes a few seconds after the
+  commit, well before the RTC wake. It isn't the wake path, and it isn't WD2.
+- **So:** everything the driver does before the commit write runs without a reset. The driver's
+  last steps and values come from a macOS 26.6.2 trace. The resets are the same with aura
+  `1.0.0b17` and `1.0.0b17-g36b6f2bd`.
+- **Correction (same day, from a review of the bisect by Gemini Neon, checked in `sleep.c`):**
+  stage 14 doesn't show that the commit write itself resets. The engine gives the cores 33 ms
+  from the commit to their WFI ("A hang from here ends at the watchdog"), and stage 14 spins
+  instead of entering WFI, so it resets even if the sleep works. Stage 4 (the full commit, with the
+  real WFI) fits two readings:
+  - (A) the engine stalls on the way down over a precondition.
+  - (B) the chip sleeps, wakes at once on a pending wake source, and the wake fails in aura or
+    `cpu_resume`. The wake program leaves WD2 running for 5 s, which matches the timing.
+- **Upstream:** aurora-silicon/linux#3421 (open) restores the GP PCIe ports and display clusters on
+  wake. It doesn't touch the commit, and its J575c deep-sleep cycles don't say which stub.
+- **Next:** see what the driver flags before the commit (its late counters are only printed after
+  a wake), for which a log that survives the reset is worth trying. Failing that, a macOS 27.2
+  trace of the last steps under aura's hypervisor.
+- **Hand changes on the Mac:** `linux-aurora 1.10`, a debug build, in place of `1.7`. Installing
+  `1.8` already removed 9.94's hand-built `appledrm.ko` along with `1.7`'s module directory.
+  Undo: `pacman -U` the `1.7` packages from `~/build/oms53/k-s2r2`, or a release build of the patch.
+  9.94's `log_buf_len=16M` is still in `/etc/default/grub`.
+
+### 9.96 Deep sleep wakes once the Secure Enclave is told to sleep (OMS-53, 2026-11-30)
+- **Notes that survive the reset:** the debug patch writes up to 23 bytes into PMU scratch
+  `0x8308..0x831e`, the range `sleep.c` already uses for other chips ("readable after a reset";
+  `0x831f` up isn't Linux's). They're read after the next boot from
+  `/sys/bus/nvmem/devices/spmi_nvmem0/nvmem` (`dd … | od -An -tx1`; `xxd` isn't installed).
+  Gemini Neon reviewed each version. Its first review moved the commit notes before the commit's
+  tail, so they don't eat into the engine's 33 ms window. PMU `0xf801` reads `0x30` after every
+  boot, so it says nothing about a sleep.
+- **`1.12`, stage 0, restart after about 6 s:** every counter was clean and every power domain
+  off at hold 10, except the SEP word: `0x4f` / `0x0c` (actual 4, bits 10 and 11). The wake marker
+  was never written.
+- **`1.13`, the SEP word at seven points, restart after about 8 s:** from before the SEP stop until
+  just before `t6041_wake_sep()`, the SEP domain stayed fully on (`ff/00`, auto state `f`). The
+  500 ms wait for it to reach off timed out. `ps_match_all()`'s auto-state write didn't take.
+  Only `t6041_wake_sep()`'s disable bit moved it, to `4f/0c`.
+- **Cause: no one told the SEP to sleep.** Touch ID wasn't on on this install
+  (`/etc/omarchy-mac/touchid-on` absent, `omarchy-mac-touchid-load` skipped every boot), so
+  `apple-sep` never loaded and nothing registered the enclave stop.
+  `apple_sleep_enclave_stop_all()` then returns 0 without sending `SEP SLEEP`, and the driver
+  commits with the Secure Enclave running. `sleep.c` refuses exactly this on other chips ("refused:
+  SEP has no prepared irreversible sleep request"); `t6041_sleep_enter()` doesn't check.
+- **With Touch ID on (11:15):** `apple_sep` bound to `406600000.sep`, status `ready`.
+  `sleep_refuse_before_send=1` showed the enclave stop registered and reached (`test: precommit
+  refusal before SEP SLEEP; request not sent`, `refused before SEP SLEEP was sent: -125`).
+- **The deep sleep worked (11:19:15 to 11:19:34, same boot):**
+  `a5 20 00 4f 03 14 0f 07 00 0f 07 0f 07 0f 07 0f 07 10 0f 07 0f 07 10`.
+  - The wake step `0x20` was written: the Mac slept and came back into Linux.
+  - Right after `SEP SLEEP`, the SEP word was `0f/07` (actual 0, disable set), with a 0 ms wait.
+  - At the commit it was `0f/07/10`, as `sleep.c` records for macOS (`0x0f`, `0x10`).
+  - No failed units; display, Wi-Fi and Touch ID back. `the enclave is back from its sleep
+    request`; both PCIe links came back.
+- **Still wrong on the wake:** the PMP didn't restart (`RTKit: endpoint discovery failed: -62`,
+  `firmware did not come back from sleep: -62`, `PMP did not acknowledge requests 0x3c00`). Before
+  the sleep it already logged `PMP still acknowledges withdrawn requests 0x3c00`. From the same
+  burst on, `apple_soc_edac` reports `hardware error: event-log source 9` every few seconds.
+- **To fix in the driver:** `t6041_sleep_enter()` should refuse a deep sleep when the SEP is
+  running and no enclave stop is registered, so a Mac without Touch ID fails cleanly instead of
+  resetting.
+- **Not to use with `apple_sep` loaded:** stages 2 and 3, which abort after `SEP SLEEP` went out.
+  `sep_pm_commit_finish()` panics on that on purpose ("SEP SLEEP was sent without a physical
+  sleep/wake").
+
+### 9.97 An M5 Air needs the same alpha fallback; it goes to hyprwm (OMS-30, 2026-11-30)
+- **The M5:** after the 2026-11-29 edge update, Scott's M5 Air (J815) failed to start Hyprland on
+  some boots, at greetd and in the session, with aquamarine's `format XR24 isn't supported by primary
+  backend`, the J616c's 27.2 failure (9.61). Its primary plane offers no XRGB8888 on any boot
+  (AB4H, AR30, AR24, AB24 and YUV formats), passing or failing. On a passing boot the first scanout
+  buffer is AR24; on a failing one an early property refresh rebuilds the monitor's framebuffers in
+  XR24 and Hyprland aborts in `IFramebuffer::alloc`. So the earlier sign that the boot chain mattered
+  was the intermittency, not the boot chain. With this repo's `aquamarine 0.16.0-1.4` (sha256
+  `5d52ab0c…237b`) and `hyprland 0.57.2-9.2` (sha256 `bf3b3153…beab64`) it passed 6 boots of 6;
+  edge's own stack failed on the first. This contradicts omarchy-pkgs#2956's premise (that the M5
+  no longer needs 0005).
+- **#496's open review point is already fixed in #2739's 0005:** hyprwm/aquamarine#496 (Joshua's
+  original, closed 2026-11-14 by hyprwm's bot because its author is not vouched there) has a P2
+  comment: the DRM.cpp commit checks accept the alpha buffer on every plane. #2739's 0005 accepts it
+  at both checks (`commitState`, `commitAsync`) only through `scanoutAlphaAliasAccepted()`, which
+  requires the plane to lack the opaque format and offer the alpha variant;
+  `tests/ScanoutAlias.cpp` covers a plane with both.
+- **Upstream route:** hyprwm accepts pull requests only from vouched contributors. Scott is, and
+  takes both fixes to hyprwm, crediting their authors: aquamarine from #2739's 0005, and Hyprland's
+  `ensureBufferPresent` fix (`patches/hyprland-alpha-variant-buffer-present.patch`, #3854). The M5
+  result goes on #2739 and #2956.
+- **#3854 rebased:** edge's Hyprland is now `0.57.2-10` (ABI rebuild triggers, #3868), so #3854 moved
+  to `-11`: rebased onto omarchy-pkgs `master` (the patch applied unchanged), `pkgrel=11`, the README
+  naming the M5 Air too; head `f13ad9c7`, still a draft.
+- **When hyprwm's fixes reach edge:** drop the `aquamarine` and `hyprland` pins and the `IgnorePkg`
+  holds on `aquamarine`, `hyprland`, `hyprpm` and `omarchy-hyprland-titlebars` from
+  `tools/derive-j616c-image`, close #3854 if hyprwm's Hyprland fix lands first, and update the
+  aquamarine and Hyprland rows in AGENTS.md's hand-fix table.
+
+### 9.98 The PMP restarts after a wake, and deep sleep without Touch ID is refused (OMS-53, 2026-11-30)
+- **The PMP's power words (`1.15`, run A, `pmp_off` off):**
+  `before 0x1f0f03ff/0x1f0002ff/0x1f0003ff, at the commit (same), woke 0xf000300/0x1f0002ff/0xf000300,
+  restored 0x1f0003ff/0x1f0002ff/0x1f0003ff` (pmp / pms / pms_sram).
+  - The sleep turned the PMP's domain and its SRAM off, and the wake's restore raised both.
+  - The PMP still failed with `-62`. Lowering the domain at the commit ourselves (`pmp_off`, as
+    `sleep.c` does for the T8142) would add nothing, so run B wasn't needed.
+  - Bits 19:16 of the pmp word (`f` before, 0 after) aren't put back by `t6041_ps_restore()`.
+    `1 power domains took more than 3 ms to come back` is now a warning.
+- **Cause: the SRAM range.** The PMP node has no `apple,sram-keep`, so `pmp.rs` falls back to
+  `HW_CFG_T6041`: `sram_backup: Some((0x61000, 0x7d000))`, `sram_backup_data: false`. Its own
+  comment says 27.2's firmware has `__DATA` at `0x62000`. The wake wrote back a range a page too low,
+  into an SRAM that had lost power. The T8132 had the same 26.6.2-to-27.2 shift and reads the offset
+  from the SRAM header (word `0x234`). Found with Gemini Neon, checked in `pmp.rs`.
+- **Fixes, as patches against `07ab25e` (in `patches/`, listed in its README):**
+  - `linux-t6041-pmp-sram-data.patch`: `sram_backup_data: true` for the T6041.
+  - `linux-t6041-sleep-sep-guard.patch`: `t6041_sleep_enter()` refuses while the SEP runs and no
+    enclave stop is registered (`apple_sleep_enclave_prepared()`, new in `sleep.c`).
+  - Both reviewed by Neon. It found no path where the guard refuses a valid sleep: the SEP driver
+    registers its stop from its own suspend, before the sleep entry.
+- **`1.16`** (the `1.15` recipe plus both, built on the Mac in `~/build/oms53/k-s2r11`):
+  - **Touch ID on (13:08):** slept and woke. The PMP restarted (`RTKit: Initializing`), with no
+    `-62` and no `PMP did not acknowledge requests`.
+  - **Touch ID off for one boot** (`touchid-on` moved aside, `apple_sep` not loaded): the sleep
+    was refused at 13:20:55 (`refused: the SEP is running (0x1f0000ff) and no driver will put it to
+    sleep`), and the Mac stayed up.
+- **Still open:**
+  - `apple_soc_edac … event-log source 9` keeps firing after the wake. It isn't the PMP.
+  - The SD reader and Bluetooth resume before their PCIe links are retrained (`D3hot to D0,
+    device inaccessible`).
+  - Which domain takes more than 3 ms; bits 19:16 of the pmp word.
+  - A second sleep in one boot, and a lid close.
+- **On the Mac:** `linux-aurora 1.16`, a debug build (stage parameter, holds, PMU notes, PMP
+  logging), and Touch ID on. 9.94's `log_buf_len=16M` is still in `/etc/default/grub`.
+
+### 9.99 Sent upstream: the DCP and PMP fixes, and rows for #3670 (OMS-53, 2026-11-30)
+- **Search first, as aurora-silicon's rules ask:**
+  - aurora-silicon/linux#3670 (RyanTheTide, open) already refuses a T6041 deep sleep with no
+    SEP sleep request registered. It's simpler than our guard (no SEP-word check), and its Not
+    yet asked for the refusal path on hardware and a J616c row. So our SEP-guard patch wasn't
+    sent; the rows went to #3670 instead.
+  - No open PR touched the T6041 PMP's SRAM range or the DCPs' own sleep callbacks.
+- **Rebase onto main `45d7f828`:** the PMP patch applied as is. The DCP patch's power-off and
+  recommit hunks failed against main's newer T6040 handling and waitqueue idle waits. Gemini Neon
+  rebased them, listed what in main's stop and recommit could change the tested behaviour, and
+  proposed the split into two commits. Checked: its diff applies to main and gives its `dcp.c`,
+  and every hunk matches the tested one.
+- **One hardware row for all three** (their rules count a row for each PR whose commits a tree
+  carries unchanged). The tree was main `45d7f828` + the DCP rebase + the PMP fix + #3670 at
+  `0d460a7`, with no debug code, built on the Mac as `linux-aurora 7.3.0.aurora1-2.1`
+  (`~/build/oms53/k-main1`), default command line:
+  - With `apple_sep` bound: slept 14:29:25 to 14:29:42, same boot. All five DCPs skipped their
+    own callbacks, the PMP restarted, the SEP came back, 0 failed units. The only kernel errors
+    were the ANE and DCP `init props` lines every boot has, plus `event-log source 9` after the
+    wake.
+  - With `apple_sep` not loaded (`touchid-on` moved aside for one boot): `refused: no SEP has a
+    sleep request ready` at 14:32:56, and the Mac stayed up.
+- **Posted (Allan's go-ahead):**
+  - Commits created on `allanclempe/linux` through GitHub's git-data API: Allan as author and
+    committer, `Signed-off-by` only, no attribution. Each branch's file is byte for byte the
+    tested one.
+  - [#3687](https://github.com/aurora-silicon/linux/pull/3687) "drm/apple: T6041 host-driven
+    sleep on DCP firmware 27": `7c2bf06` (skip the DCPs' own sleep callbacks while the T6041
+    host stop has them down) and `3294c96` (the firmware 27 calls).
+  - [#3688](https://github.com/aurora-silicon/linux/pull/3688) "soc: apple: pmp: take the T6041
+    data segment offset from the SRAM header": `f919dbb`.
+  - The two rows as a comment on #3670.
+  - The `leaving-pr-comments` skill's AI callout was left off that comment: aurora-silicon
+    forbids any AI attribution, and the repo's own rules win.
+- **Still open on OMS-53:**
+  - `event-log source 9` after the wake.
+  - The SD reader and Bluetooth after the wake.
+  - A second sleep in one boot, and a lid close.
+  - J614c and J575c rows for #3687 and #3688.
+  - On the Mac: `linux-aurora 2.1` (main + the three PRs, no encoder fix) is installed. A build
+    with the encoder fix (OMS-48, aurora-silicon/linux#3596) and these goes back on once
+    they're in.
+
 ### 9.100 The Neural Engine admits the 32-core J616C's 27.2 preload (OMS-47, 2026-11-30)
 - **Why it refused:** aurora-silicon/linux `main` (`42169a04`) has one H16 27.2 (26B123) profile,
   added by linux#1954 with another J616C's preload digest (`d1bdb9d0…`; which J616C isn't recorded,
