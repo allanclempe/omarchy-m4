@@ -2000,3 +2000,29 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
 
   This is the collision the package audit predicted (OMS-18). It's unrelated to Touch ID or the boot scripts. OMS-38 tracks it.
 - **Proposed hand fix for the soak-test Mac:** hold `spandsp` at 0.0.6 too. It leaves the working audio stack exactly as installed, and nothing in the pending update needs `spandsp` 3. The alternative, pulling `[extra]`'s PipeWire `1.6.11-2` explicitly, changes the audio packages, so it waits for OMS-38's decision.
+
+### 9.101 Greptile's P1s on the split QEMU PRs fixed (OMS-41, 2026-12-01)
+- **Asked on 2026-11-30**, in birkskyum's review of omacom/omarchy-pkgs#3602 and #3603, holding both until #3505 merges:
+  - #3602 (`1000`): on an arm64 host with 39 or 42 address bits, the search starts at 96 TiB, past everything the host can map; the refused claim ends the search, so mappings fail with ENOMEM.
+  - #3603 (`1001`): `io_submit` checks the guest's iocbs and iovecs, then hands the kernel the guest's own, which another guest thread can change in between; and the EFAULT retry reads the guest's numeric descriptor when the event is collected, which may name another file by then.
+- **All three reproduce on the patches as reviewed**, which are also what the installed `qemu-user-static 1:11.1.3-1` is built from:
+  - `smallhost.c` on an x86-64 host with `-B` standing in for a 39- or 42-bit host (`0x7f8000000000`, `0x7c0000000000`): the guest's first mapping, its stack, fails with ENOMEM. Stock QEMU under the same `-B` runs.
+  - `aiorace.c`, iocb swap: the host kernel writes QEMU's own memory and QEMU segfaults, every run, on the x86-64 host and on the Mac (installed package, 4 KiB and 16 KiB user pages).
+  - `aiorace.c`, fd reuse: a pipe read whose buffer QEMU write-protects again (code on its page) fails with EFAULT; the guest has closed the pipe and opened `/proc/self/cmdline` under the same number, and the retry returns that file's contents.
+- **Fixes**, squashed into each patch, the branches got one commit each:
+  - `1000` probes once at startup whether the host can map past the guest's 2^47 (`MAP_FIXED_NOREPLACE` at that address: ENOMEM means no). Only then does QEMU place mappings itself and start them at 3/4 of 2^47; a smaller host keeps stock QEMU's search and layout. A claim refused with anything but EEXIST ends that search pass, not the search.
+  - `1001` copies each iocb and iovec array, checks the copies and submits those; events are collected into QEMU's memory and reach the guest naming its iocb. A read holds a duplicate descriptor, submitted in the copy and used by the retry, which falls back to the current position on ESPIPE (a pipe). io_cancel finds the copy by the guest's iocb, io_destroy frees the context's copies. A guest reaping completions from the AIO ring itself would see QEMU's copies named there; libaio uses io_getevents.
+- **Checked** with static builds, on the x86-64 dev machine (x86-64 guest, the host can't map 2^47, so `1000` stays out) and on the Mac (cross-built aarch64, run from `/tmp`, nothing installed):
+
+  | Check | as reviewed | fixed |
+  | --- | --- | --- |
+  | `smallhost.c`, 512 GiB and 4 TiB guest reach (x86-64 host) | ENOMEM at the stack | passes, placed as stock QEMU |
+  | `mmaptest.c` on the Mac, 4 KiB / 16 KiB user pages | passes (hugetlb: see 9.56) | the same results, addresses unchanged |
+  | `node:22-slim` `node -e` on the Mac, 4 KiB user pages | 10/10 | 10/10 |
+  | `aiotest.c`, both hosts, both page sizes | passes | passes |
+  | `aiorace.c` fd reuse | reads the other file | reads the pipe |
+  | `aiorace.c` iocb swap, 200000 submissions | QEMU segfaults | 0 wrong completions |
+
+  SQL Server 2022 (`mssql/server:2022-latest`, already on the Mac) ran in a throwaway container with the fixed binary as its entrypoint, so `sqlservr` ran under it rather than the binfmt rule: ready in 25 s, 200,000 rows inserted, `BACKUP ... WITH CHECKSUM`, `RESTORE VERIFYONLY`, a restore to a second database with matching count and checksum, and `DBCC CHECKDB` clean on both. Container and files removed afterwards; the deliberate crashes of the installed QEMU left two core dumps in the Mac's coredump store.
+- **Not yet:** #3602 still needs its rebase onto `master` once #3505 merges. The image's `QEMU_PKGS` input is still built from the reviewed patches, so the installed package carries both AIO bugs until it's rebuilt from the fixed branches. Not run: an ARM machine with 39- or 42-bit addresses.
+

@@ -100,6 +100,10 @@ row below. A task whose fix lives only on the Mac isn't done.
   `mmaptest.c` (a static x86-64 program) checks the guest layout cases from the PR's review (JOURNEY 9.56).
   Drop the backport block when moving to qemu 11.2.
   `aiotest.c` checks the AIO cases, and `aioharness.sh` hands it an address in QEMU's own memory.
+  `aiorace.c` (run through the harness with `PROG=./aiorace`) checks the two findings from omarchy-pkgs#3603's
+  review: a guest thread swapping a submitted iocb, and a retried read whose descriptor the guest
+  reused. `smallhost.c` checks omarchy-pkgs#3602's: a host that can't map past 2^47, stood in for with `-B`
+  (JOURNEY 9.101).
   The image no longer uses its binary: the same three fixes now ship as patches in omacom/omarchy-pkgs
   `qemu-user-static` (QEMU 11.1.3): #3505 (source build, `1002`), #3602 (`1000`) and #3603 (`1001`),
   merged for the derivation's input (JOURNEY 9.55, 9.56).
