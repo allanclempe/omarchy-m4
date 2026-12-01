@@ -2054,6 +2054,12 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
     README and description naming #4217 in place of #2739.
   - Both opened or kept as drafts until both were pushed, then marked ready together; this
     repository builds only non-draft PRs and auto-merges them once CI is green. Linked #4217 on #2739.
+  - **The gate:** as Allan is neither a collaborator nor vouched there, both PRs' builds wait for a
+    maintainer's `build-approved` label, and auto-merge does not arm (`action=none`), so a
+    maintainer merges by hand. A new push clears the label. Greptile passed both; its one P2 on
+    #4217 (the recipe never ran 0005's `scanoutAlias` test) is fixed by a `check()` running
+    `scanoutAlias` and `commitThread` (`b84da54b`; `makepkg` in an x86_64 container passes both).
+    Asked Joshua or a maintainer on #4217 for `build-approved` on both.
   - **Name clash:** edge's `aquamarine 0.16.0-1.4` is not this repo's Mac-built `1.4` (that one is
     edge's old `1.2` plus 0005, without the cursor patch). The Mac holds aquamarine in `IgnorePkg`,
     so nothing changes there by itself. When the image moves to edge's build, take it from
