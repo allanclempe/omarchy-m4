@@ -1,5 +1,5 @@
 /*
- * x86-64 guest checks for the two review findings on qemu-user's Linux AIO
+ * x86-64 guest checks for the review findings on qemu-user's Linux AIO
  * passthrough (omacom/omarchy-pkgs#3603). Build static on x86-64:
  * cc -O2 -static -pthread. Usage: aiorace HOSTADDR|-  (as aiotest).
  *
@@ -10,6 +10,8 @@
  *   page) fails with EFAULT in the kernel and is retried when collected. The
  *   guest has meanwhile closed its descriptor and opened another file under
  *   the same number. The retry must read the submitted file, not the new one.
+ * submit-destroy: guest threads race io_submit with io_destroy on the same
+ *   context. QEMU must not use-after-free or double-free its request copies.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -156,6 +158,69 @@ static void retry_fd_reuse(void)
     close(other);
 }
 
+#define SD_BATCH 256
+#define SD_ROUNDS 200
+
+static aio_context_t sd_ctx;
+static struct iocb sd_cbs[SD_BATCH];
+static struct iocb *sd_list[SD_BATCH];
+static char sd_buf[64];
+static volatile int sd_done;
+
+static void *sd_submitter(void *arg)
+{
+    (void)arg;
+    while (!__atomic_load_n(&sd_done, __ATOMIC_ACQUIRE)) {
+        aio_context_t c = __atomic_load_n(&sd_ctx, __ATOMIC_ACQUIRE);
+        if (c) {
+            syscall(SYS_io_submit, c, SD_BATCH, sd_list);
+        }
+    }
+    return NULL;
+}
+
+static void submit_destroy_race(int fd)
+{
+    pthread_t t[3];
+    int i, round;
+
+    for (i = 0; i < SD_BATCH; i++) {
+        memset(&sd_cbs[i], 0, sizeof(sd_cbs[i]));
+        sd_cbs[i].aio_lio_opcode = IOCB_CMD_PREAD;
+        sd_cbs[i].aio_fildes = fd;
+        sd_cbs[i].aio_buf = (uintptr_t)sd_buf;
+        sd_cbs[i].aio_nbytes = sizeof(sd_buf);
+        sd_list[i] = &sd_cbs[i];
+    }
+    sd_done = 0;
+    for (i = 0; i < 3; i++) {
+        pthread_create(&t[i], NULL, sd_submitter, NULL);
+    }
+    for (round = 1; round <= SD_ROUNDS; round++) {
+        aio_context_t c = 0;
+        struct timespec pause = { 0, (round & 15) * 50000 };
+
+        if (syscall(SYS_io_setup, 1, &c) != 0) {
+            printf("FAIL submit-destroy             io_setup round=%d errno=%d\n",
+                   round, errno);
+            failures++;
+            break;
+        }
+        __atomic_store_n(&sd_ctx, c, __ATOMIC_RELEASE);
+        if (pause.tv_nsec) {
+            nanosleep(&pause, NULL);
+        }
+        syscall(SYS_io_destroy, c);
+        __atomic_store_n(&sd_ctx, 0, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&sd_done, 1, __ATOMIC_RELEASE);
+    for (i = 0; i < 3; i++) {
+        pthread_join(t[i], NULL);
+    }
+    printf("PASS submit-destroy             rounds=%d batch=%d\n",
+           SD_ROUNDS, SD_BATCH);
+}
+
 int main(int argc, char **argv)
 {
     char path[] = "/tmp/aiorace-XXXXXX", line[64] = "";
@@ -181,6 +246,7 @@ int main(int argc, char **argv)
     }
     host_addr = strtoull(arg, NULL, 16);
     retry_fd_reuse();
+    submit_destroy_race(fd);
     if (host_addr) {
         iocb_swap(fd);
     } else {
