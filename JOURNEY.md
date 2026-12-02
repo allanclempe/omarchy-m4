@@ -2643,6 +2643,121 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   - `bash tools/wake-edac-pcie-check.sh --boot -14 --skip-cmdline --require-wake` (refused deep sleep):
     exits `1` reporting `refused=1 completed_wakes=0`.
 
+### 9.106 Early DRM `XR24` fbdev warnings on fw27 & `gpu0..3-thermal` `sustainable-power` fix (OMS-69, 2026-12-03)
+
+Read-only inspection of live J616c (`7.3.0-1-2.3-ARCH`, macOS 27.2 `26B123` stub) kernel logs
+(`journalctl -k -b 0` and `-b -1`), `/sys/class/thermal/thermal_zone*`, `/sys/class/hwmon/hwmon0`
+(`macsmc_hwmon`), `/sys/class/graphics/fb0`, `modetest -M apple -p`, and source/binary audit of
+staged `linux-aurora 7.3.0.aurora1-3.1` (`aurora-silicon/linux` `db6da7821954`) resolved both
+boot-time kernel warnings:
+
+- **1. Early DRM `XR24` fbdev probe warnings on DCP firmware 27 — diagnosed (cosmetic; fbdev succeeds as `AR24`; upstream core-DRM design decision, no kernel patch):**
+  - **Live evidence (boots `0` and `-1`, `7.3.0-1-2.3-ARCH`; unchanged in staged `3.1` `appledrm.ko`):**
+    immediately after `[drm] Initialized apple 1.0.0 for display-subsystem on minor 2`, the kernel
+    logs five `apple-drm display-subsystem: [drm] format XR24 little-endian (0x34325258) not
+    supported` warnings (one per CRTC/primary plane: internal DCP + four `dcpext`) followed by
+    `apple-drm display-subsystem: [drm] No compatible format found`, and then immediately registers
+    `apple-drm display-subsystem: [drm] fb0: appledrmfb frame buffer device`. Live
+    `/sys/class/graphics/fb0` is healthy (`name=appledrmfb`, `bits_per_pixel=32`,
+    `modes=U:3456x2160p-0`, `virtual_size=3456,2160`, `stride=13824`), and Plymouth + fbcon run
+    cleanly. `modetest -M apple -p` confirms all five primary planes (IDs `35`, `54`, `74`, `87`,
+    `100`) and all five overlay planes advertise the exact same 11 alpha/YUV formats (`AB4H AR30
+    AR24 AB24 NV12 NV16 NV24 P010 P210 P030 P230` — no `XR24`/`XB24`/`XR30`) and blend modes
+    `Pre-multiplied=0 Coverage=1` (no `None`).
+  - **Source-code root cause (two interacting layers in `db6da7821954`):**
+    1. **Intentional `XR24` omission in `appledrm`:** `apple_drm_setup_dcp()`
+       (`drivers/gpu/drm/apple/apple_drv.c:1891-1914`) sets `xrgb_is_alpha = true` for
+       `apple,t6041-dcp`, `apple,t6041-dcpext`, and `apple,t8142-dcp` under `DCP_FIRMWARE_V_27_0`
+       (alongside `DCP_IOMFB_METHODS_H17G`), so `apple_plane_init()`
+       (`drivers/gpu/drm/apple/plane.c:845-853`) exposes `dcp_overlay_formats` on primary planes.
+       DCP firmware 27 ignores `iomfb_enqueue_opaque_x()` (`drivers/gpu/drm/apple/iomfb.c:439-441`)
+       and blends the fourth byte of an `XRGB8888` surface as straight alpha (`X = 0` stays black;
+       on AGX, `B8G8R8X8` leaves PBE Swizzle A at channel 0, storing `X = R` and turning `R = 0`
+       blues/cyans black, as also measured in `aurora-silicon/linux#1873`). Re-advertising `XR24`
+       in `appledrm` without a firmware-27 opaque-X control would regress rendering.
+    2. **Core DRM integer `color_mode` probe in `drm_fb_helper`:** `apple_drm_bind()`
+       (`apple_drv.c:2698`) calls `drm_client_setup_with_fourcc(&apple->drm, DRM_FORMAT_XRGB8888)`.
+       Even if `apple_drv.c` passed `DRM_FORMAT_ARGB8888`, `drm_fbdev_client_setup()`
+       (`drivers/gpu/drm/clients/drm_fbdev_client.c:140-168`, `/* TODO: Use format info throughout
+       DRM */`) collapses any 32-bpp format into `color_mode = 32`, and
+       `drm_driver_color_mode_format(dev, 32)` (`drivers/gpu/drm/drm_fourcc.c:158-168`)
+       unconditionally maps `32` to `drm_driver_legacy_fb_format(dev, 32, 24)` (`XR24`); no
+       `color_mode` value ever maps to `DRM_FORMAT_ARGB8888`. `__drm_fb_helper_find_sizes()`
+       (`drivers/gpu/drm/drm_fb_helper.c:1355-1439`) probes `XR24` against each of the 5 CRTCs'
+       primary planes (emitting the 5 `format XR24 ... not supported` warnings + `No compatible
+       format found`), falls back to `(bpp=32, depth=24)`, and then calls
+       `apple_drm_fbdev_probe()` (`apple_drv.c:374-396`, from merged
+       `aurora-silicon/linux#1364`, verified in staged `3.1` `appledrm.ko` at `0x2af8..0x2b0c`),
+       which immediately overrides `sizes->surface_bpp = 32; sizes->surface_depth = 32` (`AR24`)
+       so `drm_fbdev_dma_driver_fbdev_probe()` allocates an opaque-alpha `AR24` framebuffer and
+       succeeds. (Verified `drivers/gpu/drm/clients/drm_log.c:185-193` already iterates
+       `plane->format_types[]` and picks `AR24` directly without warning.)
+  - **Why no patch is carried:** silencing the 6 harmless warnings while keeping `xrgb_is_alpha`
+    requires a core Linux DRM change (`drivers/gpu/drm/drm_fb_helper.c` falling back from `XR24` to
+    `AR24` in `drm_fb_helper_find_format()`, or completing DRM's `TODO` to pass `struct
+    drm_format_info` through `drm_fb_helper` instead of integer `preferred_bpp`). That belongs to
+    upstream `dri-devel` / `aurora-silicon/linux` core DRM design rather than an out-of-tree carry.
+- **2. `gpu0-thermal`..`gpu3-thermal` `power_allocator: sustainable_power will be estimated` — fixed in `patches/linux-t6041-gpu-thermal-sustainable-power.patch`:**
+  - **Live evidence (boots `0` and `-1`, `7.3.0-1-2.3-ARCH`; confirmed still missing in staged `3.1` `t6041-j616c.dtb`):**
+    boot logs four `KERN_WARNING` lines: `thermal thermal_zone18..21: power_allocator:
+    sustainable_power will be estimated`. In `/sys/class/thermal`, `thermal_zone18..21`
+    (`gpu0-thermal`..`gpu3-thermal`, sensors `Tg05`/`Tg1V`/`Tg2Q`/`Tg3q` at `&smc_hwmon` indices
+    `23`/`39`/`46`/`54`, all verified exact against the 55 temperature children of `&smc_hwmon`)
+    run `policy=power_allocator` with `sustainable_power=0`, `k_po=0`, `k_pu=0`, `k_i=1`, `k_d=0`,
+    two passive trips (`90000` mC switch-on, `101000` mC control), a `118000` mC critical trip, and
+    three CPU cooling devices (`cooling_device0..2`: P0 `policy0` CPUs `0,5-8`, E `policy1` CPUs
+    `1-4`, P1 `policy9` CPUs `9-13` on this 14-core J616c). By contrast, `thermal_zone1`
+    (`cpu-die-thermal`) has `sustainable_power=48000`, `k_po=12288`, `k_pu=24576`, `k_i=1228`.
+    (Note: `temp` returning `errno=61` / `-ENODATA` on `gpu0..3-thermal` and all 33 `GPU Tg*`
+    channels of `hwmon0` while idle is intentional via `apple,no-data-below-millicelsius = <10000>`
+    because a power-gated GPU reports ~0 °C.)
+  - **Source-code root cause (`arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi:1032-1270` and
+    `drivers/thermal/gov_power_allocator.c:118-139,208-230,755-764`):**
+    `aurora-silicon/linux#1447` added `gpu0..3-thermal` before T6041 had CPU `opp-microwatt` tables
+    or measured `sustainable-power`, so it omitted `sustainable-power`. Later, `t6041.dtsi` gained
+    CPU `opp-microwatt` and `t6041-j614c-j616c.dtsi` gained J614c-measured `sustainable-power =
+    <48000>` on `cpu-die-thermal` (lines 179–196: 48–51 W sustained all-core FMA load on the
+    smaller 14-inch J614c chassis, conservative for both J614c and J616c), `2000` on `cpu-e0..e3`,
+    and `24000` on `cpu-p00..p15`, but `gpu0..3-thermal` were never updated. Without
+    `sustainable-power`, `power_allocator_bind()` logs the four warnings and leaves `k_po=0,
+    k_pu=0, k_i=1`, and once any GPU sensor reaches `90 °C`, `estimate_sustainable_power()` sums
+    the *minimum-OPP* power of the three CPU clusters (`cpufreq_state2power()` at `instance->upper`:
+    `5*513 + 4*81 + 5*561 = 5694 mW` on the 14-core J616c, `6*513 + 4*81 + 6*561 = 6768 mW` on a
+    16-core T6041) — collapsing the CPU power budget to ~5.7–6.8 W instead of 48 W (the same
+    failure mode that blocked `aurora-silicon/linux#2356`). Sibling `t6040-gpu-thermal.dtsi` sets
+    `sustainable-power = <51300>` on all seven `gpu0..6-thermal` zones, matching its
+    `cpu-die-thermal`.
+  - **Patch and verification (`patches/linux-t6041-gpu-thermal-sustainable-power.patch`):**
+    `git format-patch` against `aurora-silicon/linux` `db6da7821954` adding `sustainable-power =
+    <48000>;` to `gpu0-thermal`..`gpu3-thermal` in `arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi`
+    (with human-only `Signed-off-by: Allan Clempe <allan.clempe@gmail.com>`). With `48000` mW and
+    `101000 - 90000 = 11000 mC`, `estimate_pid_constants()` initializes `k_po = (48000 << 10) /
+    11000 = 4468`, `k_pu = (96000 << 10) / 11000 = 8936`, `k_i = 893`, `k_d = 0` at bind.
+    Verified:
+    - `git apply --check` and `git am` pass cleanly on pristine `db6da7821954`.
+    - `scripts/checkpatch.pl --strict --no-tree`: 0 errors, 0 warnings, 0 checks (36 lines).
+    - `cpp` + `dtc` builds of both `t6041-j616c.dtb` and `t6041-j614c.dtb` succeed with zero new
+      warnings; `diff -u` of decompiled DTBs (`dtc -I dtb -O dts -s`) confirms the sole change in
+      both DTBs is `+sustainable-power = <0xbb80>;` (`48000`) on `gpu0-thermal`..`gpu3-thermal`.
+  - **Upstream PR plan:** open a single-commit DT PR on `aurora-silicon/linux` (`fix/` branch
+    against `main`) with `patches/linux-t6041-gpu-thermal-sustainable-power.patch` once boot-tested
+    on J616c (verifying 0 `sustainable_power will be estimated` warnings and `sustainable_power=48000`,
+    `k_po=4468`, `k_pu=8936`, `k_i=893` on `thermal_zone18..21`). Keep `tools/derive-j616c-image`
+    untouched here (kernel pin promotion belongs to OMS-51).
+- **Check helper and host tests:** added read-only `tools/early-drm-thermal-check.sh` and 64 host
+  tests in `tools/tests/early-drm-thermal-check-test.sh` (covering clean patched boot, fw27 `XR24`
+  strict failure vs `--allow-xr24-fbdev-warn`, non-masking of missing `appledrmfb` / non-`XR24` /
+  fbdev setup failure / DCP format warnings, unpatched J616c log+sysfs cross-annotation,
+  `power_allocator` and `thermal_of` log errors, missing cdevs, `step_wise` exemption, numeric zone
+  sorting, gated `ENODATA` temp tolerance vs `EIO` temp error, >300 KiB logs without SIGPIPE,
+  `dmesg` fallback, exit-2 error paths, and `git apply --check` of the DT patch). Live on J616c:
+  - `bash tools/early-drm-thermal-check.sh` (boot `0`): exits `1`, reporting `xr24=5`,
+    `drm_no_compat_format: 1`, `drm_fbdev_registered: 1`, `thermal_sustainable_est_warns: total=4`
+    (`thermal_zone18(gpu0-thermal)..thermal_zone21(gpu3-thermal)`), `cpu_die_sustainable_power_mw:
+    48000`, `zero_sustainable=4`, `uninit_pid=4`, `gated_temp=4`, `temp_errors=0`.
+  - `bash tools/early-drm-thermal-check.sh --boot -1 --skip-thermal`: exits `1`, reporting the same
+    `xr24=5`, `no_compat_format=1`, `drm_fbdev_registered=1`, and 4 `sustainable_power` warnings.
+
 ### 9.110 `systemd-growfs` LUKS2 `crypt_resize()` `EPERM` on every boot: root cause and `omarchy-mac-boot` fix (OMS-68, 2026-12-03)
 
 - **Observed live on the J616c (`systemd 262.2-1`, `cryptsetup 2.8.9-1`, `omarchy-mac-boot 20261129-3`):**
