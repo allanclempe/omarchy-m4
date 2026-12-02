@@ -2631,3 +2631,135 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   powerlog_service=5 disp0_service=4` across 5 DCPs), `--device 402e00000.dcp --require-system`
   exits `1` flagging both the `-2` error and `system=0`, and `--device 3a2e00000.dcp
   --require-system` exits `0`.
+
+### 9.105 Post-wake EDAC `event-log source 9`, PCIe/SDHCI/Bluetooth resume, and kernel cmdline remnants (OMS-65, 2026-12-02)
+- **Scope:** audit the three remaining sleep/boot hygiene items noted after OMS-53 (9.94, 9.98, 9.99)
+  against live J616c kernel logs across all 22 retained boots (`journalctl -k -b -21..0`), the
+  running `2.3` kernel (`7.3.0-1-2.3-ARCH`, `~/build/oms47/k-ane`), the earlier `1.16` build
+  (`~/build/oms53/k-s2r11`), and the staged `3.1` kernel (`aurora-silicon/linux` `db6da7821954`,
+  `~/build/oms57/k-audit`). No speculative kernel patch is invented here; each item is root-caused
+  from source and live logs.
+- **1. Post-wake `apple_soc_edac` `event-log source 9` (`AIC_IRQ 476`):**
+  - **Live J616c evidence across all 22 boots:** `event-log source 9` (`IRQ 249` on `1.13`..`1.16`,
+    `2.2`, `2.3`; `IRQ 268` on `2.1`; AIC2 hwirq `66012` = `AIC_EVENT_TYPE_IRQ (0x10000) | 476`)
+    fired **0 times** before sleep across all 22 boots and **0 times** on all 3 refused deep sleeps
+    (boots `-21`, `-17`, `-14`, where `t6041_sleep_enter()` returned before commit). It fired on
+    **6 of 6** completed deep-sleep wakes (`-20`, `-19`, `-18`, `-15`, `-12`, `-11`). On boot `-11`
+    (`7.3.0-1-2.3-ARCH`), the first assertion landed at `[978.648678]`, 0.061 ms after `pcie-apple`
+    finished its noirq link bring-up (`[978.648617]`) and before any normal device `resume()` callback
+    ran (`apple_pmp` started at `[978.677014]`, `PM: suspend exit` at `[978.699701]`). It then
+    repeated across every exponential backoff (`1s, 2s, 4s, 8s, 16s, 32s, 60s, 60s` — 9 UEs over
+    ~185.6 s) until `apple_soc_edac` hit `APPLE_SOC_EDAC_MAX_RETRIES` (8) and logged
+    `apple_soc_edac event-log-handler: event-log source 9 stays asserted, leaving IRQ 249 masked`.
+  - **Source root cause (two interacting gaps, both still present in `3.1` `db6da7821954`):**
+    1. **Leading suspect in `drivers/soc/apple/t6041-sleep.c`:** `t6041_sleep_commit()` (lines
+       910–913) writes `0xa0100000` to `s->clkgen + {0x60, 0x64, 0x54, 0x50}` and
+       `t6041_sleep_return()` (lines 1331–1333) writes `s->pre_clk[i]` back on wake, before IRQs
+       unmask. In `arch/arm64/boot/dts/apple/t6041.dtsi` (lines 538, 573), `clk-mux` maps
+       `0x500038000` inside the ClkGen SOC bank (`0x500000000..0x500080000`, `reg[3]` of
+       `clock-controller@502800000`). Sibling `drivers/soc/apple/sleep-t6040.h` (lines 79–80, same
+       `t604x` family and same `event-log-handler` node) explicitly documents: *"The clock mux words
+       of ClkGen SOC are left alone: the PMGR drops AP writes to them and reports each through the
+       event-log handler, and the wake finds them as they were."*
+    2. **Missing DT status words and wake-latch metadata in `arch/arm64/boot/dts/apple/t604x.dtsi`:**
+       between `2.3` and `3.1` (`db6da7821954`), `drivers/edac/apple_soc_edac.c` gained both
+       `apple,wake-latched-sources` + `apple_soc_edac_resume_noirq()` (`aurora-silicon/linux#3659`,
+       merged `45648c63f0bc`) and DT-driven W1C status decode/ack via `apple,event-logs`
+       (`apple_soc_edac_event_log_status()`, see `#3825`; both confirmed present in staged `3.1`
+       `apple_soc_edac.ko`). However, `t604x.dtsi` `event-log-handler` (`compatible =
+       "apple,t6041-event-log", "apple,soc-event-log"`, verified in staged `3.1` `t6041-j616c.dtb`)
+       still carries only the 21 interrupts (index 9 = `<AIC_IRQ 476 IRQ_TYPE_LEVEL_HIGH>` / `0x1dc`)
+       with no `reg` apertures, no `apple,event-logs`, and no `apple,wake-latched-sources`. With no
+       status register mapped, `apple_soc_edac_irq_thread()` cannot decode which block raised source
+       9 or W1C-clear it, so it loops through 8 backoffs and masks IRQ 249.
+  - **Why no patch yet & upstream plan (`aurora-silicon/linux`):** adding
+    `apple,wake-latched-sources = <9>` without first inspecting the J616c ADT would silence a
+    potentially real AP-write fault from `t6041-sleep.c`, while dropping the `s->clkgen` writes in
+    `t6041-sleep.c` needs ADT confirmation of index 9 plus a live T6041 sleep/wake check that
+    `s->pre_clk[]` survives sleep intact. Next steps: (a) dump `/arm-io/event-log-handler` (`reg`,
+    `interrupts`, `event-logs`) from the J616c ADT in macOS/m1n1; (b) wire `reg` + `apple,event-logs`
+    on `t604x.dtsi` `event-log-handler` so `apple_soc_edac` decodes and W1C-clears source 9; (c) test
+    on J616c whether omitting `s->clkgen` writes in `t6041-sleep.c` (matching `sleep-t6040.h`)
+    eliminates the assertion cleanly (or, if source 9 proves to be an unavoidable hardware wake-latch
+    like T8112 source 2, mark `apple,wake-latched-sources = <9>`); (d) open the verified PR(s) on
+    `aurora-silicon/linux`.
+- **2. Post-wake PCIe / `sdhci-pci` / `hci_bcm4377` / `brcmfmac` resume errors — already fixed in `2.1`..`2.3` and hardened further in `3.1`:**
+  - **Why earlier boots failed (`1.13`..`1.16`, boots `-20`, `-19`, `-18`, JOURNEY 9.98):**
+    `drivers/pci/controller/pcie-apple.c` matched `apple,t6041-pcie` to `t602x_hw` (no `s2r_noirq`),
+    so `/pcie@1cb0000000/pci@0,0` (BCM4388 Wi-Fi+BT) and `/pcie@1cb0000000/pci@1,0` (Genesys Logic
+    GL9755 SD reader `17a0:9755`) retrained only after child endpoints tried D3hot/unknown -> D0,
+    producing 6 errors per wake (`brcmfmac 0000:01:00.0`, `sdhci-pci 0000:02:00.0`, and `hci_bcm4377
+    0000:01:00.1` `Unable to change power state ... device inaccessible`, `Bluetooth: hci0: power
+    lost in the sleep, rebinding the driver`, `hci_bcm4377 0000:01:00.1: transport needs hardware
+    reset on next open`, and `pci 0000:01:00.1: reprobe after command timeout deferred`). `sdhci_gl9755`
+    also lacked vendor-register restore after power loss.
+  - **Already fixed between `1.16` (`07ab25e0`) and `2.1`/`2.3` (`42169a04`), verified in source diffs
+    and live boots `-15`, `-12`, `-11`:**
+    - `drivers/pci/controller/pcie-apple.c`: `t6041_hw` with `.s2r_noirq = true`, stateless
+      `apple_pcie_link_pwren()` device link to the SMC PWREN GPIO provider, `IRQF_NO_SUSPEND` on port
+      IRQs, phased noirq bring-up `apple_pcie_hib_ports_up_noirq()` / `apple_pcie_hib_ports_phased()`
+      with PCIe r5.0 100 ms settle before child functions resume, and `apple_pcie_hib_no_l1_2()` to
+      keep L1.2 off on retrained links.
+    - `drivers/mmc/host/sdhci-pci-gli.c`: `gl9755_resume()` restoring `gl9755_hw_setting()` and
+      `gl9755_vendor_init()` before `sdhci_pci_gli_resume()`.
+    - `drivers/bluetooth/hci_bcm4377.c`: `power_lost` + `bcm4377_power_lost_work()` asynchronously
+      rebooting BCM4388 BT firmware after wake without a redundant FLR or timeout reprobe.
+    - **Live J616c result on boots `-15` (`2.1`), `-12` (`2.2`), `-11` (`2.3`):** `0` PCIe/SDHCI/BT
+      resume errors; both links report `S2R: /pcie@1cb0000000/pci@{0,1},0 link back before its
+      functions resume` and `S2R: L1.2 off on the link set up again`; `hci_bcm4377` completes hardware
+      reset recovery in ~320 ms and logs `Bluetooth: hci0: firmware booted again after the sleep`;
+      `brcmfmac` reloads BCM4388/6 firmware cleanly.
+  - **Additional `3.1` (`db6da7821954`) hardening verified in source and staged binaries (`System.map`,
+    `t6041-sleep.o`, `hci_bcm4377.ko`, `sdhci-pci.ko`):** `t6041-sleep.c` adds `t6041_gp_ports_stop()`
+    (entering L2 and asserting PERST# cleanly before GP PCIe power-off, matching `sleep-t6040.h`),
+    `brcmfmac/pcie.c` adds `brcmf_pcie_intr_quiesce()` (`irq_ready` ordering fix), and
+    `hci_bcm4377.c` adds `bcm4377_fixup_codecs_v2()` for BCM4388. No new kernel patch is needed in
+    OMS-65; remaining OMS-57 hardware checks on `3.1` are 2 back-to-back deep sleeps in one boot and
+    an SD card mount/read before and after wake. Track open upstream `hci_bcm4377` PRs
+    `aurora-silicon/linux#3763` and `#3923` (boot-ROM check / nonzero-bootstage FLR after sleep) for
+    multi-cycle edge cases.
+- **3. Kernel cmdline remnant (`log_buf_len=16M`):**
+  - **Exact source:** live `/proc/cmdline` ends with `log_buf_len=16M`. Read-only diffs of
+    `/etc/default/grub.oms53-bak` vs `/etc/default/grub` and `/etc/default/limine.oms53-bak` vs
+    `/etc/default/limine` confirm `log_buf_len=16M` is the sole difference — left behind from the
+    OMS-53 bisect (9.94) in `GRUB_CMDLINE_LINUX_DEFAULT`, then propagated into `/etc/default/limine`
+    (`KERNEL_CMDLINE[default]`) by `/etc/boot/hooks/pre.d/20-omarchy-mac-cmdline`
+    (`/usr/bin/omarchy-mac-limine-cmdline`) on every UKI rebuild. Confirmed absent from
+    `tools/derive-j616c-image` and `patches/j616c-installer.patch` (fresh installs are unaffected;
+    host-only cleanup on this Mac).
+  - **Host cleanup (needs Allan's approval; fold into OMS-57's `3.1` install reboot):**
+    ```bash
+    # Read-only check (expect only +log_buf_len=16M on GRUB_CMDLINE_LINUX_DEFAULT):
+    diff -u /etc/default/grub.oms53-bak /etc/default/grub
+    # Backup, restore, regenerate Limine + UKI (undo: sudo cp /etc/default/grub.pre-oms65-bak /etc/default/grub && sudo omarchy-mac-limine-cmdline && sudo limine-mkinitcpio):
+    sudo cp -a /etc/default/grub /etc/default/grub.pre-oms65-bak &&
+      sudo cp /etc/default/grub.oms53-bak /etc/default/grub &&
+      sudo omarchy-mac-limine-cmdline &&
+      sudo limine-mkinitcpio &&
+      { grep -c log_buf_len /etc/default/grub /etc/default/limine || true; }
+    ```
+    Expected final output: `0` for both files (and after reboot, `bash tools/wake-edac-pcie-check.sh`
+    reports `cmdline_debug_flags: none`).
+  - **Non-cmdline `modprobe.d` note:** live boots also log two unrelated package-owned module
+    parameter warnings (`appledrm: unknown parameter 'show_notch' ignored` from
+    `/usr/lib/modprobe.d/asahi-notch.conf` owned by `omarchy-mac 0.2.12-1`, and `apple_sep: unknown
+    parameter 'xart_writes' / 'provision_keybag' ignored` from `/etc/modprobe.d/omarchy-mac-touchid.conf`);
+    these are outside `/proc/cmdline` and owned by `omarchy-mac` packaging.
+- **Check helper and host tests:** added read-only `tools/wake-edac-pcie-check.sh` and 55 host tests
+  in `tools/tests/wake-edac-pcie-check-test.sh` (covering suspend/wake/refused cycle accounting,
+  `apple_soc_edac` UE/hardware-error deduplication and source grouping, `3.1` wake-latched
+  suppression, `pcie-apple`/`sdhci-pci`/`hci_bcm4377`/`brcmfmac` resume errors and healthy noirq
+  recovery markers, debug cmdline flag detection without leaking `rd.luks.name` UUIDs, >256 KiB logs
+  without SIGPIPE, `dmesg` fallback, and exit-2 error paths). Live on the J616c:
+  - `bash tools/wake-edac-pcie-check.sh` (current boot `0`): exits `1` on `cmdline_debug_flags:
+    log_buf_len=16M` (`edac_errors: total=0`, `pcie_resume_errors: total=0`).
+  - `bash tools/wake-edac-pcie-check.sh --boot -11 --skip-cmdline --require-wake` (`2.3` deep wake):
+    exits `1` reporting `edac_errors: total=9 boot=0 wake=9 masked=1 sources=event-log source 9(x9)`,
+    `pcie_resume_errors: total=0`, and `pcie_wake_recovery: noirq_links_back=2 l1_2_off=2
+    bt_reset_ok=1 bt_fw_rebooted=1`.
+  - `bash tools/wake-edac-pcie-check.sh --boot -20 --skip-cmdline` (`1.13` pre-`s2r_noirq` deep wake):
+    exits `1` catching both `event-log source 9(x9)` and all 6 PCIe/SDHCI/BT resume errors
+    (`brcmfmac:d0-inaccessible`, `sdhci-pci:d0-inaccessible`, `hci_bcm4377:d0-inaccessible`,
+    `bluetooth:power-lost-rebind`, `hci_bcm4377:reset-needed`, `pci:reprobe-deferred`).
+  - `bash tools/wake-edac-pcie-check.sh --boot -14 --skip-cmdline --require-wake` (refused deep sleep):
+    exits `1` reporting `refused=1 completed_wakes=0`.
