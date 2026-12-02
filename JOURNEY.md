@@ -2758,6 +2758,139 @@ boot-time kernel warnings:
   - `bash tools/early-drm-thermal-check.sh --boot -1 --skip-thermal`: exits `1`, reporting the same
     `xr24=5`, `no_compat_format=1`, `drm_fbdev_registered=1`, and 4 `sustainable_power` warnings.
 
+### 9.107 Apple MTP trackpad touch jumps (`Touch jump detected and discarded`) (OMS-70, 2026-12-03)
+
+Read-only inspection of live J616c (`7.3.0-1-2.3-ARCH`, `libinput 1.32.0-2`, `hyprland 0.57.2-11.2`,
+`aquamarine 0.16.0-1.4`) kernel/compositor logs, `/proc/bus/input/devices`, `/sys/class/input`,
+`udevadm info`, `/sys/firmware/devicetree/base/fifo@514b14000/input@0/multi-touch`,
+`/usr/share/libinput/50-system-apple.quirks`, and full source/binary diffs between `2.3` (`37a19f92`)
+and staged `linux-aurora 7.3.0.aurora1-3.1` (`aurora-silicon/linux` `db6da7821954`) pinpointed why
+libinput reports `kernel bug: Touch jump detected and discarded.` on the J616c MTP trackpad:
+
+- **Live J616c state and evidence:**
+  - **Device & firmware:** `rtkit-helper 514600000.mtp` boots `AppleMTPFirmwareMac-6310.85.7~38`
+    (`Personality: MTP_SYS`, `SDK: 26B109`). `magicmouse 0019:05AC:035A.0002` binds `Apple MTP
+    multi-touch` (`/dev/input/event3`, `Bus=0019 Vendor=05ac Product=035a Version=0510`,
+    `Phys=514b28000.input.1 (multi-touch)`), plus companion `Apple MTP multi-touch Force Click`
+    (`event2`) and `Apple MTP keyboard` (`event4`). Capabilities are healthy: `PROP=85`
+    (`POINTER`, `BUTTONPAD`, `PRESSUREPAD`, `DIRECT=0`), `EV=20000b` (`EV_SYN`, `EV_KEY`, `EV_ABS`,
+    `EV_FF`), `ABS=6ff800001000003` (all `ABS_MT_*` axes including `ABS_MT_SLOT`,
+    `ABS_MT_TRACKING_ID`, `ABS_MT_TOUCH_MAJOR/MINOR`, `ABS_MT_WIDTH_MAJOR/MINOR`,
+    `ABS_MT_ORIENTATION`, `ABS_MT_PRESSURE`, `ABS_MT_TOOL_TYPE`). `udevadm info /dev/input/event3`
+    confirms `ID_INPUT_TOUCHPAD=1`, `ID_INPUT_WIDTH_MM=157`, `ID_INPUT_HEIGHT_MM=96`,
+    `ID_INPUT_TOUCHPAD_INTEGRATION=internal`, `ID_BUS=platform`.
+  - **libinput quirks:** `/usr/share/libinput/50-system-apple.quirks:134-141` (`[Apple Laptop
+    Touchpad (MTP)]`, matching `MatchUdevType=touchpad`, `MatchName=Apple*MTP*`,
+    `MatchVendor=0x05AC`) applies `ModelAppleTouchpad=1`, `AttrSizeHint=104x75` (unused because
+    `evdev_fix_abs_resolution()` in libinput `src/evdev.c:1577-1620` leaves kernel-provided
+    resolution alone -> real `157x96 mm` dimensions are used), `AttrTouchSizeRange=150:130`, and
+    `AttrPalmSizeThreshold=1600`. Confirmed active in live `hyprland.log` lines 24–34 (`using
+    size-based touch detection (150:130)`, `thumb: enabled thumb detection (area)`, `palm: dwt
+    activated with Apple MTP multi-touch<->Apple MTP keyboard`).
+  - **Kernel logs (all boots):** `0` `dockchannel-hid` or `magicmouse` errors/warnings across every
+    boot in `journalctl -k -p warning`. Boot 0 logged one isolated RTKit firmware syslog diagnostic
+    at `22:15:22` (`z2spi_host.c:1174: z2_sts_err|rid:0xF3|(0x0) != Z2_SPI_STATUS_CMD`), nearly an
+    hour after boot and unrelated to the early session touch jumps.
+  - **Live compositor/libinput log (`/run/user/1000/hypr/.../hyprland.log`, 62,189 lines):** logged
+    **5** `ERR from aquamarine ]: [libinput] event3  - Apple MTP multi-touch: kernel bug: Touch jump
+    detected and discarded.` errors (lines `387`, `389`, `405`, `2547`, `4004`), hitting libinput's
+    rate limit on line `4006` (`WARNING: log rate limit exceeded (5 msgs per 24h). Discarding future
+    messages.`), alongside `2635` `palm detected (tool-palm)` lines and `838` `TOUCH_HOVERING`
+    lines. Crucially, **all 5 of 5 logged jumps** occurred immediately alongside `TOUCH_END` /
+    `TOUCH_HOVERING` / `tool-palm` multi-contact churn (`GESTURE_STATE_NONE`, or immediately after
+    a gesture ended at line `4004`), NOT during single-finger fast flicks.
+- **Staged `3.1` (`db6da7821954`) & `#3895` verification — does NOT fix the J616c touch jump:**
+  - Full `diff -u` of `drivers/hid/hid-magicmouse.c`, `drivers/hid/dockchannel-hid/`,
+    `drivers/soc/apple/dockchannel.c`, `drivers/hid/hid-ids.h`, and `t6041-j614c-j616c.dtsi`
+    between `2.3` (`37a19f92`) and staged `3.1` (`db6da7821954`) confirms:
+    - `aurora-silicon/linux#3895` (`dfbd72640938` + `6e011599663a`, merged `57c277a83de6`) touches
+      Force Touch haptics only (`haptic_click_level`, deep-click strength/waveform scaling,
+      `haptic_mode_work`, explicit threshold tracking). It makes zero changes to
+      `magicmouse_raw_event_mtp()`, `magicmouse_mtp_on_surface()`, `magicmouse_mtp_update_palms()`,
+      or MT slot assignment.
+    - `dockchannel-hid.c` changes in `3.1` are limited to `hid->phys` `%s.%d (%s)` -> `%s-%d (%s)`
+      (verified in staged `3.1` `dockchannel-hid.ko`; prevents `libinput-device-group` from merging
+      non-hyphenated interfaces like `keyboard`/`kiwi`, while `multi-touch` already contained a `-`),
+      `dchid_retire_cmd()`/`iface->creating` barriers, and `dev_err_ratelimited()` on ACK errors.
+    - The kernel driver fix (`89d09f9f41ff`, merged via `aurora-silicon/linux#2613` `b7b3e3abda63`
+      on 2026-11-26) is **already compiled into both `2.3` and staged `3.1` `hid-magicmouse.ko`**
+      (`nm`/`strings` confirm `input_mt_get_slot_by_key` and `apple,touch-states` in both modules).
+    - However, both live `2.3` (`/sys/firmware/devicetree/base/fifo@514b14000/input@0/multi-touch`)
+      and staged `3.1`'s compiled `t6041-j616c.dtb` have `apple,power-method = <2>`,
+      `apple,palm-classes`, `apple,palm-class-tool-major = <1400>`, `apple,palm-tool-major = <2200>`,
+      and `firmware-name = "apple/tpmtfw-j616c.bin"` — **omitting `apple,touch-states;`**, which is
+      currently enabled only on `t8142-j813.dts` and `t8142-j815.dts`.
+- **Root cause (`hid-magicmouse.c` + `t6041-j616c.dts` + `libinput 1.32.0`):**
+  - Because `multi-touch` omits `apple,touch-states;`, `magicmouse_probe()`
+    (`drivers/hid/hid-magicmouse.c:3378-3379`) leaves `msc->mtp_states = false`, causing three
+    compounding failures in `magicmouse_raw_event_mtp()` (`hid-magicmouse.c:1171-1184, 1266-1268,
+    1581-1616`):
+    1. **Unbounded distance-based slot handover (`hid-magicmouse.c:1595-1596`,
+       `drivers/input/input-mt.c:467-498`):** with `!msc->mtp_states`, the driver calls
+       `input_mt_assign_slots(input, msc->tracking_ids, msc->pos, n, 0)` with `dmax = 0` (infinite
+       displacement) instead of `input_mt_get_slot_by_key(input, magicmouse_mtp_contact_id(f))`.
+       Whenever one contact leaves the pad in the same 8 ms HID frame that another lands elsewhere
+       on the 157x96 mm surface, `input_mt_assign_slots()` hands the departed contact's active MT
+       slot and `ABS_MT_TRACKING_ID` directly to the new contact across the pad.
+    2. **Off-surface contacts leaked into `TOUCH_HOVERING` (`hid-magicmouse.c:1171-1184`):** with
+       `!msc->mtp_states`, `magicmouse_mtp_on_surface()` only checks `touch_major != 0`, admitting
+       approaching (`1`, `2`) and leaving (`5`, `6`) records that still carry coordinates and
+       non-zero `touch_major`. Under `AttrTouchSizeRange=150:130`, those records become `838`
+       `TOUCH_HOVERING` slots in libinput, multiplying same-frame appear/disappear slot handovers.
+    3. **Stale palm-ID carryover (`hid-magicmouse.c:1266-1268`):** without `msc->mtp_states`,
+       out-of-range (`7`) records do not clear `msc->mtp_palm_ids` before immediate path-ID reuse.
+  - In `libinput 1.32.0` (`src/evdev-mt-touchpad.c:1408-1486, 1647-1689`), `tp_process_state()` calls
+    `tp_detect_jumps()` for every dirty touch with `t->state != TOUCH_NONE` (including
+    `TOUCH_HOVERING`, and before `tp_palm_detect()`), normalizing deltas to a 12 ms reference
+    interval (`abs_distance > 20.0 mm || rel_distance > 7.0 mm` -> at Apple MTP's 125 Hz / 8 ms
+    cadence, `> 13.33 mm` single-frame jump or `> 4.67 mm` frame-to-frame jump). Every slot handover
+    across those thresholds logs `kernel bug: Touch jump detected and discarded.` and resets motion
+    history. (Note: `tp_detect_jumps()` can separately trip on genuine ultra-fast single-finger
+    flicks at `> 4.67 mm` delta acceleration in 8 ms — a separate libinput topic noted in `#2613` —
+    but all 5 live J616c jumps were multi-contact/palm/hovering churn, not fast flicks.)
+- **Patch and verification (`patches/linux-t6041-j616c-mtp-touch-states.patch`):**
+  - `git format-patch` against `aurora-silicon/linux` `db6da7821954` adding `apple,touch-states;` to
+    `&mtp_hid` -> `multi-touch` in `arch/arm64/boot/dts/apple/t6041-j616c.dts` alongside
+    `firmware-name = "apple/tpmtfw-j616c.bin"` (mirroring `t8142-j813.dts` and `t8142-j815.dts`,
+    human-only `Signed-off-by: Allan Clempe <allan.clempe@gmail.com>`). Scoped to `t6041-j616c.dts`
+    (not `t6041-j614c-j616c.dtsi`) because `apple,touch-states` follows the board's trackpad
+    firmware (`AppleMTPFirmwareMac-6310.85.7~38`, matching J813's `6310.85.7` verified in `#2613`,
+    and already used for T6041 `magicmouse_mtp_contact_id()` in `hid-magicmouse.c:1130-1147`), while
+    J614c (`tpmtfw-j614c.bin`) has not been tested here. Also schema-valid under
+    `Documentation/devicetree/bindings/input/apple,dockchannel-hid.yaml` alongside
+    `apple,palm-classes`/`apple,palm-class-tool-major`/`apple,palm-tool-major`.
+  - Verified:
+    - `git apply --check` and `git am` clean on pristine `db6da7821954`, and applies cleanly stacked
+      with OMS-69's `patches/linux-t6041-gpu-thermal-sustainable-power.patch` (different files).
+    - `scripts/checkpatch.pl --strict --no-tree`: 0 errors, 0 warnings, 0 checks (11 lines).
+    - `cpp` + `dtc` build of `t6041-j616c.dtb` succeeds with zero new warnings; `diff -u` of
+      decompiled DTBs (`dtc -I dtb -O dts -s`) confirms the sole change is `+apple,touch-states;`
+      inside `fifo@514b14000/input@0/multi-touch`.
+  - **Upstream PR plan:** open a single-commit DT PR on `aurora-silicon/linux` (`fix/` branch
+    against `main`) carrying `patches/linux-t6041-j616c-mtp-touch-states.patch` after boot-testing
+    the rebuilt `t6041-j616c.dtb` on J616c (confirming `apple,touch-states` live in DT, normal
+    single/multi-finger pointing/gestures/palms without regressions, and `0` `Touch jump detected
+    and discarded` events via `bash tools/mtp-trackpad-check.sh --require-touch-states`). Keep
+    `tools/derive-j616c-image` untouched here (kernel pin promotion belongs to OMS-51).
+- **Check helper and host tests:** added read-only `tools/mtp-trackpad-check.sh` and 78 host unit
+  tests in `tools/tests/mtp-trackpad-check-test.sh` (covering healthy patched fixture, live-like
+  unpatched jump+rate-limit+`z2_sts_err` fixture, `--require-touch-states`, `--max-jumps`,
+  `--fail-on-fw-err`, separate `--log` + `--compositor-log`, `dockchannel-hid` and `hid-magicmouse`
+  kernel errors, `3.1` hyphenated `Phys` + 32-bit multi-word `ABS` masks, missing device / Force
+  Click non-false-positive / `INPUT_PROP_DIRECT` / missing `BUTTONPAD` / missing `ABS_MT_*`, sysfs
+  & udev cross-checks, strict `U: Uniq=`/`uniq`/`ID_SERIAL` zero-leakage redaction, libinput quirks
+  matching and local overrides, >300 KiB logs without SIGPIPE, `dmesg` fallback, exit-2 error paths,
+  and self-contained `git apply --check` of the DT patch). Live on the J616c:
+  - `bash tools/mtp-trackpad-check.sh` (boot `0`): exits `1`, reporting `mtp_device_present: yes`
+    (`Apple MTP multi-touch`, `0019:05ac:035a`, `event3`), `width_mm=157 height_mm=96`,
+    `touch_states=absent`, `AppleMTPFirmwareMac-6310.85.7~38`, `kernel_driver_errors: total=0`,
+    `mtp_fw_z2_sts_err: 1`, `libinput_touch_jumps: total=5 mtp=5 max_allowed=0 rate_limited=yes`,
+    `tool_palm=2635 hovering=838`, and matched quirk `Apple Laptop Touchpad (MTP)`.
+  - `bash tools/mtp-trackpad-check.sh --require-touch-states`: exits `1`, flagging both absent
+    `apple,touch-states` and the 5 libinput touch jumps.
+  - `bash tools/mtp-trackpad-check.sh --boot -1`: exits `0` (`kernel_driver_errors: total=0`,
+    `mtp_fw_z2_sts_err: 0`; prior boot's Hyprland runtime log is no longer present in `/run/user`).
+
 ### 9.112 Durable `pam_aurora_touchid.so` re-arm across lock screen and local root login stacks (OMS-40, 2026-12-03)
 
 Task: **OMS-40** (Clocktopus Goal G-20).
