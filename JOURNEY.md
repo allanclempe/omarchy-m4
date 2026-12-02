@@ -2468,4 +2468,7 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   cleanly; `hyprland.log` has zero `Swapchain: Reconfigured`, zero `drm: Modesetting eDP-1`, zero
   `drmModeAddFB2WithModifiers` errors, and zero `mismatched format` lines after initial startup.
 - **In the build:** `tools/derive-j616c-image` now pins `hyprland 0.57.2-11.2` (`434f5274…ea41e8`)
-  in place of `0.57.2-9.2`; derivation not yet run (needs macOS). Not yet sent upstream.
+  in place of `0.57.2-9.2`; derivation not yet run (needs macOS).
+- **Upstream:** omacom/omarchy-pkgs#4411 (draft, `hyprland 0.57.2-13` on `master`'s `-12`), asking
+  Scott whether to carry it in omarchy-pkgs or send it to hyprwm/Hyprland, where the same
+  `m_state.test()` calls are still on `main`. Task OMS-56.
