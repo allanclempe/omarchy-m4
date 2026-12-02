@@ -1,0 +1,161 @@
+diff --git a/overlay/mlx/backend/omarchy/device.cpp b/overlay/mlx/backend/omarchy/device.cpp
+index 3bd33e0..61b996f 100644
+--- a/overlay/mlx/backend/omarchy/device.cpp
++++ b/overlay/mlx/backend/omarchy/device.cpp
+@@ -629,6 +629,7 @@ CapabilityReport collect_capabilities(
+   caps.cooperative_matrix_bf16_8 = false;
+   caps.cooperative_matrix_s8_16 = false;
+   bool has_coopmat_ext = false;
++  bool has_shader_core_props2 = false;
+ #ifdef OMARCHY_BF16_CMAT
+   bool has_bf16_ext = false;
+ #endif
+@@ -672,6 +673,11 @@ CapabilityReport collect_capabilities(
+         } else if (
+             std::strcmp(e.extensionName, "VK_KHR_push_descriptor") == 0) {
+           caps.push_descriptor = true;
++        } else if (
++            std::strcmp(
++                e.extensionName,
++                VK_AMD_SHADER_CORE_PROPERTIES_2_EXTENSION_NAME) == 0) {
++          has_shader_core_props2 = true;
+ #ifdef OMARCHY_BF16_CMAT
+         } else if (
+             std::strcmp(e.extensionName, VK_KHR_SHADER_BFLOAT16_EXTENSION_NAME) ==
+@@ -682,6 +688,15 @@ CapabilityReport collect_capabilities(
+       }
+     }
+   }
++  if (has_shader_core_props2) {
++    VkPhysicalDeviceShaderCoreProperties2AMD core_props2{
++        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_CORE_PROPERTIES_2_AMD};
++    VkPhysicalDeviceProperties2 core_query{
++        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
++    core_query.pNext = &core_props2;
++    it.GetPhysicalDeviceProperties2(pd, &core_query);
++    caps.shader_core_count = core_props2.activeComputeUnitCount;
++  }
+   // bf16 cooperative matrices need VK_KHR_shader_bfloat16 with both the
+   // type and the cooperative-matrix feature. Its feature struct is queried
+   // only when the driver lists the extension.
+diff --git a/overlay/mlx/backend/omarchy/device.h b/overlay/mlx/backend/omarchy/device.h
+index b017214..88e5e33 100644
+--- a/overlay/mlx/backend/omarchy/device.h
++++ b/overlay/mlx/backend/omarchy/device.h
+@@ -213,6 +213,12 @@ struct CapabilityReport {
+   // descriptors into the command buffer instead of allocating a pool
+   // set, calling vkUpdateDescriptorSets and binding it.
+   bool push_descriptor{false};
++  // Active shader core / compute unit count reported by the Vulkan driver via
++  // VK_AMD_shader_core_properties2::activeComputeUnitCount (0 when the
++  // extension is absent). Borealis populates this from agx_get_num_cores(),
++  // reflecting the real fused core_masks on binned Apple Silicon dies (e.g.
++  // 32 on a binned M4 Max J616c vs 40 on the full die).
++  uint32_t shader_core_count{0};
+   size_t total_memory{0};
+   VkDeviceSize max_allocation_size{0};
+   VkDeviceSize max_buffer_size{0};
+@@ -786,6 +792,20 @@ std::string kernel_limit_heap_warning(
+     uint64_t heap_bytes,
+     std::optional<uint64_t> kernel_client_limit);
+ 
++// Resolve the GPU core count reported by device_info(): prefer the live active
++// compute-unit count reported by the Vulkan driver
++// (VK_AMD_shader_core_properties2::activeComputeUnitCount) so binned Apple
++// Silicon dies report their true core count instead of the static chip-id
++// table's top bin; fall back to |table_gpu_cores| when the driver reports 0
++// (older Mesa without the extension, or simulated profiles). Pure.
++inline size_t resolve_gpu_cores(
++    uint32_t driver_shader_cores,
++    size_t table_gpu_cores) {
++  return driver_shader_cores > 0
++      ? static_cast<size_t>(driver_shader_cores)
++      : table_gpu_cores;
++}
++
+ // Default GDN prefill recurrence mode (MLX_OMARCHY_GDN_RECUR32 unset): 0 keeps the chunked coopmat/hoist routes, 1 runs the per-token
+ // subgroup recurrence (GatedDeltaPrefillRecur32BF16) for T >= 64, 2 runs it for every T >= 2. Masked prefill takes mode 2 on every G13
+ // part. Maskless prefill takes mode 1 on G14C (Apple M2 Max, G14C B1, mesa-1 53ad9af1, 3 interleaved legs each, prefill tokens/s and
+diff --git a/overlay/mlx/backend/omarchy/device_info.cpp b/overlay/mlx/backend/omarchy/device_info.cpp
+index 51b8ad3..c99c52d 100644
+--- a/overlay/mlx/backend/omarchy/device_info.cpp
++++ b/overlay/mlx/backend/omarchy/device_info.cpp
+@@ -11,8 +11,10 @@
+ // `max_recommended_working_set_size` and `gpu_cores` are NOT invented. The
+ // former is computed each first call from /proc/meminfo MemTotal and the
+ // Vulkan-reported unified heap (see working_set_size below); the latter
+-// is omitted entirely unless the device-tree compatible string matches a
+-// chip-id in the static gpu_cores_for_ map.
++// prefers the Vulkan driver's live active compute-unit count
++// (VK_AMD_shader_core_properties2::activeComputeUnitCount) when available
++// and otherwise falls back to the static chip-id map (omitted entirely for
++// unknown chips).
+ 
+ #include <fcntl.h>
+ #include <unistd.h>
+@@ -258,12 +260,16 @@ device_info(int device_index) {
+     info["max_storage_buffer_range"] =
+         static_cast<size_t>(caps.max_storage_buffer_range);
+     info["timestamp_period_ns"] = static_cast<size_t>(caps.timestamp_period);
+-    // Marketing name and GPU core count come from the device tree, NOT
+-    // from Honeykrisp (which does not expose GPU cores). The chip-id
+-    // table is the only source: an unknown chip leaves both keys absent
+-    // rather than reporting a guessed number. Compatible tokens are
+-    // NUL-separated in the DT blob; interior NULs become single spaces
+-    // so the reported string is a normal printable compatible list.
++    // Marketing name comes from the device tree's chip-id table (unknown chips
++    // leave both marketing_name and gpu_cores absent rather than guessing).
++    // For known chips, prefer the Vulkan driver's live active compute-unit
++    // count (VK_AMD_shader_core_properties2::activeComputeUnitCount, e.g.
++    // Borealis's agx_get_num_cores() from the kernel's fused core_masks) so
++    // binned dies report their real core count rather than the top bin in
++    // kChipIdTable; fall back to the table when the driver reports 0 or when
++    // running a simulated capability profile. Compatible tokens are
++    // NUL-separated in the DT blob; interior NULs become single spaces so the
++    // reported string is a normal printable compatible list.
+     static const std::string dt_compatible_raw = read_dt_compatible();
+     if (!dt_compatible_raw.empty()) {
+       std::string dt_compatible = dt_compatible_raw;
+@@ -271,7 +277,8 @@ device_info(int device_index) {
+       info["chip_compatible"] = dt_compatible;
+       if (const ChipIdEntry* chip = find_chip_entry(dt_compatible_raw)) {
+         info["marketing_name"] = chip->marketing_name;
+-        info["gpu_cores"] = chip->gpu_cores;
++        info["gpu_cores"] = omarchy::resolve_gpu_cores(
++            caps.simulated ? 0u : caps.shader_core_count, chip->gpu_cores);
+       }
+     }
+     if (caps.simulated) {
+diff --git a/overlay/tests/omarchy/test_device_info_real_values.cpp b/overlay/tests/omarchy/test_device_info_real_values.cpp
+index 22cf9f2..a3cfa53 100644
+--- a/overlay/tests/omarchy/test_device_info_real_values.cpp
++++ b/overlay/tests/omarchy/test_device_info_real_values.cpp
+@@ -150,9 +150,28 @@ TEST_CASE("device_info chip identification keys") {
+   REQUIRE(has_marketing == has_cores);
+   if (has_cores) {
+     REQUIRE(std::get<size_t>(info.at("gpu_cores")) > 0);
++    const auto& caps = mlx::core::omarchy::capability_report(0);
++    if (!caps.simulated && caps.shader_core_count > 0) {
++      CHECK(std::get<size_t>(info.at("gpu_cores")) ==
++            static_cast<size_t>(caps.shader_core_count));
++    }
+   }
+ }
+ 
++TEST_CASE("resolve_gpu_cores prefers driver active compute units over static chip table") {
++  namespace omarchy = mlx::core::omarchy;
++  // Binned M4 Max (32-core J616c vs 40-core apple,t6041 top bin).
++  CHECK(omarchy::resolve_gpu_cores(32u, 40u) == 32u);
++  // Full M4 Max die agrees with the table.
++  CHECK(omarchy::resolve_gpu_cores(40u, 40u) == 40u);
++  // Binned M2 Max (30-core vs 38-core apple,t6021 top bin).
++  CHECK(omarchy::resolve_gpu_cores(30u, 38u) == 30u);
++  // Older driver without VK_AMD_shader_core_properties2 (or simulated profile):
++  // falls back to the static chip-id table entry.
++  CHECK(omarchy::resolve_gpu_cores(0u, 40u) == 40u);
++  CHECK(omarchy::resolve_gpu_cores(0u, 8u) == 8u);
++}
++
+ TEST_CASE("set_wired_limit is an honest documented no-op") {
+   // oMLX dflash (engine/dflash.py:521-548) round-trips:
+   //   prev = set_wired_limit(recommended)
