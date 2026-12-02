@@ -1,0 +1,708 @@
+diff --git a/bin/omarchy-brightness-keyboard b/bin/omarchy-brightness-keyboard
+index fa71b8a..6fbfc4f 100755
+--- a/bin/omarchy-brightness-keyboard
++++ b/bin/omarchy-brightness-keyboard
+@@ -13,7 +13,7 @@ direction="${1:-up}"
+ 
+ # Find keyboard backlight device (look for *kbd_backlight* pattern in leds class).
+ device=""
+-for candidate in /sys/class/leds/*kbd_backlight*; do
++for candidate in "${OMARCHY_LEDS_DIR:-/sys/class/leds}"/*kbd_backlight*; do
+   if [[ -e $candidate ]]; then
+     device="$(basename "$candidate")"
+     break
+@@ -75,6 +75,16 @@ else
+   (( new_brightness < 0 )) && new_brightness=0
+ fi
+ 
++# Record the level chosen by hand before setting it, so the ambient light loop
++# can tell keys turned off on purpose from lock blanking or a leftover, and drop
++# any un-restored blanked level so a later off/restore uses this new level.
++{ printf '%s\n' "$new_brightness" >"${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-keyboard-manual"; } 2>/dev/null || true
++if [[ -e $saved ]]; then
++  (
++    exec {lock_fd}>"$saved.lock" && flock "$lock_fd" && rm -f "$saved"
++  ) 2>/dev/null || rm -f "$saved"
++fi
++
+ # Set the new brightness.
+ brightnessctl -d "$device" set "$new_brightness" >/dev/null
+ (( no_osd )) || omarchy-osd -i keyboard -p "$(( new_brightness * 100 / max_brightness ))"
+diff --git a/bin/omarchy-brightness-keyboard-auto b/bin/omarchy-brightness-keyboard-auto
+new file mode 100755
+index 0000000..a993a44
+--- /dev/null
++++ b/bin/omarchy-brightness-keyboard-auto
+@@ -0,0 +1,269 @@
++#!/bin/bash
++
++# omarchy:summary=Drive keyboard backlight from the ambient light sensor
++# omarchy:args=[--once|--available|--map-lux N]
++# omarchy:examples=omarchy brightness keyboard auto --once | omarchy brightness keyboard auto --map-lux 12
++
++# Inverse of display auto-brightness: dark rooms need the keys lit, bright
++# rooms do not. Keyboard-brightness keys (or any other write to the LED) pause
++# auto until ambient light moves enough that the old choice no longer fits.
++# Keys left off by something other than those keys (lock blanking, a restored
++# 0, a 1% leftover) are not a choice: auto resumes.
++
++set -euo pipefail
++
++POLL_SECONDS=5
++DARK_LUX=8
++BRIGHT_LUX=180
++DEADBAND_PERCENT=4
++OVERRIDE_LUX_DELTA=20
++OVERRIDE_LUX_RATIO=40
++# 2/255 is 1% and invisible, so that band counts as off.
++EFFECTIVELY_OFF_PERCENT=2
++MANUAL_LEVEL_FILE="${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-keyboard-manual"
++
++once=0
++available_only=0
++map_lux=""
++
++while (($#)); do
++  case "$1" in
++    --once)
++      once=1
++      shift
++      ;;
++    --available)
++      available_only=1
++      shift
++      ;;
++    --map-lux)
++      if [[ -z ${2:-} ]]; then
++        echo "Usage: omarchy-brightness-keyboard-auto --map-lux N" >&2
++        exit 1
++      fi
++      map_lux=$2
++      shift 2
++      ;;
++    -h|--help)
++      echo "Usage: omarchy-brightness-keyboard-auto [--once|--available|--map-lux N]"
++      exit 0
++      ;;
++    *)
++      echo "Unknown option: $1" >&2
++      echo "Usage: omarchy-brightness-keyboard-auto [--once|--available|--map-lux N]" >&2
++      exit 1
++      ;;
++  esac
++done
++
++lux_to_percent() {
++  local lux=$(( 10#$1 ))
++  (( lux < 0 )) && lux=0
++
++  if (( lux <= DARK_LUX )); then
++    echo 100
++  elif (( lux >= BRIGHT_LUX )); then
++    echo 0
++  else
++    echo $(( (100 * (BRIGHT_LUX - lux)) / (BRIGHT_LUX - DARK_LUX) ))
++  fi
++}
++
++if [[ -n $map_lux ]]; then
++  if [[ $map_lux =~ ^[0-9]+$ ]]; then
++    lux_to_percent "$map_lux"
++    exit 0
++  else
++    echo "lux must be a non-negative integer" >&2
++    exit 1
++  fi
++fi
++
++find_als() {
++  local d name
++  local iio_devices_dir=${OMARCHY_IIO_DEVICES_DIR:-/sys/bus/iio/devices}
++
++  # Prefer a device that names itself as ALS. Apple AOP exposes the lid-angle
++  # sensor (aop-sensors-las) and an ALS temperature channel (aop-sensors-als-temp)
++  # next to the illuminance sensor (aop-sensors-als); walking sysfs in device
++  # order would otherwise pick whichever exposes an illuminance file first.
++  for d in "$iio_devices_dir"/iio:device*; do
++    [[ -r $d/name ]] || continue
++    name=$(<"$d/name")
++    [[ ${name,,} == *als* ]] || continue
++    if [[ -r $d/in_illuminance_input ]]; then
++      printf '%s\n' "$d/in_illuminance_input"
++      return 0
++    fi
++    if [[ -r $d/in_illuminance_raw ]]; then
++      printf '%s\n' "$d/in_illuminance_raw"
++      return 0
++    fi
++  done
++
++  for d in "$iio_devices_dir"/iio:device*; do
++    if [[ -r $d/in_illuminance_input ]]; then
++      printf '%s\n' "$d/in_illuminance_input"
++      return 0
++    fi
++    if [[ -r $d/in_illuminance_raw ]]; then
++      printf '%s\n' "$d/in_illuminance_raw"
++      return 0
++    fi
++  done
++  return 1
++}
++
++find_kbd() {
++  local candidate
++  local leds_dir=${OMARCHY_LEDS_DIR:-/sys/class/leds}
++
++  for candidate in "$leds_dir"/*kbd_backlight*; do
++    if [[ -e $candidate/brightness && -r $candidate/max_brightness ]]; then
++      printf '%s\n' "$candidate"
++      return 0
++    fi
++  done
++  return 1
++}
++
++als_path=$(find_als || true)
++kbd_path=$(find_kbd || true)
++
++if (( available_only )); then
++  if [[ -n $als_path && -n $kbd_path ]]; then
++    exit 0
++  else
++    exit 1
++  fi
++fi
++
++if [[ -z $als_path || -z $kbd_path ]]; then
++  exit 0
++fi
++
++device=$(basename "$kbd_path")
++max=$(<"$kbd_path/max_brightness")
++[[ $max =~ ^[1-9][0-9]*$ ]] || exit 0
++
++last_set=""
++paused=0
++pause_lux=0
++
++session_locked() {
++  omarchy-hyprland-session-locked >/dev/null 2>&1
++}
++
++lid_closed() {
++  omarchy-hw-laptop-closed >/dev/null 2>&1
++}
++
++read_lux() {
++  local raw scale_file scale
++  raw=$(<"$als_path") || return 1
++  raw=${raw//[[:space:]]/}
++  if [[ $als_path == */in_illuminance_raw ]]; then
++    scale_file=${als_path%_raw}_scale
++    if [[ -r $scale_file ]]; then
++      scale=$(<"$scale_file") || scale=""
++      scale=${scale//[[:space:]]/}
++      if [[ $raw =~ ^[0-9]+(\.[0-9]+)?$ && $scale =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
++        raw=$(awk -v r="$raw" -v s="$scale" 'BEGIN { printf "%d\n", r * s }')
++      fi
++    fi
++  fi
++  [[ $raw =~ ^\.[0-9]+$ ]] && raw=0
++  raw=${raw%%.*}
++  [[ $raw =~ ^[0-9]+$ ]] || return 1
++  printf '%d\n' "$(( 10#$raw ))"
++}
++
++apply_percent() {
++  local percent=$1
++  local target current delta
++
++  (( percent < 0 )) && percent=0
++  (( percent > 100 )) && percent=100
++  target=$(( max * percent / 100 ))
++
++  current=$(brightnessctl -d "$device" get 2>/dev/null) || return 0
++  delta=$(( current - target ))
++  (( delta < 0 )) && delta=$(( -delta ))
++  if (( delta * 100 < max * DEADBAND_PERCENT )); then
++    last_set=$current
++    return 0
++  fi
++
++  if ! brightnessctl -d "$device" set "$target" >/dev/null 2>&1; then
++    return 0
++  fi
++  # Auto has overridden any level set by hand or left un-restored by a lock
++  # blank, so both records are stale.
++  rm -f "$MANUAL_LEVEL_FILE" "${XDG_RUNTIME_DIR:-/tmp}/omarchy-brightness-keyboard-$device"
++  last_set=$(brightnessctl -d "$device" get 2>/dev/null || echo "$target")
++}
++
++# Off by accident rather than by the keyboard-brightness keys, which record
++# every level they set.
++left_off() {
++  local current=$1 manual=""
++
++  (( current * 100 <= max * EFFECTIVELY_OFF_PERCENT )) || return 1
++  [[ -r $MANUAL_LEVEL_FILE ]] && manual=$(<"$MANUAL_LEVEL_FILE")
++  [[ $manual != "$current" ]]
++}
++
++tick() {
++  local lux current delta threshold
++
++  lux=$(read_lux) || return 0
++
++  if session_locked || lid_closed; then
++    return 0
++  fi
++
++  current=$(brightnessctl -d "$device" get 2>/dev/null) || return 0
++
++  if [[ -n $last_set && $current != "$last_set" ]]; then
++    last_set=$current
++    if left_off "$current"; then
++      paused=0
++    else
++      paused=1
++      pause_lux=$lux
++      return 0
++    fi
++  fi
++
++  if (( paused )); then
++    delta=$(( lux - pause_lux ))
++    (( delta < 0 )) && delta=$(( -delta ))
++    threshold=$OVERRIDE_LUX_DELTA
++    if (( pause_lux * OVERRIDE_LUX_RATIO / 100 > threshold )); then
++      threshold=$(( pause_lux * OVERRIDE_LUX_RATIO / 100 ))
++    fi
++    if (( delta < threshold )); then
++      return 0
++    fi
++    paused=0
++  fi
++
++  apply_percent "$(lux_to_percent "$lux")"
++}
++
++tick
++
++if (( once )); then
++  exit 0
++fi
++
++while true; do
++  sleep "$POLL_SECONDS"
++  als_path=$(find_als || true)
++  kbd_path=$(find_kbd || true)
++  [[ -n $als_path && -n $kbd_path ]] || continue
++  device=$(basename "$kbd_path")
++  max=$(<"$kbd_path/max_brightness")
++  [[ $max =~ ^[1-9][0-9]*$ ]] || continue
++  tick
++done
+diff --git a/default/systemd/user/omarchy-brightness-keyboard-auto.service b/default/systemd/user/omarchy-brightness-keyboard-auto.service
+new file mode 100644
+index 0000000..f43200f
+--- /dev/null
++++ b/default/systemd/user/omarchy-brightness-keyboard-auto.service
+@@ -0,0 +1,15 @@
++[Unit]
++Description=Omarchy keyboard backlight from ambient light
++After=graphical-session.target
++PartOf=graphical-session.target
++ConditionEnvironment=WAYLAND_DISPLAY
++
++[Service]
++Type=simple
++ExecCondition=/usr/bin/omarchy-brightness-keyboard-auto --available
++ExecStart=/usr/bin/omarchy-brightness-keyboard-auto
++Restart=on-failure
++RestartSec=5
++
++[Install]
++WantedBy=graphical-session.target
+diff --git a/docs/file-layout.md b/docs/file-layout.md
+index 1883c84..0531870 100644
+--- a/docs/file-layout.md
++++ b/docs/file-layout.md
+@@ -350,7 +350,7 @@ first runs `omarchy-provision-user || true` so finalize catches up if it
+ never ran, then handles the steps that need a running graphical session
+ and/or a working user systemd instance:
+ 
+-- `install/user/first-run/enable-user-units.sh` — enables the shipped user units (`bt-agent`, `owed`, `omarchy-sleep-lock`, `omarchy-recover-internal-monitor`, `omarchy-migrate-notify.service`, `omarchy-boot-notify.service`, `omarchy-fcitx5.service`, `omarchy-crash-watch.service`, `omarchy-clock-resync.timer`) with `--no-reload`, runs a single `systemctl --user daemon-reload`, and starts each enabled unit so they run in the first session too. Done here, not at finalize, because the user manager isn't reachable from the ISO chroot; `ConditionPath*` in the unit files keeps services inert when they don't apply.
++- `install/user/first-run/enable-user-units.sh` — enables the shipped user units (`bt-agent`, `owed`, `omarchy-sleep-lock`, `omarchy-recover-internal-monitor`, `omarchy-migrate-notify.service`, `omarchy-boot-notify.service`, `omarchy-fcitx5.service`, `omarchy-crash-watch.service`, `omarchy-clock-resync.timer`, `omarchy-brightness-keyboard-auto.service`) with `--no-reload`, runs a single `systemctl --user daemon-reload`, and starts each enabled unit so they run in the first session too. Done here, not at finalize, because the user manager isn't reachable from the ISO chroot; `ConditionPath*` in the unit files keeps services inert when they don't apply.
+ - `omarchy-lifecycle-dispatch setup-user` — the platform's own user setup,
+   now with the session up (a no-op where the platform registers none; see
+   [lifecycle-dispatch.md](lifecycle-dispatch.md)).
+diff --git a/install/user/first-run/enable-user-units.sh b/install/user/first-run/enable-user-units.sh
+index 44e7d45..0596b8a 100755
+--- a/install/user/first-run/enable-user-units.sh
++++ b/install/user/first-run/enable-user-units.sh
+@@ -25,6 +25,7 @@ units=(
+   omarchy-fcitx5.service
+   omarchy-crash-watch.service
+   omarchy-clock-resync.timer
++  omarchy-brightness-keyboard-auto.service
+ )
+ 
+ failed=0
+diff --git a/manual/34-keyboard-mouse-trackpad.md b/manual/34-keyboard-mouse-trackpad.md
+index d81ea6e..b56e44d 100644
+--- a/manual/34-keyboard-mouse-trackpad.md
++++ b/manual/34-keyboard-mouse-trackpad.md
+@@ -74,6 +74,10 @@ To turn all of Omarchy's gestures off, set `omarchy_default_gestures = false` ne
+ 
+ On Dell XPS laptops with a haptic touchpad, you can also set the click strength to low, mid, or high under _Trigger > Hardware > Touchpad Haptics_.
+ 
++### Keyboard backlight
++
++Laptops with a keyboard backlight LED and an ambient light sensor light the keys in the dark and dim them as the room brightens. Keyboard-brightness keys still set the level by hand; automatic control resumes when the ambient light changes enough that the old choice no longer fits. Automatic control pauses while the screen is locked or the lid is closed. Keys turned off with the brightness keys stay off the same way; keys left off by anything else, such as the lock screen, light up again with the room.
++
+ ### Typing in Chinese, Japanese, and other languages
+ 
+ Select Japanese, Korean, Chinese (Simplified, Pinyin), Taiwan (Zhuyin), or Hong Kong (Cangjie) when the installer asks for your keyboard. Omarchy configures the keyboard and matching input engine automatically, including during offline first-boot setup. Japanese uses Mozc, Korean uses standard two-set Hangul, Simplified Chinese uses Pinyin, Taiwan uses Chewing's standard Zhuyin arrangement, and Hong Kong uses Cangjie with Hong Kong character forms. Japanese (US keyboard) provides Mozc with a US keyboard layout. Hangul, Zhuyin, and Cangjie keys stay in their standard positions even when you type Latin letters with Dvorak, Colemak, or AZERTY. If you added Hangul or Chewing before this, deselect and reselect it under _Setup > Keyboard > Input Methods_ to move its keys there; Omarchy leaves an engine you already type with alone.
+diff --git a/migrations/1796232600.sh b/migrations/1796232600.sh
+new file mode 100644
+index 0000000..2631124
+--- /dev/null
++++ b/migrations/1796232600.sh
+@@ -0,0 +1,35 @@
++echo "Drive keyboard backlight from the ambient light sensor"
++
++# Existing installs never run first-run again, so enable the package-owned user
++# unit here; ExecCondition makes it a no-op without both an ambient light sensor
++# and a keyboard backlight LED.
++unit=omarchy-brightness-keyboard-auto.service
++
++# omarchy-settings ships the unit. A dev checkout can run ahead of that package,
++# so wait for it rather than enabling a unit that is not there yet.
++if [[ ! -f /usr/lib/systemd/user/$unit ]]; then
++  echo "Waiting for the omarchy-settings package that ships $unit" >&2
++  exit 75
++fi
++
++config_unit="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$unit"
++if [[ -L $config_unit && $(readlink "$config_unit") == "/dev/null" ]]; then
++  exit 0
++fi
++
++systemctl --user daemon-reload >/dev/null 2>&1 || true
++
++# `systemctl enable` needs a live user manager, which an update from a TTY does
++# not always have, so fall back to writing the symlink it would have written.
++if ! systemctl --user enable "$unit" >/dev/null 2>&1; then
++  wants_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/graphical-session.target.wants"
++  mkdir -p "$wants_dir"
++  ln -sfn "/usr/lib/systemd/user/$unit" "$wants_dir/$unit"
++fi
++
++if systemctl --user is-active --quiet graphical-session.target 2>/dev/null; then
++  if ! error=$(systemctl --user start "$unit" 2>&1); then
++    echo "Could not start $unit: $error"
++    echo "Automatic keyboard backlight will start on the next login."
++  fi
++fi
+diff --git a/test/shell.d/brightness-keyboard-auto-test.sh b/test/shell.d/brightness-keyboard-auto-test.sh
+new file mode 100755
+index 0000000..e9d7f20
+--- /dev/null
++++ b/test/shell.d/brightness-keyboard-auto-test.sh
+@@ -0,0 +1,283 @@
++#!/bin/bash
++
++set -euo pipefail
++
++source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
++
++auto="$ROOT/bin/omarchy-brightness-keyboard-auto"
++unit="$ROOT/default/systemd/user/omarchy-brightness-keyboard-auto.service"
++first_run_units="$ROOT/install/user/first-run/enable-user-units.sh"
++
++[[ -x $auto ]] || fail "omarchy-brightness-keyboard-auto is executable"
++
++map_lux() {
++  "$auto" --map-lux "$1"
++}
++
++[[ $(map_lux 0) == "100" ]] || fail "pitch dark lights the keyboard fully" "got $(map_lux 0)"
++[[ $(map_lux 08) == "100" ]] || fail "leading-zero lux is parsed as decimal, not octal" "got $(map_lux 08)"
++[[ $(map_lux 8) == "100" ]] || fail "dim indoor still uses full keyboard light" "got $(map_lux 8)"
++[[ $(map_lux 94) == "50" ]] || fail "mid lux maps to half keyboard light" "got $(map_lux 94)"
++[[ $(map_lux 180) == "0" ]] || fail "bright room turns the keyboard light off" "got $(map_lux 180)"
++[[ $(map_lux 400) == "0" ]] || fail "daylight keeps the keyboard light off" "got $(map_lux 400)"
++pass "ambient lux maps inversely onto keyboard backlight"
++
++if ! "$auto" --map-lux >/dev/null 2>&1; then
++  pass "map-lux without a value is an error"
++else
++  fail "map-lux without a value should fail"
++fi
++
++grep -Fq 'Drive keyboard backlight from the ambient light sensor' "$auto"
++pass "auto helper declares command metadata"
++
++grep -Fq 'POLL_SECONDS=5' "$auto" || fail "ALS keyboard loop still wakes every second"
++pass "ALS keyboard loop polls every 5 seconds"
++
++grep -Fq 'exit $?' "$auto" &&
++  fail "--available still relies on set -e to turn a failed [[ ]] into the exit status"
++pass "--available uses an explicit if/else exit"
++
++grep -Fqx 'ExecStart=/usr/bin/omarchy-brightness-keyboard-auto' "$unit" ||
++  fail "unit starts /usr/bin/omarchy-brightness-keyboard-auto"
++grep -Fqx 'ExecCondition=/usr/bin/omarchy-brightness-keyboard-auto --available' "$unit" ||
++  fail "unit gates on --available"
++grep -Fq 'omarchy-brightness-keyboard-auto.service' "$first_run_units" ||
++  fail "first-run enables omarchy-brightness-keyboard-auto.service"
++pass "user unit and first-run enablement are wired"
++
++eval "$(sed -n '/^find_als()/,/^}/p' "$auto")"
++eval "$(sed -n '/^find_kbd()/,/^}/p' "$auto")"
++
++fake=$(mktemp -d)
++leds=$(mktemp -d)
++loop=$(mktemp -d)
++trap 'rm -rf "$fake" "$leds" "$loop"' EXIT
++
++mkdir -p "$fake/iio:device0" "$fake/iio:device1" "$fake/iio:device2" "$fake/iio:device3"
++printf 'aop-sensors-las\n' >"$fake/iio:device0/name"
++printf '12\n' >"$fake/iio:device0/in_illuminance_raw"
++printf 'aop-sensors-als-temp\n' >"$fake/iio:device1/name"
++printf '30000\n' >"$fake/iio:device1/in_temp_input"
++printf 'aop-sensors-als\n' >"$fake/iio:device2/name"
++printf '23.45\n' >"$fake/iio:device2/in_illuminance_input"
++printf 'ambient-light\n' >"$fake/iio:device3/name"
++printf '40\n' >"$fake/iio:device3/in_illuminance_input"
++
++got=$(OMARCHY_IIO_DEVICES_DIR=$fake find_als)
++[[ $got == "$fake/iio:device2/in_illuminance_input" ]] ||
++  fail "find_als prefers a named ALS device with illuminance over las and als-temp" "got $got"
++pass "find_als prefers a named ALS device over als-temp and earlier illuminance channels"
++
++rm -r "$fake/iio:device2"
++mkdir -p "$fake/iio:device4"
++printf 'ACPI-ALS\n' >"$fake/iio:device4/name"
++printf '55\n' >"$fake/iio:device4/in_illuminance_input"
++got=$(OMARCHY_IIO_DEVICES_DIR=$fake find_als)
++[[ $got == "$fake/iio:device4/in_illuminance_input" ]] ||
++  fail "find_als matches uppercase ALS device names" "got $got"
++pass "find_als matches ALS device names case-insensitively"
++
++rm -r "$fake/iio:device4"
++got=$(OMARCHY_IIO_DEVICES_DIR=$fake find_als)
++[[ $got == "$fake/iio:device0/in_illuminance_raw" ]] ||
++  fail "find_als falls back to the first readable illuminance channel" "got $got"
++pass "find_als falls back when no device name contains als"
++
++for led_name in kbd_backlight "apple::kbd_backlight" "white:kbd_backlight"; do
++  rm -rf "$leds"/*
++  mkdir -p "$leds/$led_name"
++  printf '255\n' >"$leds/$led_name/max_brightness"
++  printf '0\n' >"$leds/$led_name/brightness"
++
++  got_kbd=$(OMARCHY_LEDS_DIR=$leds find_kbd)
++  [[ $got_kbd == "$leds/$led_name" ]] ||
++    fail "find_kbd matches $led_name" "got $got_kbd"
++  OMARCHY_IIO_DEVICES_DIR=$fake OMARCHY_LEDS_DIR=$leds "$auto" --available ||
++    fail "--available succeeds for $led_name"
++done
++pass "--available and find_kbd match kbd_backlight, apple::kbd_backlight, and white:kbd_backlight"
++
++rm -rf "$leds"/*
++if OMARCHY_IIO_DEVICES_DIR=$fake OMARCHY_LEDS_DIR=$leds "$auto" --available; then
++  fail "--available should fail when the keyboard LED is missing"
++else
++  pass "--available fails when the keyboard LED is missing"
++fi
++
++manual="$ROOT/manual/34-keyboard-mouse-trackpad.md"
++grep -Fq 'Lock and lid-close keep the keys off' "$manual" &&
++  fail "manual still claims lock and lid-close turn the keys off"
++grep -Fq 'Automatic control pauses while the screen is locked or the lid is closed' "$manual" ||
++  fail "manual does not describe lock and lid-close as a pause"
++pass "manual describes lock and lid-close as pausing automatic control"
++
++# Drive the real keyboard-brightness command and the loop's tick against a fake
++# AOP ALS sensor and apple::kbd_backlight LED, the way lock blanking, wake
++# restore, lid close, and brightness keys interleave on Apple Silicon Macs.
++mkdir -p "$loop/iio/iio:device0" "$loop/leds/apple::kbd_backlight" "$loop/bin" "$loop/runtime"
++printf 'aop-sensors-als\n' >"$loop/iio/iio:device0/name"
++printf '26.412000\n' >"$loop/iio/iio:device0/in_illuminance_input"
++printf '255\n' >"$loop/leds/apple::kbd_backlight/max_brightness"
++printf '0\n' >"$loop/leds/apple::kbd_backlight/brightness"
++
++cat >"$loop/bin/brightnessctl" <<'SH'
++#!/bin/bash
++device=""
++while (( $# )); do
++  case $1 in
++    -d) device=$2; shift 2 ;;
++    -m) shift ;;
++    *) break ;;
++  esac
++done
++led="$OMARCHY_LEDS_DIR/$device"
++case ${1:-} in
++  get) cat "$led/brightness" ;;
++  max) cat "$led/max_brightness" ;;
++  set)
++    if [[ ${FAIL_SET:-0} == "1" ]]; then
++      exit 1
++    fi
++    printf '%s\n' "$2" >"$led/brightness"
++    ;;
++esac
++SH
++cat >"$loop/bin/omarchy-hyprland-session-locked" <<'SH'
++#!/bin/bash
++[[ ${LOCKED:-0} == "1" ]]
++SH
++cat >"$loop/bin/omarchy-hw-laptop-closed" <<'SH'
++#!/bin/bash
++[[ ${LID_CLOSED:-0} == "1" ]]
++SH
++chmod +x "$loop/bin/"*
++
++export PATH="$loop/bin:$PATH" OMARCHY_LEDS_DIR="$loop/leds" XDG_RUNTIME_DIR="$loop/runtime"
++eval "$(grep -E '^(DARK_LUX|BRIGHT_LUX|DEADBAND_PERCENT|OVERRIDE_LUX_DELTA|OVERRIDE_LUX_RATIO|EFFECTIVELY_OFF_PERCENT|MANUAL_LEVEL_FILE)=' "$auto")"
++for fn in lux_to_percent read_lux session_locked lid_closed apply_percent left_off tick; do
++  eval "$(sed -n "/^$fn()/,/^}/p" "$auto")"
++done
++als_path="$loop/iio/iio:device0/in_illuminance_input"
++device="apple::kbd_backlight"
++max=255
++last_set=""
++paused=0
++pause_lux=0
++
++keys() { "$ROOT/bin/omarchy-brightness-keyboard" --no-osd "$1"; }
++keys_to_off() {
++  for _ in {1..12}; do
++    (( $(led) == 0 )) && return 0
++    keys down
++    tick
++  done
++  fail "the keyboard-brightness keys turn the keys off" "got $(led)"
++}
++led() { cat "$loop/leds/apple::kbd_backlight/brightness"; }
++lux() { printf '%s\n' "$1" >"$als_path"; }
++
++# Floating-point lux from aop-sensors-als (26.412000 -> 26 -> 89% -> 226/255).
++tick
++(( $(led) == 226 )) || fail "a dark room lights the keys" "got $(led)"
++keys off
++LOCKED=1 tick
++(( $(led) == 0 )) || fail "a locked session keeps the keys blank" "got $(led)"
++LID_CLOSED=1 tick
++(( $(led) == 0 )) || fail "a closed lid keeps the keys blank" "got $(led)"
++tick
++(( $(led) == 226 )) || fail "keys left blank after unlock light up again" "got $(led)"
++printf '2\n' >"$loop/leds/apple::kbd_backlight/brightness"
++tick
++(( $(led) == 226 )) || fail "a 1% leftover lights up again" "got $(led)"
++pass "keys left off by lock blanking or a leftover light up again with the room"
++
++keys_to_off
++tick
++(( $(led) == 0 )) || fail "keys turned off with the brightness keys stay off" "got $(led)"
++keys off
++LOCKED=1 tick
++keys restore
++tick
++(( $(led) == 0 )) || fail "a deliberate off survives lock and wake" "got $(led)"
++lux "150.8"
++tick
++(( $(led) == 43 )) || fail "a deliberate off resumes once the room changes enough" "got $(led)"
++keys off
++tick
++(( $(led) == 43 )) || fail "after auto resumes, a lock blank is a leftover again" "got $(led)"
++pass "keys turned off by hand stay off until the room changes enough"
++
++keys up
++tick
++tick
++(( $(led) == 68 )) || fail "a visible level set by hand still pauses auto" "got $(led)"
++pass "a visible level set by hand still pauses automatic control"
++
++lux "26.0"
++tick
++keys_to_off
++printf '2\n' >"$loop/leds/apple::kbd_backlight/brightness"
++tick
++(( $(led) == 226 )) || fail "a leftover after a deliberate off lights up again" "got $(led)"
++keys off
++tick
++(( $(led) == 226 )) || fail "a relit leftover forgets the earlier deliberate off" "got $(led)"
++pass "a relit leftover forgets the earlier deliberate off"
++
++keys_to_off
++last_set=""
++paused=0
++tick
++(( $(led) == 226 )) || fail "a restarted loop takes the keys back" "got $(led)"
++keys off
++tick
++(( $(led) == 226 )) || fail "a restarted loop forgets the earlier deliberate off" "got $(led)"
++pass "a restarted loop forgets the earlier deliberate off"
++
++lux "400.0"
++tick
++(( $(led) == 0 )) || fail "a bright room turns the keys off" "got $(led)"
++keys down
++tick
++lux "1.312463"
++for _ in 1 2; do tick; done
++(( $(led) == 255 )) || fail "a dim J616c reading lights the keys fully" "got $(led)"
++keys off
++tick
++(( $(led) == 255 )) || fail "a level auto changed forgets the earlier key press" "got $(led)"
++pass "any level auto sets forgets an earlier key press"
++
++# Repeated lock blanking before unlock preserves the pre-blank brightness.
++lux "26.412000"
++tick
++(( $(led) == 226 )) || fail "dark room lights keys before double-blank test" "got $(led)"
++keys off
++LOCKED=1 tick
++keys off
++LOCKED=1 tick
++keys restore
++(( $(led) == 226 )) || fail "repeated lock blanking before unlock restores original level" "got $(led)"
++pass "repeated lock blanking preserves the saved pre-blank brightness"
++
++# Transient brightnessctl set failure (e.g. inactive VT) does not abort or drop manual record.
++printf '0\n' >"$MANUAL_LEVEL_FILE"
++lux "400.0"
++FAIL_SET=1 tick
++(( $(led) == 226 )) || fail "failed brightnessctl set leaves brightness untouched" "got $(led)"
++[[ -f $MANUAL_LEVEL_FILE ]] || fail "failed brightnessctl set keeps manual level record"
++tick
++(( $(led) == 0 )) || fail "next tick applies once brightnessctl succeeds again" "got $(led)"
++pass "transient brightnessctl set failure is handled without crashing"
++
++# Scaled raw illuminance (raw * scale) works on ACPI/HID ALS sensors.
++mkdir -p "$loop/iio/iio:device1"
++printf '2000\n' >"$loop/iio/iio:device1/in_illuminance_raw"
++printf '0.05\n' >"$loop/iio/iio:device1/in_illuminance_scale"
++als_path="$loop/iio/iio:device1/in_illuminance_raw"
++scaled_lux=$(read_lux)
++[[ $scaled_lux == "100" ]] || fail "in_illuminance_raw multiplies by in_illuminance_scale" "got $scaled_lux"
++rm -f "$loop/iio/iio:device1/in_illuminance_scale"
++unscaled_lux=$(read_lux)
++[[ $unscaled_lux == "2000" ]] || fail "in_illuminance_raw without scale reads raw integer" "got $unscaled_lux"
++pass "in_illuminance_raw applies in_illuminance_scale when present"
+diff --git a/test/shell.d/config-test.sh b/test/shell.d/config-test.sh
+index 7fdd95d..ae861e4 100755
+--- a/test/shell.d/config-test.sh
++++ b/test/shell.d/config-test.sh
+@@ -111,6 +111,7 @@ package_defaults = [
+   ("default/systemd/user/omarchy-crash-watch.service", "/usr/lib/systemd/user/omarchy-crash-watch.service", "systemd/user/omarchy-crash-watch.service"),
+   ("default/systemd/user/omarchy-clock-resync.service", "/usr/lib/systemd/user/omarchy-clock-resync.service", "systemd/user/omarchy-clock-resync.service"),
+   ("default/systemd/user/omarchy-clock-resync.timer", "/usr/lib/systemd/user/omarchy-clock-resync.timer", "systemd/user/omarchy-clock-resync.timer"),
++  ("default/systemd/user/omarchy-brightness-keyboard-auto.service", "/usr/lib/systemd/user/omarchy-brightness-keyboard-auto.service", "systemd/user/omarchy-brightness-keyboard-auto.service"),
+   ("default/systemd/user/wireplumber.service.d/10-omarchy-camera-access.conf", "/usr/lib/systemd/user/wireplumber.service.d/10-omarchy-camera-access.conf", "systemd/user/wireplumber.service.d/10-omarchy-camera-access.conf"),
+   ("default/systemd/user/wireplumber.service.d/20-omarchy-soundwire.conf", "/usr/lib/systemd/user/wireplumber.service.d/20-omarchy-soundwire.conf", "systemd/user/wireplumber.service.d/20-omarchy-soundwire.conf"),
+   ("default/systemd/zram-generator.conf.d/90-omarchy.conf", "/usr/lib/systemd/zram-generator.conf.d/90-omarchy.conf", "systemd/zram-generator.conf.d/90-omarchy.conf"),
