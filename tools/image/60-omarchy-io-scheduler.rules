@@ -1,0 +1,22 @@
+# Kyber keeps reads in their own queue and throttles the depth it submits to
+# hold a 2ms read latency target, so interactive reads keep flowing while a
+# large build, copy, or package upgrade floods the disk with writes. The
+# kernel's own pick (none or mq-deadline, depending on the device) does not
+# regulate latency once the queue fills. Whole disks only: partitions have no
+# scheduler of their own, and zram is memory with nothing to schedule. Zoned
+# btrfs disks are moved back to mq-deadline by 64-btrfs-zoned.rules.
+#
+# Apple ANS2 controllers (nvme-apple) expose three namespaces sharing one
+# blk_mq_tag_set: nsid 1 (main OS disk) plus two small firmware namespaces
+# (nsid 2 and 3) that Linux never mounts. Switching queue/scheduler across
+# sibling namespaces in parallel races on down_write_trylock(&set->update_nr_hwq_lock)
+# in block/elevator.c and fails with -EBUSY, leaving nvme0n1 on none. Skip the
+# non-primary Apple firmware namespaces so only nsid 1 switches to kyber.
+ACTION!="add|change", GOTO="omarchy_io_scheduler_end"
+SUBSYSTEM!="block", GOTO="omarchy_io_scheduler_end"
+ENV{DEVTYPE}!="disk", GOTO="omarchy_io_scheduler_end"
+SUBSYSTEMS=="platform", DRIVERS=="nvme-apple", ATTR{nsid}!="1", GOTO="omarchy_io_scheduler_end"
+
+KERNEL=="nvme*|sd*|mmcblk*|vd*", ATTR{queue/scheduler}="kyber"
+
+LABEL="omarchy_io_scheduler_end"

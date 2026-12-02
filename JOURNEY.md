@@ -3168,3 +3168,175 @@ Read-only audit of the J616c baseline (`lab test --unattended --dry-run` on `7.3
     tools/battery-power-profile-check.sh --require-platform-profile` exits `0` on battery with
     `active=balanced`, `perf_gov=0` (`schedutil` on `policy0`/`policy1`/`policy9`), and re-run
     `lab test --unattended --dry-run` on battery to confirm `power.idle-draw <= 15 W`.
+
+### 9.109 Parallel `60-omarchy-io-scheduler.rules` `kyber` writes fail with `-EBUSY` on Apple ANS2 shared `blk_mq_tag_set` (OMS-60, 2026-12-03)
+
+- **Symptom and live evidence on the J616c (`7.3.0-1-2.3-ARCH`, `omarchy-settings-dev 4.6.0.r8775.g35a994f-1`):**
+  - Every boot — 6 out of 6 recent boots (`0` through `-5`) plus every runtime `udevadm trigger`
+    (such as package upgrades) — logs two `-EBUSY` failures from
+    `/etc/udev/rules.d/60-omarchy-io-scheduler.rules:8`:
+    ```
+    (udev-worker)[977]: nvme0n3: /etc/udev/rules.d/60-omarchy-io-scheduler.rules:8 ATTR{queue/scheduler}="kyber": Failed to write "kyber" to sysfs attribute "queue/scheduler", ignoring: Device or resource busy
+    (udev-worker)[979]: nvme0n1: /etc/udev/rules.d/60-omarchy-io-scheduler.rules:8 ATTR{queue/scheduler}="kyber": Failed to write "kyber" to sysfs attribute "queue/scheduler", ignoring: Device or resource busy
+    ```
+  - Across boots `0` through `-5`, whichever namespace's udev worker acquires the kernel lock first
+    wins `[kyber]` while the other two fail with `-EBUSY`:
+    - Boot `0` (`21:21:45` and again at `21:26:14`): `nvme0n2` (3.0 MiB) won; `nvme0n1` and `nvme0n3`
+      failed `-EBUSY`.
+    - Boot `-1` (`13:51:20`) and `-5` (`20:39:27`, `22:03:59`): `nvme0n3` (128.0 MiB) won; `nvme0n1`
+      and `nvme0n2` failed `-EBUSY`.
+    - Boot `-2` (`08:43:00`): `nvme0n2` won; `nvme0n1` and `nvme0n3` failed `-EBUSY`.
+    - Boots `-3` (`22:34:50`) and `-4` (`22:20:01`): `nvme0n1` happened to win; `nvme0n2` and `nvme0n3`
+      failed `-EBUSY`.
+  - Live `/sys/block/nvme0n*` state on boot `0` (controller `44dcc0000.nvme`, `SUBSYSTEMS=="platform"`,
+    `DRIVERS=="nvme-apple"`, `transport=apple-nvme`, `modalias=of:NnvmeT(null)Capple,t6041-nvme-ans2`,
+    `wbt_lat_usec=2000`, `rotational=0`, `io_poll=1`):
+    - `nvme0n1` (`nsid=1`, `931.8 GiB`, main OS/root disk): `[none]`, `nr_requests=63`, `async_depth=63`.
+    - `nvme0n2` (`nsid=2`, `3.0 MiB`, Apple firmware/NVRAM namespace): `[kyber]`, `nr_requests=126`,
+      `async_depth=94`.
+    - `nvme0n3` (`nsid=3`, `128.0 MiB`, Apple firmware/syscfg namespace): `[none]`, `nr_requests=63`,
+      `async_depth=63`.
+    - Thus in 4 of 6 boots, the 931.8 GiB root SSD lost the race and stayed on `[none]` while an
+      unmounted Apple firmware namespace ran `[kyber]` with allocated scheduler tags (`MAX_SCHED_RQ`)
+      and per-CPU latency histograms.
+- **Exact root cause (three layers):**
+  1. **Apple ANS2 shared tagset (`drivers/nvme/host/apple.c`, `apple_nvme_alloc_tagsets()`, lines 2822–2858):**
+     `nvme-apple` allocates a single I/O `struct blk_mq_tag_set` (`anv->tagset`, `nr_hw_queues=2`
+     [1 interrupt + 1 poll queue], `max_queue_depth=64`, `queue_depth=63`, `reserved_tags=2` for the
+     admin queue -> 61 usable hardware tags total, `flags = BLK_MQ_F_TAG_HCTX_SHARED |
+     BLK_MQ_F_NO_SCHED_BY_DEFAULT`) and shares it across all three namespaces (`nvme0n1`, `nvme0n2`,
+     `nvme0n3`). Only `nsid=1` is the user/OS disk; higher namespaces are Apple firmware namespaces
+     that Linux never mounts or flushes (`apple.c:248`: `/* Higher namespaces are the firmware's,
+     and a Flush to one faults the controller. */`, `sleep_flush_max_nsid = 1`).
+  2. **Non-blocking tagset-wide lock in `block/elevator.c` (`elv_iosched_store()`, lines 810–832):**
+     To avoid an ABBA circular lock dependency with kernfs `kn->active` during concurrent
+     `del_gendisk() -> kobject_del()`, `elv_iosched_store()` takes
+     `down_write_trylock(&set->update_nr_hwq_lock)` rather than blocking, returning `-EBUSY`
+     immediately whenever another disk sharing the same `blk_mq_tag_set` holds the lock during
+     `elevator_change()` (which allocates scheduler resources, freezes the queue, switches or
+     verifies the elevator, unfreezes, and updates `iosched` sysfs kobjects). Even a no-op re-write
+     of `"kyber"` on an already-`kyber` namespace still takes `update_nr_hwq_lock` and freezes the
+     queue before `elevator_match()` checks whether the elevator already matches, which is why
+     runtime `udevadm trigger` reproduces the `-EBUSY` race too.
+  3. **Unfiltered parallel writes in `etc/udev/rules.d/60-omarchy-io-scheduler.rules`:**
+     Owned by `omarchy-settings-dev` (listed in its pacman `backup` array; upstream `omacom/omarchy`
+     commit `dae1f4bf`, unchanged at `quattro` `dbc2c902f5322caf933469c38120215b421b55da`):
+     ```udev
+     ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="nvme*|sd*|mmcblk*|vd*", ATTR{queue/scheduler}="kyber"
+     ```
+     Because `nvme0n1`, `nvme0n2`, and `nvme0n3` are sibling block devices under `nvme0`,
+     `systemd-udevd` runs their rules in parallel across three `(udev-worker)` processes, guaranteeing
+     a `down_write_trylock` collision on every coldplug and every `udevadm trigger`.
+- **Engineering decision (`kyber` on `nvme-apple` `nsid == 1` only; skip Apple firmware namespaces `nsid != 1`):**
+  - **Why skip `nvme-apple` firmware namespaces (`SUBSYSTEMS=="platform", DRIVERS=="nvme-apple", ATTR{nsid}!="1", GOTO="omarchy_io_scheduler_end"`) instead of skipping all `nvme-apple` (`none`):**
+    - `drivers/nvme/host/apple.c:2836–2847` sets `BLK_MQ_F_NO_SCHED_BY_DEFAULT` specifically so
+      single-queue ANS2 matches PCIe NVMe's `none` kernel default rather than `mq-deadline`
+      (*"Start without a scheduler, as PCIe NVMe controllers do; one can still be selected through
+      sysfs"*). While attaching any scheduler routes unplugged I/O through `kblockd`
+      (`block/blk-mq.c:3214`) instead of `blk_mq_try_issue_directly()`, that is the exact same
+      trade-off `omacom/omarchy` commit `dae1f4bf` explicitly accepted on PCIe NVMe so desktop reads
+      stay under a 2 ms p99 latency target during builds, copies, and upgrades.
+    - Although `CONFIG_BLK_WBT_MQ=y` (`wbt_lat_usec=2000`) is already active on `nvme0n1` under
+      `none`, `blk-wbt` only throttles asynchronous buffered writeback and discards, explicitly
+      exempting synchronous writes (`REQ_SYNC`, `block/blk-wbt.c:608` — journal commits, `fsync`,
+      database/`O_DIRECT` writes). On ANS2's 61-tag single hardware queue shared across 14 CPU
+      cores, sync-write pressure can saturate the queue even faster than on multi-queue PCIe NVMe,
+      and `kyber`'s separate read/write scheduling domains protect interactive read latency there.
+      Skipping `ATTR{nsid}!="1"` removes all concurrent tagset writers on `nvme-apple`, keeps
+      `nvme0n1` aligned with Omarchy's cross-platform desktop policy (`omacom/omarchy` `AGENTS.md`),
+      and avoids wasting `MAX_SCHED_RQ` tags and per-CPU latency histograms on unmounted Apple
+      firmware namespaces. (If post-OMS-57 `fio` benchmarks on M4 Max ever show `kblockd` dispatch
+      hurting single-queue ANS2 latency more than `kyber` helps, dropping `ATTR{nsid}!="1", ` from
+      that one line converts all `nvme-apple` namespaces to `none` with zero structural change.)
+  - **Why NOT `61-j616c-nvme-scheduler.rules` with `flock` (the earlier `apply-oms57-fixes.sh` step 4 draft):**
+    - A `61-*` rule runs *after* `60-omarchy-io-scheduler.rules`, so `60-` still writes
+      `ATTR{queue/scheduler}="kyber"` in parallel across `nvme0n1`/`nvme0n2`/`nvme0n3` and still
+      logs two `-EBUSY` errors per boot and trigger. Worse, `60-`'s unlocked writes on `nvme0n2` and
+      `nvme0n3` do not acquire `61-`'s `/run/nvme0-sched.lock`, so `61-` can still collide with `60-`
+      and leaves random firmware namespaces on `[kyber]`.
+  - **Why NOT replacing `ATTR{queue/scheduler}="kyber"` with `RUN+="/usr/bin/flock ..."` in `60-omarchy-io-scheduler.rules`:**
+    - Per `udev(7)`, `RUN+=` commands execute *after all rules finish* (`00-` through `99-`). Using
+      `RUN+=` inside `60-` would run *after* `/usr/lib/udev/rules.d/64-btrfs-zoned.rules` (which sets
+      `ATTR{queue/scheduler}="mq-deadline"` during rule `64-`) and clobber zoned btrfs disks back to
+      `kyber`, as well as breaking any user `99-*.rules` scheduler override. `PROGRAM+=` is intended
+      for side-effect-free key generation (and runs during `udevadm test`), and spawning `flock` +
+      `/bin/sh` on every disk uevent adds boot fork overhead across all platforms while still
+      attaching `kyber` to Apple's unmounted firmware namespaces.
+    - Keeping pure declarative `ATTR{queue/scheduler}="kyber"` with `GOTO`/`LABEL` (matching
+      `64-btrfs-zoned.rules`) preserves full ordering with `64-btrfs-zoned.rules` and user overrides
+      with zero subprocesses or lockfiles. (Non-Apple enterprise multi-namespace PCIe NVMe drives,
+      whose secondary namespaces can hold real user data, remain a kernel-side `block/elevator.c`
+      concern.)
+  - **Note on udev glob trap checked during development:** `ATTR{queue/scheduler}!="*[kyber]*"`
+    treats `[kyber]` as an `fnmatch` character class, and live `udevadm test` on `systemd-udev 262`
+    confirmed `*\[kyber\]*` does not match literal `[kyber]` either; avoiding bracket globs keeps the
+    rule simple and portable.
+- **Upstream fix (`patches/omarchy-nvme-scheduler-shared-tagset.patch`) and image wiring:**
+  - Plain `git diff` against `omacom/omarchy` `quattro` `dbc2c902f5322caf933469c38120215b421b55da`
+    updating `etc/udev/rules.d/60-omarchy-io-scheduler.rules` (adhering to `omacom/omarchy`'s
+    `AGENTS.md`: minimal declarative udev change, no source-grepping test added upstream).
+  - Verified `git apply --check` cleanly against both pristine `omacom/omarchy` `dbc2c902` and a
+    temporary copy of installed `/etc/udev/rules.d/60-omarchy-io-scheduler.rules`; verified
+    `udevadm verify` passes with 0 failures; verified with a read-only `ENV`-mirror `udevadm test`
+    on real J616c sysfs (`nvme0n1` -> matches, `nvme0n2` -> skipped, `nvme0n3` -> skipped,
+    `nvme0n1p4` -> skipped, `zram0` -> skipped).
+  - Added the identical rule as `tools/image/60-omarchy-io-scheduler.rules` and wired it into
+    `tools/derive-j616c-image` (installing it only when the image's `60-omarchy-io-scheduler.rules`
+    does not already match `DRIVERS=="nvme-apple"`, and logging a note once upstream ships it;
+    kernel pins and `IgnorePkg` holds in `tools/derive-j616c-image` were left untouched for OMS-51).
+    Because `60-omarchy-io-scheduler.rules` is in `omarchy-settings-dev`'s pacman `backup` array,
+    host/image updates survive `omarchy update` cleanly and converge with zero `.pacnew` once
+    upstream ships the identical file.
+- **Check helper and host tests:**
+  - Added read-only `tools/nvme-scheduler-check.sh` and 75 host unit tests in
+    `tools/tests/nvme-scheduler-rule-test.sh` (covering standard `a/`/`b/` patch format, `git apply`
+    on pristine upstream and installed rules, byte-for-byte sync with `tools/image/`, `udevadm
+    verify`, Python udev rule evaluator proving red-before-patch and green-after-patch across Apple
+    `nvme0n1`/`n2`/`n3`, partitions, `remove`, PCIe NVMe `nsid=1,2`, SATA/MMC/VirtIO, `zram`/`loop`/
+    `dm`, and `64-btrfs-zoned.rules` ordering, live read-only `ENV` mirror via `udevadm test`,
+    healthy/broken/lucky boot replays, `--expected-primary-sched none`, `61-` drop-in over unpatched
+    `60-`, unsafe `RUN+=`, broken syntax, dangling `GOTO`, >300 KiB journals without SIGPIPE, decoy
+    `serial`/`wwid`/`eui`/`nguid`/`uuid`/`subsysnqn`/`uevent` zero-leakage checks, exit-2 error
+    paths, and `tools/derive-j616c-image` wiring).
+  - Live on the J616c (`2026-12-03`):
+    - `bash tools/nvme-scheduler-check.sh`: exits `1`, reporting `nvme0n1` (`931.8GiB`, `nsid=1`) on
+      `none`, `nvme0n2` (`3.0MiB`, `nsid=2`) on `kyber` (`nr_requests=126`), `nvme0n3` (`128.0MiB`,
+      `nsid=3`) on `none`, `policy=unpatched`, and `total=4 ebusy=4 disks=nvme0n1:2,nvme0n3:2`.
+    - `bash tools/nvme-scheduler-check.sh --require-rule-fix`: exits `1` with 4 issues (adding the
+      unpatched `60-omarchy-io-scheduler.rules` failure).
+- **Host remediation & undo for Allan (OMS-57, supersedes `apply-oms57-fixes.sh` step 4's `61-j616c-nvme-scheduler.rules` — not run here):**
+  - Read-only pre-check, backup, install fixed `60-omarchy-io-scheduler.rules` (removing any stale
+    `61-j616c-nvme-scheduler.rules`), reset `nvme0n2`/`nvme0n3` to `none`, reload and trigger udev
+    on block NVMe devices, and verify:
+    ```bash
+    # Read-only pre-check
+    bash tools/nvme-scheduler-check.sh --require-rule-fix || true
+    udevadm verify tools/image/60-omarchy-io-scheduler.rules
+
+    # Backup original package rule (in omarchy-settings-dev's pacman backup array)
+    sudo cp -a /etc/udev/rules.d/60-omarchy-io-scheduler.rules \
+      /etc/udev/rules.d/60-omarchy-io-scheduler.rules.oms60-bak
+
+    # Install fixed rule and remove any superseded 61- drop-in
+    sudo install -Dm644 tools/image/60-omarchy-io-scheduler.rules \
+      /etc/udev/rules.d/60-omarchy-io-scheduler.rules
+    sudo rm -f /etc/udev/rules.d/61-j616c-nvme-scheduler.rules
+
+    # Apply immediately (reset firmware namespaces to none, trigger nvme0n* via udev)
+    echo none | sudo tee /sys/block/nvme0n2/queue/scheduler /sys/block/nvme0n3/queue/scheduler >/dev/null
+    sudo udevadm control --reload
+    sudo udevadm trigger --subsystem-match=block --sysname-match='nvme0n*' --settle
+
+    # Verify live state (no new -EBUSY lines after trigger; nvme0n1=[kyber], nvme0n2/n3=[none])
+    grep . /sys/block/nvme0n*/queue/scheduler
+    journalctl -b 0 --since '1 minute ago' --no-pager | grep -E '60-omarchy-io-scheduler|queue/scheduler' || echo "(no new errors)"
+    ```
+  - After the next reboot (fresh boot journal with 0 historical `-EBUSY` lines), verify:
+    `bash tools/nvme-scheduler-check.sh --require-rule-fix --require-apple-nvme` exits `0` with
+    `nvme0n1` on `[kyber]`, `nvme0n2`/`nvme0n3` on `[none]`, `policy=skip-fw-ns`, and `total=0 ebusy=0`.
+  - **Undo:**
+    ```bash
+    sudo mv /etc/udev/rules.d/60-omarchy-io-scheduler.rules.oms60-bak \
+      /etc/udev/rules.d/60-omarchy-io-scheduler.rules
+    sudo udevadm control --reload
+    ```

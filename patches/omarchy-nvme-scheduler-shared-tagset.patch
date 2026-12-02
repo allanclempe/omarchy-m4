@@ -1,0 +1,24 @@
+diff --git a/etc/udev/rules.d/60-omarchy-io-scheduler.rules b/etc/udev/rules.d/60-omarchy-io-scheduler.rules
+index 1f389f4b..56b102a0 100644
+--- a/etc/udev/rules.d/60-omarchy-io-scheduler.rules
++++ b/etc/udev/rules.d/60-omarchy-io-scheduler.rules
+@@ -5,4 +5,18 @@
+ # regulate latency once the queue fills. Whole disks only: partitions have no
+ # scheduler of their own, and zram is memory with nothing to schedule. Zoned
+ # btrfs disks are moved back to mq-deadline by 64-btrfs-zoned.rules.
+-ACTION=="add|change", SUBSYSTEM=="block", ENV{DEVTYPE}=="disk", KERNEL=="nvme*|sd*|mmcblk*|vd*", ATTR{queue/scheduler}="kyber"
++#
++# Apple ANS2 controllers (nvme-apple) expose three namespaces sharing one
++# blk_mq_tag_set: nsid 1 (main OS disk) plus two small firmware namespaces
++# (nsid 2 and 3) that Linux never mounts. Switching queue/scheduler across
++# sibling namespaces in parallel races on down_write_trylock(&set->update_nr_hwq_lock)
++# in block/elevator.c and fails with -EBUSY, leaving nvme0n1 on none. Skip the
++# non-primary Apple firmware namespaces so only nsid 1 switches to kyber.
++ACTION!="add|change", GOTO="omarchy_io_scheduler_end"
++SUBSYSTEM!="block", GOTO="omarchy_io_scheduler_end"
++ENV{DEVTYPE}!="disk", GOTO="omarchy_io_scheduler_end"
++SUBSYSTEMS=="platform", DRIVERS=="nvme-apple", ATTR{nsid}!="1", GOTO="omarchy_io_scheduler_end"
++
++KERNEL=="nvme*|sd*|mmcblk*|vd*", ATTR{queue/scheduler}="kyber"
++
++LABEL="omarchy_io_scheduler_end"

@@ -31,6 +31,10 @@
 #     nothing on that plane (omacom/omarchy#20512 does the same on Snapdragon);
 #   - starts speakersafetyd for the J616 speaker card, which speakersafetyd's
 #     own rule doesn't list (tools/image/96-speakersafetyd-j616.rules, OMS-1);
+#   - skips Apple ANS2 firmware namespaces (nsid != 1) in
+#     60-omarchy-io-scheduler.rules until upstream omacom/omarchy ships it, so
+#     parallel udev workers don't race on update_nr_hwq_lock (-EBUSY) and leave
+#     nvme0n1 on none (tools/image/60-omarchy-io-scheduler.rules, OMS-60);
 #   - installs linux-firmware-realtek from [core]: the image ships no linux-firmware
 #     split, so USB-C Ethernet dongles on RTL8153B (and Realtek USB Wi-Fi and
 #     Bluetooth) ran without their firmware (OMS-7);
@@ -396,6 +400,14 @@ container() {
   # If speakersafetyd's own rule ever starts it for the J616, this file is redundant.
   if grep -Eq '^KERNEL==.*ATTRS\{id\}=="AppleJ616".*SYSTEMD_WANTS' "$T/usr/lib/udev/rules.d/95-speakersafetyd.rules" 2>/dev/null; then
     log "note: speakersafetyd's own rule now starts it for AppleJ616; 96-speakersafetyd-j616.rules can go"
+  fi
+
+  log "NVMe I/O scheduler rule: skip Apple ANS2 firmware namespaces (OMS-60)"
+  if grep -Eq 'DRIVERS=="nvme-apple"' "$T/etc/udev/rules.d/60-omarchy-io-scheduler.rules" 2>/dev/null; then
+    log "note: omarchy-settings now handles nvme-apple in 60-omarchy-io-scheduler.rules; the image's copy can go"
+  elif [[ -f $T/etc/udev/rules.d/60-omarchy-io-scheduler.rules ]]; then
+    install -D -m 0644 /tools/image/60-omarchy-io-scheduler.rules \
+      "$T/etc/udev/rules.d/60-omarchy-io-scheduler.rules"
   fi
 
   log "checking the VA-API bridge for the video decoder"
