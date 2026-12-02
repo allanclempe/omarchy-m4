@@ -3880,3 +3880,60 @@ Task: **OMS-63** (Clocktopus Goal G-20).
     mv -f "$base/gpu_native/launcher.py.oms64-bak" "$base/gpu_native/launcher.py"
     mv -f "$base/gpu_native/report.schema.json.oms64-bak" "$base/gpu_native/report.schema.json"
     ```
+
+### 9.116 `omarchy-m-test` `packages.repositories` still requires retired `[asahi-alarm]` (OMS-67, 2026-12-03)
+
+- **Baseline failure (`/home/clempe/build/oms57/lab-before-system.json`, `.checks[5]`):**
+  - `packages.repositories` (`feature: package-repositories`, `layer: omarchy`) failed on the J616c with:
+    `FAIL  repos            missing from pacman.conf: [asahi-alarm]`
+  - Immediately beside it, `.checks[6]` (`packages.kernel-updates`) passed:
+    `PASS  kernel-repo      linux-aurora updates from [omarchy]`
+- **Live J616c state (read-only) and upstream Omarchy repository contract:**
+  - Live `/etc/pacman.conf` (`pacman-conf --repo-list`): `omarchy`, `core`, `extra`, `alarm` (`[omarchy]` first, matching `/usr/share/omarchy/default/pacman/aarch64-apple/pacman-{edge,rc,stable}.conf`).
+  - `omarchy-mac 0.2.12-1` is installed, `asahi-alarm-keyring` is not installed, and `/var/lib/omarchy/mac-drop-asahi-alarm/done` is present (recorded on `2026-11-29` after `omarchy-mac-drop-asahi-alarm` completed its cleanup).
+  - Upstream across Omarchy:
+    - `omacom/omarchy-mac-pkgs` (`main` `05b30d24`, after `omacom/omarchy-mac-pkgs#156`): Omarchy now builds every package Macs took from `[asahi-alarm]` inside `[omarchy]`, ships `omarchy-mac-drop-asahi-alarm` to strip `[asahi-alarm]` and `asahi-alarm-keyring`, and already updated `tools/hardware/mac-check` line 88 to `for repo in core extra alarm; do` (emitting `WARN repos` when `[asahi-alarm]` is still present).
+    - `omacom/omarchy-mac-installer` (`main` `0beb1a05`, `image-builder/builder/verify_installed_system.py`): enforces `REQUIRED_PACMAN_SECTIONS = ("core", "extra", "alarm", "omarchy")` and `FORBIDDEN_PACMAN_SECTIONS = ("omarchy-aurora", "omarchy-aarch64", "omarchy-candidates", "asahi-alarm")`.
+- **Root cause in `omacom/omarchy-maclab` (`main` `d868832dff392154180678f827ac497d38e3ad7f`, v0.2.3):**
+  - Both unpacked `lab test 0.2.3` (`~/.local/share/lab/engine/553a6b9a05bbc402/omarchy-m-test/omarchy_m_test/`) and standalone `omarchy-m-test 0.2.0` (`~/.local/share/omarchy-m-test/omarchy_m_test/`) carry `scripts.py` and `vendor/omarchy-mac/mac-check` byte-identical to `omacom/omarchy-maclab` `d868832`.
+  - `cli/omarchy_m_test/vendor/omarchy-mac/mac-check` is vendored unmodified from `omacom/omarchy-mac` `de53fe1e` (`ORIGIN` sha256 `7aff3da6...`, predating `omarchy-mac-pkgs#156`, and carrying the MacBook Neo J700 `speakerguardd` branch that `omarchy-mac-pkgs`'s `tools/hardware/mac-check` lacks). Its line 88 still runs `for repo in core extra alarm asahi-alarm; do`, so every current Omarchy Mac without `[asahi-alarm]` fails `packages.repositories`.
+  - No other file in `omacom/omarchy-maclab` (`cli/`, `catalogue/`, `schema/`, `site/`) requires `[asahi-alarm]` as a pacman repo; `catalogue/asahi-kernel/source.json` and `test_inventory.py` only cite `asahi-alarm/PKGBUILDs@d585b07` as the reference kernel-config source, and all 5 corpus/golden recordings carry `PASS  repos  ...` from older installs that still listed `[asahi-alarm]`.
+- **Deliverables & verification:**
+  1. `patches/omarchy-m-test-drop-asahi-alarm.patch` against `omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f` (upstream PR target: **`omacom/omarchy-maclab` `main`**):
+     - Leaves vendored `vendor/omarchy-mac/mac-check` and `ORIGIN` untouched (matching `_boot_check()`, `_keyboard_auto()`, and OMS-62/OMS-66) and adds `_repos(host, lines)` in `cli/omarchy_m_test/scripts.py`, called in `mac_check()` right after `_boot_check()`:
+       - On `PASS` (older installs that still list `[asahi-alarm]`, including all 5 golden recordings) or `WARN` (a future updated `mac-check` reporting pending `[asahi-alarm]` cleanup): returns untouched with zero extra host calls.
+       - On `FAIL  repos            missing from pacman.conf: [asahi-alarm]` (sole missing repo): runs `pacman-conf --repo-list` via `Host.run()` (repo section names only, never server URLs), verifies `core`, `extra`, and `alarm` are configured, and returns `PASS  repos            <repo list in order>`.
+       - When any required repo (`core`, `extra`, `alarm`) is missing alongside `[asahi-alarm]`, strips `[asahi-alarm]` and still fails naming only the genuinely missing repositories (zero extra host calls); when `pacman-conf --repo-list` fails or omits a required repo on re-check, still fails; and on `pacman-conf` timeout, skips rather than failing.
+     - Adds 7 regression tests (`RepositoriesTest`) in `cli/tests/test_core_checks.py`.
+     - Verified on pristine `d868832`: `git apply --check` passes standalone, stacked forward (`62 -> 66 -> 63 -> 64 -> 67`) and reverse (`67 -> 64 -> 63 -> 66 -> 62`), and the runtime `scripts.py` hunk applies cleanly to temp copies of installed `omarchy-m-test 0.2.0` and unpacked `lab test 0.2.3`.
+     - Passes `cli/scripts/check_boundary.py` (`host boundary ok (56 files)`), `58/58` `tests.test_core_checks`, `980/980` full `cli` unit tests standalone (`5` skipped), and `1003/1003` full `cli` unit tests stacked with all five `omarchy-m-test` patches (`5` skipped).
+  2. Live J616c read-only verification (`2026-12-03`):
+     - Unpatched `lab test 0.2.3` `scripts.mac_check(RealHost())`: `packages.repositories` -> `{"status": "fail", "evidence": ["FAIL  repos            missing from pacman.conf: [asahi-alarm]"]}`.
+     - Patched `scripts.mac_check(RealHost())` (and passed through `privacy.scrub_check`): `packages.repositories` -> `{"status": "pass", "evidence": ["PASS  repos            omarchy core extra alarm"]}`, alongside `packages.kernel-updates` `PASS` (`PASS  kernel-repo      linux-aurora updates from [omarchy]`).
+  3. Added read-only `tools/pacman-repos-check.sh` and 46 host unit tests in `tools/tests/pacman-repos-check-test.sh`:
+     - Verifies `/etc/pacman.conf` via `pacman-conf --repo-list` (with header-only `[section]` fallback when `pacman-conf` is absent; never prints `Server`/`Include` URLs, mirrorlists, credentials, comments, or raw `pacman-conf` stderr), confirms `[omarchy]`, `[core]`, `[extra]`, `[alarm]` are present with `[omarchy]` preceding base ALARM repos (while allowing optional `[aurora]` ahead of `[omarchy]`), reports retired `[asahi-alarm]` state and `/var/lib/omarchy/mac-drop-asahi-alarm/done` (`WARN` by default, `FAIL` with `--forbid-asahi-alarm`), and checks installed `lab test` / `omarchy-m-test` copies for whether they still demand `asahi-alarm`.
+     - Live on J616c (`2026-12-03`): default exits `1` (`pacman_repos: PASS (source=pacman-conf repos=omarchy,core,extra,alarm omarchy_first_over_alarm=yes)`, `retired_repo: PASS (repo=asahi-alarm state=absent drop_done=yes)`, flagging both unpacked `lab test 0.2.3` and standalone `omarchy-m-test 0.2.0` as `reason=demands_retired_asahi_alarm`, `2 issues`); `--repos-only --forbid-asahi-alarm` exits `0`; `--pkg-dir <patched-tree> --require-cli-fix --forbid-asahi-alarm` exits `0`.
+- **Host trial & undo for Allan (OMS-57 — not run here):**
+  - The durable fix reaches `lab test` once `omacom/omarchy-maclab` merges the PR and ships a new `lab` release. Until then, to verify standalone `omarchy-m-test` locally without `sudo`:
+    ```bash
+    # Read-only pre-check
+    bash tools/pacman-repos-check.sh || true
+
+    # Back up scripts.py in standalone omarchy-m-test
+    base=~/.local/share/omarchy-m-test/omarchy_m_test
+    cp -a "$base/scripts.py" "$base/scripts.py.oms67-bak"
+
+    # Apply only the runtime hunk from patches/omarchy-m-test-drop-asahi-alarm.patch
+    git -C ~/.local/share/omarchy-m-test apply -p2 \
+      --include='omarchy_m_test/*' \
+      /home/clempe/Projects/omarchy-m4/patches/omarchy-m-test-drop-asahi-alarm.patch
+
+    # Verify with pacman-repos-check.sh
+    bash tools/pacman-repos-check.sh --pkg-dir "$base" --require-cli-fix --forbid-asahi-alarm
+    ```
+  - Expected output: `bash tools/pacman-repos-check.sh --pkg-dir ~/.local/share/omarchy-m-test/omarchy_m_test --require-cli-fix --forbid-asahi-alarm` exits `0` (`result: PASS (0 issues)`), and `packages.repositories` passes with `PASS  repos            omarchy core extra alarm`.
+  - **Undo:**
+    ```bash
+    base=~/.local/share/omarchy-m-test/omarchy_m_test
+    mv -f "$base/scripts.py.oms67-bak" "$base/scripts.py"
+    ```

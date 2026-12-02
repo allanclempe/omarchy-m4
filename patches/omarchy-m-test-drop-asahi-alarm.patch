@@ -1,0 +1,187 @@
+diff --git a/cli/omarchy_m_test/scripts.py b/cli/omarchy_m_test/scripts.py
+index dbd4a64..ad99b54 100644
+--- a/cli/omarchy_m_test/scripts.py
++++ b/cli/omarchy_m_test/scripts.py
+@@ -89,6 +89,16 @@ AUTOUNLOCK_PRESENT = "lab-only auto-unlock key slot present (scripts/lab-only-au
+ AUTOUNLOCK_UNVERIFIED = ("the extra key slot wasn't verified as the lab's auto-unlock key: omarchy-m-test never opens"
+                          " the disk with a key, so only the drop-in and this boot's rd.luks.key= say it is")
+ 
++# Omarchy retired [asahi-alarm] (omarchy-mac-pkgs#156): Omarchy now builds every package Macs took
++# from it in [omarchy], and omarchy-mac-drop-asahi-alarm removes [asahi-alarm] from /etc/pacman.conf.
++# The vendored mac-check still lists asahi-alarm alongside core, extra and alarm; when that is the
++# only reason repos failed, re-read pacman-conf --repo-list and accept any configuration carrying
++# core, extra and alarm (still passing older installs that keep [asahi-alarm] without extra calls).
++RETIRED_REPO = "asahi-alarm"
++REQUIRED_REPOS = ("core", "extra", "alarm")
++REPO_LIST_COMMAND = ["pacman-conf", "--repo-list"]
++_MISSING_REPOS = re.compile(r"^FAIL\s+repos\s+missing from pacman\.conf:\s*(.+?)\s*$")
++
+ _MAC_CHECK_LINE = re.compile(r"^(PASS|FAIL|WARN|SKIP|INFO)\s+(\S+)\s+(.*?)\s*$")
+ _AUDIO_LINE = re.compile(r"^(PASS|FAIL) (.+?)\s*$")
+ _DISPLAY_LINE = re.compile(r"^(ok|FAIL) - (.+?)\s*$")
+@@ -191,6 +201,46 @@ def _boot_check(host: Host, lines: list[tuple[str, str]]) -> list[tuple[str, str
+     return lines
+ 
+ 
++def _repos(host: Host, lines: list[tuple[str, str]]) -> list[tuple[str, str]]:
++    """mac-check's repos line, without requiring the retired [asahi-alarm] repository.
++
++    Older installs that still list [asahi-alarm] already print PASS from mac-check and trigger no
++    extra host call. Current installs where [asahi-alarm] was dropped fail only on [asahi-alarm];
++    re-checking pacman-conf --repo-list verifies core, extra and alarm are configured and records
++    the configured repositories in order. Any genuinely missing required repository still fails.
++    """
++    adjusted: list[tuple[str, str]] = []
++    for status, raw in lines:
++        match = _MISSING_REPOS.match(raw) if status == "FAIL" else None
++        if not match:
++            adjusted.append((status, raw))
++            continue
++        items = [item.strip() for item in match.group(1).split(",") if item.strip()]
++        if f"[{RETIRED_REPO}]" not in items:
++            adjusted.append((status, raw))
++            continue
++        still_missing = [item for item in items if item != f"[{RETIRED_REPO}]"]
++        if still_missing:
++            adjusted.append(("FAIL", f"FAIL  repos            missing from pacman.conf: {', '.join(still_missing)}"))
++            continue
++        listed = host.run(REPO_LIST_COMMAND)
++        if listed.timed_out:
++            adjusted.append((TIMED_OUT, f"skip: pacman-conf timed out after {listed.timed_out}s ({raw})"))
++            continue
++        if listed.returncode != 0:
++            detail = (listed.stderr.strip().splitlines() or listed.stdout.strip().splitlines() or [f"exit {listed.returncode}"])[-1]
++            adjusted.append(("FAIL", f"FAIL  repos            pacman-conf --repo-list failed ({detail})"))
++            continue
++        repos = [line.strip() for line in listed.stdout.splitlines() if line.strip()]
++        absent = [repo for repo in REQUIRED_REPOS if repo not in repos]
++        if absent:
++            names = ", ".join(f"[{repo}]" for repo in absent)
++            adjusted.append(("FAIL", f"FAIL  repos            missing from pacman.conf: {names}"))
++            continue
++        adjusted.append(("PASS", f"PASS  repos            {' '.join(repos)}"))
++    return adjusted
++
++
+ def _keyboard_auto_missing(host: Host) -> bool:
+     """Neither the command nor its user unit is there; False when either is, or either can't be told."""
+     command = host.run(KEYBOARD_AUTO_COMMAND)
+@@ -234,6 +284,8 @@ def mac_check(host: Host) -> ScriptResults:
+             found.setdefault(key, []).append(_timed_out(status, raw, timeout))
+     if "boot-check" in found:
+         found["boot-check"] = _boot_check(host, found["boot-check"])
++    if "repos" in found:
++        found["repos"] = _repos(host, found["repos"])
+     ran = (bool(found) or run.returncode in (0, 1)) and not run.timed_out
+     results = [
+         _from_lines(check_id, found.get(key, []), f"mac-check reported nothing for {key}" if ran else _why_not("mac-check", run))
+diff --git a/cli/tests/test_core_checks.py b/cli/tests/test_core_checks.py
+index 59cf9a2..5f45fba 100644
+--- a/cli/tests/test_core_checks.py
++++ b/cli/tests/test_core_checks.py
+@@ -330,6 +330,105 @@ class LabAutoUnlockTest(unittest.TestCase):
+                 self.assertEqual(self.boot_check(cmdline=cmdline)["status"], "fail")
+ 
+ 
++class RepositoriesTest(unittest.TestCase):
++    """Current Omarchy Mac installs dropped the retired [asahi-alarm] repository (omarchy-mac-pkgs#156)."""
++
++    REPO_LIST = ["pacman-conf", "--repo-list"]
++
++    def repos_check(self, line: str, repo_list: tuple[int, str, str] | None = None) -> tuple[RecordedHost, dict]:
++        rec = copy.deepcopy(M2_MAX)
++        edit_lines(rec, MAC_CHECK, lambda lines: [line if " repos " in l else l for l in lines])
++        if repo_list is not None:
++            rc, stdout, stderr = repo_list
++            answer(rec, self.REPO_LIST, rc, stdout=stdout, stderr=stderr)
++
++        _, mac, report = run(rec)
++
++        self.assertEqual(errors(SCHEMA, report), [])
++        return mac, results(report)["packages.repositories"]
++
++    def test_current_install_without_asahi_alarm_passes(self):
++        for configured in ("omarchy\ncore\nextra\nalarm\n", "aurora\nomarchy\ncore\nextra\nalarm\n"):
++            with self.subTest(configured=configured):
++                mac, repos = self.repos_check(
++                    "FAIL  repos            missing from pacman.conf: [asahi-alarm]",
++                    repo_list=(0, configured, ""),
++                )
++
++                self.assertEqual((repos["status"], repos["classification"]["outcome"]), ("pass", "works"))
++                self.assertEqual(repos["evidence"], [f"PASS  repos            {' '.join(configured.split())}"])
++                self.assertIn(self.REPO_LIST, mac.commands_run)
++
++    def test_older_install_with_asahi_alarm_passes_without_extra_command(self):
++        _, mac, report = run(M2_MAX)
++
++        repos = results(report)["packages.repositories"]
++        self.assertEqual((repos["status"], repos["classification"]["outcome"]), ("pass", "works"))
++        self.assertNotIn(self.REPO_LIST, mac.commands_run)
++
++    def test_warn_from_updated_mac_check_passes_without_extra_command(self):
++        line = "WARN  repos            [asahi-alarm] cleanup pending: journalctl -u omarchy-mac-drop-asahi-alarm says why"
++        mac, repos = self.repos_check(line)
++
++        self.assertEqual((repos["status"], repos["classification"]["outcome"]), ("pass", "works"))
++        self.assertEqual(repos["evidence"], [line])
++        self.assertNotIn(self.REPO_LIST, mac.commands_run)
++
++    def test_missing_required_repo_alongside_asahi_alarm_still_fails(self):
++        cases = (
++            ("FAIL  repos            missing from pacman.conf: [alarm], [asahi-alarm]",
++             "FAIL  repos            missing from pacman.conf: [alarm]"),
++            ("FAIL  repos            missing from pacman.conf: [core], [extra], [alarm], [asahi-alarm]",
++             "FAIL  repos            missing from pacman.conf: [core], [extra], [alarm]"),
++        )
++        for script_line, expected in cases:
++            with self.subTest(script_line=script_line):
++                mac, repos = self.repos_check(script_line)
++
++                self.assertEqual((repos["status"], repos["classification"]["outcome"]), ("fail", "fails"))
++                self.assertEqual(repos["evidence"], [expected])
++                self.assertNotIn(self.REPO_LIST, mac.commands_run)
++
++    def test_missing_required_repo_with_asahi_alarm_present_keeps_fail(self):
++        line = "FAIL  repos            missing from pacman.conf: [alarm]"
++        mac, repos = self.repos_check(line)
++
++        self.assertEqual((repos["status"], repos["classification"]["outcome"]), ("fail", "fails"))
++        self.assertEqual(repos["evidence"], [line])
++        self.assertNotIn(self.REPO_LIST, mac.commands_run)
++
++    def test_pacman_conf_failure_or_missing_required_repo_on_recheck_still_fails(self):
++        _, failed = self.repos_check(
++            "FAIL  repos            missing from pacman.conf: [asahi-alarm]",
++            repo_list=(1, "", "error: config file /etc/pacman.conf could not be read\n"),
++        )
++        self.assertEqual(failed["status"], "fail")
++        self.assertEqual(failed["evidence"], [
++            "FAIL  repos            pacman-conf --repo-list failed (error: config file /etc/pacman.conf could not be read)"
++        ])
++
++        _, incomplete = self.repos_check(
++            "FAIL  repos            missing from pacman.conf: [asahi-alarm]",
++            repo_list=(0, "omarchy\ncore\nextra\n", ""),
++        )
++        self.assertEqual(incomplete["status"], "fail")
++        self.assertEqual(incomplete["evidence"], ["FAIL  repos            missing from pacman.conf: [alarm]"])
++
++    def test_pacman_conf_timeout_on_recheck_skips(self):
++        from omarchy_m_test import scripts
++
++        class TimedOutRepoHost:
++            def run_bundled(self, name, args=()):
++                return CommandResult(1, "FAIL  repos            missing from pacman.conf: [asahi-alarm]\n", "")
++
++            def run(self, argv):
++                return CommandResult(124, "", "pacman-conf: timed out after 60s\n", timed_out=60)
++
++        found = {r["id"]: r for r in scripts.mac_check(TimedOutRepoHost()).results}
++        self.assertEqual(found["packages.repositories"]["status"], "skip")
++        self.assertIn("pacman-conf timed out after 60s", found["packages.repositories"]["evidence"][0])
++
++
+ class KeyboardAutoTest(unittest.TestCase):
+     """The MacBook Air M3 in lab job j1116-131205-2bb9: Omarchy 4.5 ships no omarchy-brightness-keyboard-auto."""
+ 
