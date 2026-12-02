@@ -3047,6 +3047,184 @@ Read-only audit of the J616c baseline (`lab test --unattended --dry-run` on `7.3
     tools/battery-power-profile-check.sh --require-platform-profile` exits `0` on battery with
     `active=balanced`, `perf_gov=0` (`schedutil` on `policy0`/`policy1`/`policy9`), and re-run
     `lab test --unattended --dry-run` on battery to confirm `power.idle-draw <= 15 W`.
+### 9.110 `systemd-growfs` LUKS2 `crypt_resize()` `EPERM` on every boot: root cause and `omarchy-mac-boot` fix (OMS-68, 2026-12-03)
+
+- **Observed live on the J616c (`systemd 262.2-1`, `cryptsetup 2.8.9-1`, `omarchy-mac-boot 20261129-3`):**
+  - Across **all 22 retained boots** (`-21` through `0`: 17 boots at `119.9G` before manual partition
+    expansion on boot `-5`, and 5 boots at `247.9G` afterward), `systemd-growfs-root.service` ran on
+    every boot and logged a `PRIORITY=3` (`LOG_ERR`) error plus a `PRIORITY=4` (`LOG_WARNING`):
+    ```
+    PRIORITY=3 src/growfs/growfs.c:80  resize_crypt_luks_device : crypt_resize() of /dev/nvme0n1p6 failed: Operation not permitted
+    PRIORITY=4 src/growfs/growfs.c:206 run                      : Unable to resize underlying device of "/", proceeding anyway: Operation not permitted
+    PRIORITY=6 src/growfs/growfs.c:227 run                      : Successfully resized "/" to 247.9G bytes.
+    ```
+  - `systemd-growfs-root.service` itself finishes `active (exited)` (`Result=success`,
+    `ExecMainStatus=0`) because `systemd-growfs` treats underlying-device resize failure as
+    non-fatal and proceeds to `BTRFS_IOC_RESIZE` (a no-op once full size), so `systemctl --failed`
+    shows 0 failed units even while `journalctl -p err` records an error on every boot.
+  - On the live J616c, `/dev/nvme0n1p6` is `519933952` sectors (`266206183424` bytes),
+    `/dev/mapper/root` (`dm-0`, `CRYPT-LUKS2`) is `519901184` sectors (`266189406208` bytes —
+    exactly `32768` sectors / `16.0 MiB` smaller, the LUKS2 header offset), and btrfs `Device size`
+    is `266189406208` bytes (`100%` of `dm-0`). Nothing remains to grow.
+  - `/etc/fstab` carries the image-builder root row:
+    `UUID=4f4d5801-524f-4f54-8000-000000000001  /  btrfs  noatime,compress=zstd:1,x-systemd.growfs,subvol=@  0 0`,
+    which causes `systemd-fstab-generator` to link
+    `/run/systemd/generator/-.mount.wants/systemd-growfs-root.service` on every boot.
+- **Exact root cause (three layers verified directly in upstream C and shell sources):**
+  1. **Where `x-systemd.growfs` originates (`omacom/omarchy-mac-installer`):**
+     `image-builder/bin/build-mac-image` (`seal_images()` lines 1713–1735) packs `root.img` tight to
+     its contents and `write_fstab()` (line 1090; asserted verbatim by `image-builder/bin/mac-image-check`
+     `check_fstab()`, line 445) writes `x-systemd.growfs` on `/` so the compact btrfs image fills
+     the target GPT partition on first boot.
+  2. **Why `omarchy-mac-boot` leaves it behind on encrypted Macs (`omacom/omarchy-mac-pkgs` `05b30d24`, matching installed `omarchy-mac-boot 20261129-3` byte-for-byte):**
+     In the initramfs on boot 1, `omarchy-mac-boot/files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt`
+     shrinks the compact btrfs by 32 MiB, converts only the compact extent to LUKS2 in place, opens
+     `/dev/mapper/root`, and runs `cryptsetup resize --batch-mode --key-file "$BOOT_KEY" ... root`
+     (`omarchy_mac_encrypt_resize_luks()`, line 661) to grow the LUKS2 mapping to the full GPT
+     partition. However, it deliberately left btrfs growth to `x-systemd.growfs` (and left
+     `x-systemd.growfs` in `/etc/fstab` permanently). Likewise, `@factory` is snapshotted at image
+     build time before first-boot encryption, so `omarchy-mac-boot/lib/factory-reset.sh`
+     (`stage_reset_unlock()`) also restores an `/etc/fstab` carrying `x-systemd.growfs` on an
+     encrypted factory reset.
+  3. **Why `crypt_resize()` unconditionally returns `-EPERM` (`systemd 262.2` + `cryptsetup 2.8.9`, unchanged on both upstream `main` branches):**
+     - `systemd/src/growfs/growfs.c` (`resize_crypt_luks_device()`, lines 65–80) creates a fresh
+       `struct crypt_device *cd` via `crypt_init(&cd, "/dev/nvme0n1p6")` + `crypt_load(cd, CRYPT_LUKS, NULL)`
+       and immediately calls `crypt_resize(cd, main_devpath, 0)`. It has no passphrase/token and
+       never calls any keyslot activation, so `cd->key_in_keyring` is always `0`.
+     - `cryptsetup/lib/setup.c` (`crypt_resize()`, lines 3902–3916) queries the active dm-crypt
+       device (`dm_query_device()`), which has `CRYPT_ACTIVATE_KEYRING_KEY` set for every LUKS2
+       device opened on modern kernels (`systemd-cryptsetup` / `cryptsetup open` store the volume
+       key in the kernel keyring as a `logon` key rather than returning raw key hex in dm status).
+       Line 3913 then executes:
+       ```c
+       if ((dmdq.flags & CRYPT_ACTIVATE_KEYRING_KEY) && !crypt_key_in_keyring(cd)) {
+               r = -EPERM;
+               goto out;
+       }
+       ```
+       Because that check runs **before** the `if (new_size == dmdq.size)` no-op check (line 4027),
+       `crypt_resize()` returns `-EPERM` unconditionally on every boot — even when the mapping is
+       already at maximum size — and `systemd-growfs` can never resize a keyring-backed LUKS2
+       container anyway (contrast `cryptsetup/src/cryptsetup.c:action_resize()`, which unlocks a
+       keyslot or token with `CRYPT_ACTIVATE_KEYRING_KEY` before calling `crypt_resize()`, which is
+       why manual `cryptsetup resize root` on boot `-5` prompted for the passphrase).
+- **Engineering decision (fix in `omacom/omarchy-mac-pkgs`, leave `omarchy-mac-installer` and `tools/derive-j616c-image` untouched):**
+  - **Keep `x-systemd.growfs` in the unencrypted disk image (`build-mac-image` / `mac-image-check` / `tools/derive-j616c-image`):**
+    On unencrypted (`encrypt=0`) installs, `devno == main_devno` so `systemd-growfs` skips
+    `resize_crypt_luks_device()` and grows plaintext btrfs cleanly on boot 1 with zero errors.
+    Stripping `x-systemd.growfs` inside `tools/derive-j616c-image` would break `encrypt=0` installs
+    (leaving `/` stuck at the compact image size) and break `encrypt=1` installs running an
+    unpatched `omarchy-mac-boot`. `tools/derive-j616c-image` (including kernel pins and `IgnorePkg`
+    holds for OMS-51) therefore stays untouched.
+  - **Fix all three encrypted-root touchpoints in `omacom/omarchy-mac-pkgs` (`omarchy-mac-boot`):**
+    1. `omarchy-mac-boot/files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt`: in
+       `omarchy_mac_encrypt_finish()` right after `omarchy_mac_encrypt_resize_luks` and
+       `omarchy_mac_encrypt_mount_opened`, run `btrfs filesystem resize max "$ROOT_MNT"`
+       (`omarchy_mac_encrypt_resize_btrfs()`) and strip `x-systemd.growfs` from active `/` rows in
+       `$ROOT_MNT/etc/fstab` (`omarchy_mac_encrypt_drop_growfs()`, using only binaries bundled by
+       `files/usr/lib/initcpio/install/omarchy-mac-encrypt`: `btrfs`, `awk`, `chmod`, `sync`, `mv`,
+       `rm`; preserving spacing/comments/non-root mounts and falling back to `defaults` if it was
+       the only option). Idempotent across `phase=encrypted` retries, gives the chroot UKI/initramfs
+       rebuild full partition free space, and eliminates `crypt_resize()` `EPERM` from boot 1 onward.
+    2. `omarchy-mac-boot/lib/factory-reset.sh`: add `fstab_drop_growfs()` and call it from
+       `stage_reset_unlock()` (encrypted resets only) so a factory reset from the pre-encryption
+       `@factory` snapshot does not re-introduce `x-systemd.growfs` on an already full-size LUKS2
+       root; unencrypted resets leave `x-systemd.growfs` intact.
+    3. `omarchy-mac-boot/bin/omarchy-mac-snapshot-check`: strip `x-systemd.growfs` from `$4` in
+       `fstab_root()` when comparing `$root/etc/fstab` against `$restored/etc/fstab`. `x-systemd.growfs`
+       is a userspace systemd generator flag, not a kernel/Limine mount option; ignoring it prevents
+       already-installed Macs that clean `/etc/fstab` from having pre-cleanup snapper snapshots
+       falsely rejected (`mounts / differently`), while preserving refusal of any real device,
+       fstype, `subvol=`, or option mismatch.
+    4. Update `mac-manual/content/10-boot.md` and `omarchy-mac-boot/test/{mac-encrypt,mac-reset,snapshot-check}-test.sh`
+       per `omacom/omarchy-mac-pkgs`'s `AGENTS.md`.
+- **Upstream patch (`patches/omarchy-mac-boot-growfs-luks.patch`), check helper, and tests:**
+  - Plain `git diff` (standard `a/`/`b/` prefixes) against `omacom/omarchy-mac-pkgs` `main`
+    `05b30d24712bd075574d02b4772c684d75b2e461`; documented in `patches/README.md`.
+  - Verified cleanly on pristine `05b30d24`: `.github/scripts/check-scope`,
+    `.github/scripts/check-architecture-gates`, `bash -n`, `mac-encrypt-test.sh`,
+    `mac-encrypt-recovery-test.sh`, `mac-reset-test.sh`, `snapshot-check-test.sh`,
+    `mac-limine-cmdline-test.sh`, and `mac-first-boot-test.sh` all pass with exit `0`.
+  - Verified the three runtime hunks apply cleanly to temporary copies of installed
+    `omarchy-mac-boot 20261129-3` and execute all behaviors cleanly in isolated temp dirs.
+  - Added read-only `tools/growfs-luks-check.sh` and 90 host unit tests in
+    `tools/tests/growfs-luks-check-test.sh` (patch format/apply, patched upstream script execution,
+    healthy/broken/unencrypted/mapper/stale-log/failed-unit/bullet-systemctl/no-root/non-root
+    replays, >350 KiB journal streaming without SIGPIPE, decoy UUID/sshfs/keyfile/hostname
+    zero-leakage assertions, and exit-2 error paths).
+  - Live on the J616c (`2026-12-03`):
+    - `bash tools/growfs-luks-check.sh`: exits `1` (2 issues: `x-systemd.growfs` on LUKS-backed `/`,
+      and `crypt_resize_eperm=1` on `/dev/nvme0n1p6`), reporting `dm_type=CRYPT-LUKS2`,
+      `dm_sectors=519901184`, `slave_sectors=519933952`, `header=16.0MiB`,
+      `root_service=loaded/active/exited/success`, `last_resized=247.9G`, and zero private
+      UUID/mount leakage.
+- **Host remediation & undo for Allan (OMS-57 — not run here):**
+  - Note on snapshots: until `omarchy-mac-boot` ships the `omarchy-mac-snapshot-check` `fstab_root()`
+    update from `patches/omarchy-mac-boot-growfs-luks.patch`, `omarchy-mac-snapshot-check` compares
+    raw `$4` of `/etc/fstab` on restore, so restoring a snapper snapshot taken *before* this edit
+    would report `mounts / differently` (snapshots taken after the edit restore cleanly, and
+    restoring `/etc/fstab.oms68-bak` puts exact pre-edit parity back if ever needed).
+  - Read-only pre-check, backup, atomic removal of `x-systemd.growfs` from `/` only, `findmnt --verify`
+    before and after replacement, and `systemctl daemon-reload`:
+    ```bash
+    # Read-only pre-check (confirm dm-0 and btrfs already fill nvme0n1p6 minus 16 MiB LUKS2 header)
+    bash tools/growfs-luks-check.sh || true
+    findmnt --verify
+    btrfs filesystem usage -b / | grep 'Device size:'
+
+    # Backup /etc/fstab
+    sudo cp -a /etc/fstab /etc/fstab.oms68-bak
+
+    # Stage updated fstab removing ONLY x-systemd.growfs from the active / row
+    tmp=$(mktemp)
+    awk '
+      function replace_field4(line, new_val,    pos, rest, fld, s, l) {
+        pos = 1; rest = line
+        for (fld = 1; fld <= 4; fld++) {
+          if (!match(rest, /[^ \t]+/)) return line
+          s = pos + RSTART - 1; l = RLENGTH
+          if (fld == 4) return substr(line, 1, s - 1) new_val substr(line, s + l)
+          pos = s + l; rest = substr(line, pos)
+        }
+        return line
+      }
+      $1 !~ /^#/ && $2 == "/" {
+        n = split($4, opts, ","); out = ""; removed = 0
+        for (i = 1; i <= n; i++) {
+          if (opts[i] == "x-systemd.growfs") { removed = 1; continue }
+          if (opts[i] != "") out = (out == "" ? opts[i] : out "," opts[i])
+        }
+        if (removed) {
+          if (out == "") out = "defaults"
+          print replace_field4($0, out); next
+        }
+      }
+      { print }
+    ' /etc/fstab >"$tmp"
+
+    # Inspect diff and validate staged fstab BEFORE replacing /etc/fstab
+    diff -u /etc/fstab "$tmp" || true
+    findmnt --verify --tab-file "$tmp"
+
+    # Install atomically (same filesystem, root:root 0644) and reload systemd generators
+    sudo install -o root -g root -m 0644 "$tmp" /etc/.fstab.oms68-new
+    sudo mv -f /etc/.fstab.oms68-new /etc/fstab
+    rm -f "$tmp"
+    sudo findmnt --verify
+    sudo systemctl daemon-reload
+
+    # Verify generator no longer pulls systemd-growfs-root.service
+    ls -la /run/systemd/generator/-.mount.wants/ 2>/dev/null || echo "(no -.mount.wants)"
+    ```
+  - After the next reboot (fresh boot journal with 0 `systemd-growfs` `EPERM` lines), verify:
+    `bash tools/growfs-luks-check.sh --require-luks` exits `0` (`root_growfs=no`,
+    `crypt_resize_eperm=0`, `result: PASS (0 issues)`), and `journalctl -b 0 -t systemd-growfs`
+    prints no entries.
+  - **Undo:**
+    ```bash
+    sudo mv /etc/fstab.oms68-bak /etc/fstab
+    sudo findmnt --verify
+    sudo systemctl daemon-reload
 
 ### 9.112 Durable `pam_aurora_touchid.so` re-arm across lock screen and local root login stacks (OMS-40, 2026-12-03)
 
