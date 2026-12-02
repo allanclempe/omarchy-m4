@@ -1,0 +1,84 @@
+From 8d6847dc55c59545d3ff4b7fc7fe18407a4d0cf3 Mon Sep 17 00:00:00 2001
+From: AxxzyWasTaken <axxzytte@gmail.com>
+Date: Tue, 1 Dec 2026 09:26:21 +0000
+Subject: [PATCH] drm/asahi: g17: admit tag 32 statistics records on T6041
+ 26B123
+
+Like M5 firmware, T6041 macOS 27.2 (26B123) firmware emits statistics
+records beyond the legacy 32-bit mask (tag 32). InitData::statistics_types()
+only checked self.m5, causing the host to reject the record with -EIO and
+quarantine the Primary Statistics ring on boot:
+
+  aurora 28a600000.gpu: G17 Primary Statistics ring stopped: EIO
+
+Match InitData::scheduler_release() and return fw::m5::STATISTICS_TYPES
+when self.v26b123 is set, and cover v26b123 tag 32 admission in
+g17-telemetry-integration-tests.py.
+
+Tested on J616c (16-inch M4 Max, 32-core GPU) on macOS 27.2 (26B123):
+before this change the Primary Statistics ring stopped with EIO at boot;
+with it the ring stays up cleanly across cold boot and GPU workloads.
+
+Signed-off-by: AxxzyWasTaken <axxzytte@gmail.com>
+---
+ drivers/gpu/drm/asahi/g17/initdata.rs         |  2 +-
+ .../asahi/g17-telemetry-integration-tests.py  | 24 ++++++++++++++++++-
+ 2 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/asahi/g17/initdata.rs b/drivers/gpu/drm/asahi/g17/initdata.rs
+index 1c4a917aa6127..a8eafd9347df6 100644
+--- a/drivers/gpu/drm/asahi/g17/initdata.rs
++++ b/drivers/gpu/drm/asahi/g17/initdata.rs
+@@ -484,7 +484,7 @@ impl InitData {
+ 
+     /// The statistics record tags the family's firmware emits.
+     pub(super) fn statistics_types(&self) -> u64 {
+-        if self.m5 {
++        if self.m5 || self.v26b123 {
+             super::fw::m5::STATISTICS_TYPES
+         } else {
+             u64::from(super::fw::channels::STATISTICS_TYPES)
+diff --git a/tools/asahi/g17-telemetry-integration-tests.py b/tools/asahi/g17-telemetry-integration-tests.py
+index 2360178ff1578..7d2f66d175e5e 100755
+--- a/tools/asahi/g17-telemetry-integration-tests.py
++++ b/tools/asahi/g17-telemetry-integration-tests.py
+@@ -101,9 +101,10 @@ def item(source, signature):
+             pub cursors:[[AtomicU32;2];2],
+             pub slots:RefCell<[[[u32;18];8];2]>,
+             pub m5:bool,
++            pub v26b123:bool,
+         }
+         impl InitData {
+-            pub fn new()->Self { Self { cursors:std::array::from_fn(|_|std::array::from_fn(|_|AtomicU32::new(0))), slots:RefCell::new([[[0;18];8];2]), m5:false } }
++            pub fn new()->Self { Self { cursors:std::array::from_fn(|_|std::array::from_fn(|_|AtomicU32::new(0))), slots:RefCell::new([[[0;18];8];2]), m5:false, v26b123:false } }
+             INITDATA_FAMILY
+             pub fn push(&self,role:Role,words:[u32;18]) {
+                 use std::sync::atomic::Ordering::Relaxed;
+@@ -632,6 +633,27 @@ def item(source, signature):
+         rings.drain_statistics(&dev,&init,Primary);
+         assert_eq!(rings.read_statistics(1).pstate_status,telemetry::UNAVAILABLE);
+     }
++    #[test]
++    fn v26b123_admits_statistics_tag_32_without_quarantine() {
++        use {channel::Rings,fw::variant::InitGraph,Role::*};
++        let dev=crate::device::Device;
++        let tag32=[32,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
++        let util=[0x13,0,0,25,75,0,50,0,0,0,0,0,0,0,0,0,0,0];
++        let mut init=initdata::InitData::new();
++        let mut rings=Rings::new(InitGraph::V25G83,telemetry::Protocol::NONE,0).unwrap();
++        init.push(Primary,tag32);
++        rings.drain_statistics(&dev,&init,Primary);
++        assert!(report(&rings).contains("quarantine=[[false, true], [false, false]]"));
++
++        init=initdata::InitData::new();
++        init.v26b123=true;
++        rings=Rings::new(InitGraph::V25G83,telemetry::Protocol::NONE,0).unwrap();
++        init.push(Primary,tag32);
++        init.push(Primary,util);
++        rings.drain_statistics(&dev,&init,Primary);
++        assert!(report(&rings).contains("quarantine=[[false, false], [false, false]]"));
++        assert_eq!(rings.read_statistics(1).util_status,telemetry::VALID);
++    }
+ }
+ '''
+ 

@@ -2423,3 +2423,64 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   (9.72), so the image carries #31's `select-speaker-volume-unlock` and its drop-in, unchanged from
   OMS-48's branch. `tools/tests` pass. The derivation hasn't run yet: it needs the Mac in macOS.
 
+### 9.102 GPU statistics ring stopped (`EIO`) and Touch ID matching status (OMS-50, 2026-12-02)
+- **Why the Primary Statistics ring stops on 27.2 (`26B123`):** the error
+  `aurora 28a600000.gpu: G17 Primary Statistics ring stopped: EIO` is not specific to edge's `1.1`
+  kernel; it also fires on `linux-aurora 7.3.0.aurora1-2.3` (`aurora-silicon/linux` `37a19f92`,
+  481 s after boot) and `2.4` (`42169a04`, within 200 s, 9.100). On `1.2` (`3a6d1542`, 9.72) it
+  had simply not fired yet when `dmesg` was inspected right after boot. Root cause in
+  `drivers/gpu/drm/asahi/g17/initdata.rs`: `InitData::statistics_types()` returned
+  `fw::m5::STATISTICS_TYPES` (`0x1_5fff_0000`, which includes tag 32 / `0x20`) only for `self.m5`,
+  leaving `self.v26b123` on the legacy 32-bit mask `fw::channels::STATISTICS_TYPES` (`0x5fff_0000`),
+  unlike `InitData::scheduler_release()` directly below it (`self.m5 || self.v26b123`). As soon as
+  T6041's `26B123` firmware emits a tag-32 record, `channel.rs::consume_report()` rejects it with
+  `-EIO` and `stop_report()` permanently quarantines the Primary Statistics ring for the rest of
+  the boot ("firmware restart does not clear it").
+- **What the stop costs (verified from kernel source and `2.3`):**
+  - `agx_stats` sysfs telemetry (`drivers/gpu/drm/asahi/sysfs.c` -> `g17/stats.rs` ->
+    `g17/channel.rs::read_statistics()`): `stop_report()` calls `invalidate_statistics()`, leaving
+    `utilisation_status` frozen at `stale` (or `unavailable` if tag 32 arrives before the first tag
+    `0x13` sample), `utilisation_samples 0`, and `util_*_percent unsupported` even under an
+    11.55 TFLOPS GPU load; once `Protocol::PSTATE_8MS` is enabled (`#3775`), `busy_ns` also marks
+    `stale` and `pstate` / `achieved_frequency_hz` / `fdinfo` `drm-curfreq-*` stop updating.
+  - What it does **not** break: `g17/channel.rs` keeps statistics off scheduling and power control;
+    fan and thermal management (`g17/fans.c`, `g17/thermal.rs`) read SMC thermal zones and Region C
+    / power-policy shared memory rather than the statistics ring; and `apple-clpc` GPU busy-share
+    memory scaling (`g17/port.rs::report_busy()`, `g17/power.rs::BusyShare`) computes permille from
+    `crate::usage::ENGINE_NS` (charged from authenticated command completion timestamps in
+    `g17/completion.rs`) plus `oldest_in_flight()`, not from the statistics ring.
+- **Upstream fixes (already merged on `aurora-silicon/linux` `main`):**
+  - [aurora-silicon/linux#3767](https://github.com/aurora-silicon/linux/pull/3767) (commit
+    `8d6847dc55c5`, merged 2026-12-01 as `a06c56629436`, `"drm/asahi: g17: admit tag 32 statistics
+    records on T6041 26B123"`): changes `InitData::statistics_types()` to check
+    `self.m5 || self.v26b123` and adds `v26b123_admits_statistics_tag_32_without_quarantine` to
+    `tools/asahi/g17-telemetry-integration-tests.py`. Kept as
+    `patches/linux-t6041-26b123-gpu-stats-tag32.patch` for pre-`a06c5662` trees (verified to apply
+    cleanly to `37a19f92` and `omacom/linux-aurora` `ea21b9af9a4c`).
+  - [aurora-silicon/linux#3775](https://github.com/aurora-silicon/linux/pull/3775) (commit
+    `74415a1f93`, merged 2026-12-02 as `b98bf00b32a7`, `"drm/asahi: g17: enable 26B123 telemetry,
+    stage prefixes, and early object reuse"`): builds on `#3767` (and `#3773`) to move `V26B123`
+    from `Protocol::NONE` to `Protocol::PSTATE_8MS`, enabling `pstate`, `achieved_frequency_hz`,
+    `busy_ns` and `fdinfo` frequencies on T6041 `26B123`.
+- **Touch ID (`apple_sep … matching unavailable this boot`):** diffing every SEP source file in
+  `drivers/soc/apple/` between `omacom/linux-aurora` `3058cc5c` (`1.1`) and `aurora-silicon/linux`
+  `3a6d1542` (`1.2`) shows `sbio.rs::ensure_restored_after()` and `cold_match_continue()` — as well
+  as `catacomb.rs`, `scrd.rs`, `keybag.rs`, `attach.rs`, `store.rs` and `os_identity.rs` — are
+  byte-for-byte identical. The only non-M1-carry SEP commits between them are `#2903`
+  (`b729c69a93`, `capture_live()`), `#3510` (`04da8bbdbf`, `REARM_FLAG_BOOT_WAIT_ONLY`), `#2888`
+  (`sensor.rs` buffer wipe on SPI error), `#3274` (`diag/trusted` refusal tracking), `#3256`
+  (HDCP), and T6041 external sleep commit (`sep.rs`). `ensure_restored_after()` requires
+  `identities > 0` and emits `"matching unavailable this boot: … template state is unproven"` on a
+  fresh install's first Touch ID activation before any finger is enrolled; once enrolled, later
+  boots restore the template cleanly. On `2.3`, Touch ID works (`apple_sep` bound, `fprintd-list`
+  enrolled, `sudo` unlocked by finger, `sep.attach` and `touch-id.ready` PASS).
+- **Edge kernel status (`omacom/omarchy-pkgs` `linux-aurora 7.3.0.aurora4-1`):** pinned at
+  `omacom/linux-aurora` `ea21b9af9a4c` (`carry/aurora-7.3.0-4`, based on `aurora-silicon/linux`
+  `4a42f3105002`, 2026-11-28), which still predates `#3767` (`a06c5662`) as well as `#3496`,
+  `#3596`, `#3670`, `#3687`, `#3688`, `#3690`, and `#3775`. Asking omacom to intake
+  `aurora-silicon/linux` past `a06c5662` (or `b98bf00b` for `#3775` too) — or cherry-picking
+  `patches/linux-t6041-26b123-gpu-stats-tag32.patch` onto `carry/aurora-7.3.0-4` — resolves it on
+  edge. Promoting the derivation's kernel pin stays in OMS-51.
+- **Check helper and host test:** added read-only `tools/gpu-stats-ring-check.sh` and
+  `tools/tests/gpu-stats-ring-check-test.sh` (all suites in `tools/tests/*.sh` pass).
+
