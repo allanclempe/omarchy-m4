@@ -3520,3 +3520,73 @@ Read-only audit of the J616c baseline (`lab test --unattended --dry-run` on `7.3
     sudo findmnt --verify
     sudo systemctl daemon-reload
     ```
+
+### 9.111 Stale modprobe parameters (`appledrm show_notch`, `apple_sep xart_writes`/`provision_keybag`) and `display.notch-strip` (2026-12-03)
+
+Task: **OMS-62** (Clocktopus Goal G-20).
+
+- **Live symptoms on the J616c (`linux-aurora 7.3.0.aurora1-2.3`, `omarchy-mac 0.2.12-1`, `omarchy-m-test 0.2.0`):**
+  - Every boot logs three ignored-parameter warnings in `journalctl -k`:
+    - `appledrm: unknown parameter 'show_notch' ignored` (from `/usr/lib/modprobe.d/asahi-notch.conf`, owned by `omarchy-mac 0.2.12-1`, containing `options appledrm show_notch=1`, also packed into the initramfs by `mkinitcpio`'s `modconf` hook).
+    - `apple_sep: unknown parameter 'xart_writes' ignored` and `apple_sep: unknown parameter 'provision_keybag' ignored` (from `/etc/modprobe.d/omarchy-mac-touchid.conf`, written by `/usr/lib/omarchy-mac/touchid-enable` and `/usr/lib/omarchy/mac/enable-fingerprint` as `options apple_sep xart_writes=1 provision_keybag=1 xart_guard=1`).
+  - In `/home/clempe/build/oms57/lab-before-system.json`, `omarchy-m-test` failed `display.notch-strip` with `FAIL - appledrm is showing the notch strip`, even though the J616c panel **is** showing the full notch geometry (`3456x2234`, not `3456x2160`), `apple-dcp 402e00000.dcp` logged `Detected display with notch of 74 pixel (shown)`, `/sys/class/drm/card2-eDP-1/notch` reads `shown`, and `modetest -M apple -c` reports connector property `53 notch: enums: hidden=0 shown=1, value: 1`.
+- **Root cause verified across all three layers (kernel, `omarchy-mac-pkgs`, and `omarchy-m-test`):**
+  1. **`appledrm` (`drivers/gpu/drm/apple/dcp-notch.h`, `dcp.c`, `apple_drv.c`) & `aura` (`src/kboot.c`):**
+     - `aurora-silicon/linux` `main` (both running `7.3.0.aurora1-2.3` and staged `3.1`) removed `module_param(show_notch, ...)` (`modinfo -F parm appledrm` has 36 parameters, none named `show_notch`).
+     - Notch visibility is now initialized at probe from `aura`'s `/proc/device-tree/chosen/asahi,show-notch` (`"1\0"`, set by default for every notched panel in `aurora-silicon/aura/src/kboot.c` `kboot_show_notch()`), and controlled at runtime via the `"notch"` DRM connector property (`hidden=0`, `shown=1`) and `/sys/class/drm/card*-eDP-*/notch` (`shown` / `hidden`, `0644`) on dynamic pipes (`dcp_notch_dynamic(dcp)` — true on M1/M2/M4/M5 including T6041; standalone firmware 14.7/26.6 pipes keep the boot policy from `/chosen/asahi,show-notch`).
+     - Important cross-Mac finding: current edge `omacom/linux-aurora 7.3.0.aurora4-1` (`carry/aurora-7.3.0-4`, built 2026-12-02) and older `linux-asahi` 6.x / `linux-aurora` 7.1.x kernels **still** declare `module_param(show_notch, bool, 0644)` in `dcp.c`. Simply deleting `asahi-notch.conf` unconditionally in `omarchy-mac` would regress older `m1n1` + 6.x/7.1 Macs whose bootloaders do not set `/chosen/asahi,show-notch=1`.
+  2. **`apple_sep` (`drivers/soc/apple/sep.rs`, `profile.rs`, `tools/aurora-sep/tests/test_sep_writes_always_on.py`):**
+     - Since `aurora-silicon/linux#2591` (present in both `aurora-silicon/linux` `main` `2.3`/`3.1` AND current edge `omacom/linux-aurora` `carry/aurora-7.3.0-4` `7.3.0.aurora4-1`), `apple_sep` removed `xart_writes` and `provision_keybag` (SEP writes are always on outside initrd `keystore_only`). `modinfo -F parm apple_sep` lists 16 parameters including `xart_guard` (`i8`), with neither `xart_writes` nor `provision_keybag`.
+     - Older pre-`#2591` kernels (such as `omacom/linux-aurora#180`, where `apple_sep` could default read-only) still need `xart_writes=1 provision_keybag=1`. On `apple,j616c`, keeping `xart_guard=1` remains valid across both old (`7.3.0.aurora1-40` where `T6041.xart_guard` was off) and current (`2.3`/`3.1` where `T6041` inherits `T6040.xart_guard = 1`) kernels with zero warnings.
+  3. **`omarchy-m-test` (`omacom/omarchy-maclab`, moved from `maralcbr/omarchy-m-testing`):**
+     - `maralcbr/omarchy-m-testing` (`77bb5da`) moved to `omacom/omarchy-maclab` (`d868832`, v0.2.3); the installed `/home/clempe/.local/share/omarchy-m-test/omarchy_m_test/scripts.py` (`0.2.0`) is byte-identical to `omacom/omarchy-maclab`'s `cli/omarchy_m_test/scripts.py`.
+     - `scripts.py` wraps unmodified `vendor/omarchy-mac/apple-display-check.sh`, which runs `grep -qx Y /sys/module/appledrm/parameters/show_notch`. On Linux 7.3+ `appledrm`, that sysfs parameter file no longer exists, causing `display.notch-strip` to fail even when the notch strip is shown.
+- **Upstream patches, check helper, and verification:**
+  1. `patches/omarchy-mac-pkgs-stale-modprobe.patch` against `omacom/omarchy-mac-pkgs` `main` `05b30d24712bd075574d02b4772c684d75b2e461`:
+     - Replaces static `omarchy-mac/vendor/modprobe.d/asahi-notch.conf` with `omarchy-mac/lib/notch-modprobe-sync` plus pacman hooks `85-omarchy-mac-notch-modprobe.hook` (running ahead of `90-mkinitcpio-*`) and `85-omarchy-mac-notch-modprobe-remove.hook`, and calls it from `omarchy-mac-setup-system`. Writes managed `/etc/modprobe.d/asahi-notch.conf` (`options appledrm show_notch=1`) only when an installed `appledrm` module declares `show_notch`, removes its own managed file once `show_notch` is gone, and leaves administrator edits and `/dev/null` symlinks untouched.
+     - Adds `omarchy-mac/lib/touchid-options` (`--print`, `--write`, `--sync`) and `91-omarchy-mac-touchid-options.hook`, called by `touchid-enable`, `enable-fingerprint`, and `omarchy-mac-setup-system`. Queries `modinfo -F parm apple_sep` (falling back to `/sys/module/apple_sep/parameters`), emits `xart_writes=1` / `provision_keybag=1` only when declared, keeps `xart_guard=1` on `apple,j616c` when declared, removes stale package-managed `/etc/modprobe.d/omarchy-mac-touchid.conf` on post-`#2591` non-J616c Macs, and never clobbers owner edits or symlinks.
+     - Updates `omarchy-mac/README.md`, `mac-manual/content/11-on-disk.md`, adds `omarchy-mac/test/notch-modprobe-test.sh`, and extends `omarchy-mac/test/touchid-consent-test.sh`.
+     - Verified cleanly on pristine `05b30d24`: `git apply --check`, `.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`, `bash -n`, and the full `omarchy-mac/test/all` suite all pass with exit `0`.
+  2. `patches/omarchy-m-test-display-notch-strip.patch` against `omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f` (moved from `maralcbr/omarchy-m-testing`):
+     - Leaves `vendor/omarchy-mac/apple-display-check.sh` unmodified and adds `_notch_strip()` in `cli/omarchy_m_test/scripts.py` (composed with `_keyboard_auto()` in `_display_adjust()`). Makes zero extra host calls when `show_notch` already passed; on Linux 7.3+ (`show_notch` absent from `/sys/module/appledrm/parameters`), checks `/sys/class/drm/card*-eDP-*/notch` (`shown` -> PASS, `hidden` -> FAIL with evidence) and falls back to `/proc/device-tree/chosen/asahi,show-notch=1` + connected `eDP` on non-dynamic firmware 14.7/26.6 pipes, while keeping genuine `FAIL` when `show_notch` exists (`N`) or `appledrm` is unloaded.
+     - Adds 6 tests in `cli/tests/test_core_checks.py` (`NotchStripTest`). Verified on pristine `d868832` (and `scripts.py` hunk against installed `omarchy-m-test 0.2.0`): `git apply --check` passes, all 979 `cli` unit tests pass (`OK (skipped=5)`), and live read-only `display_check(RealHost(), detect(RealHost()))` on this J616c returns `display.notch-strip: status="pass"` (`appledrm connector card2-eDP-1 notch is shown (/sys/class/drm/card2-eDP-1/notch; show_notch parameter removed in Linux 7.3)`).
+  3. Added read-only `tools/modprobe-params-check.sh` and 63 host unit tests in `tools/tests/modprobe-params-check-test.sh`.
+     - Live on the J616c (`2026-12-03`): `bash tools/modprobe-params-check.sh` exits `1` (6 issues: 3 stale modprobe options — `appledrm show_notch`, `apple_sep xart_writes`, `apple_sep provision_keybag` — plus the 3 matching kernel log warnings, while confirming `apple_sep xart_guard`, `hid_apple swap_fn_leftctrl`, `usbcore autosuspend`, `btusb reset`, `bonding`/`dummy`/`ifb` are valid, skipping uninstalled `nvidia`, and reporting `notch_summary: mode=runtime state=shown source=/sys/class/drm/card2-eDP-1/notch`).
+- **Host remediation & undo for Allan (OMS-57 — not run here):**
+  - Read-only pre-check, backups, mask `/usr/lib/modprobe.d/asahi-notch.conf` via standard `/etc/modprobe.d/asahi-notch.conf -> /dev/null` override (survives `omarchy-mac` updates until the upstream patch lands and needs no edit under `/usr/lib`), trim stale `xart_writes=1 provision_keybag=1` from `/etc/modprobe.d/omarchy-mac-touchid.conf` leaving `options apple_sep xart_guard=1`, and rebuild the boot image so the initramfs stops carrying `asahi-notch.conf`:
+    ```bash
+    # Read-only pre-check
+    bash tools/modprobe-params-check.sh || true
+    cat /etc/modprobe.d/omarchy-mac-touchid.conf
+    cat /usr/lib/modprobe.d/asahi-notch.conf
+    cat /sys/class/drm/card2-eDP-1/notch
+
+    # Backup existing touchid modprobe config (and confirm no /etc/modprobe.d/asahi-notch.conf exists)
+    sudo cp -a /etc/modprobe.d/omarchy-mac-touchid.conf /etc/modprobe.d/omarchy-mac-touchid.conf.oms62-bak
+    ls -la /etc/modprobe.d/asahi-notch.conf 2>/dev/null || echo "(no /etc override yet)"
+
+    # 1. Mask /usr/lib/modprobe.d/asahi-notch.conf cleanly via /etc override (modprobe.d(5))
+    sudo ln -s /dev/null /etc/modprobe.d/asahi-notch.conf
+
+    # 2. Keep only the valid xart_guard=1 parameter for apple_sep on J616c
+    printf '%s\n%s\n' \
+      "# The owner turned on Touch ID; omarchy-mac's disable-fingerprint removes this." \
+      "options apple_sep xart_guard=1" | sudo tee /etc/modprobe.d/.omarchy-mac-touchid.conf.oms62-new >/dev/null
+    sudo chmod 0644 /etc/modprobe.d/.omarchy-mac-touchid.conf.oms62-new
+    sudo mv -fT /etc/modprobe.d/.omarchy-mac-touchid.conf.oms62-new /etc/modprobe.d/omarchy-mac-touchid.conf
+
+    # 3. Verify modprobe config no longer emits show_notch, xart_writes, or provision_keybag
+    modprobe --showconfig | grep -E '^options (appledrm|apple_sep) '
+
+    # 4. Rebuild initramfs / Limine UKI so appledrm no longer loads with show_notch=1 in initramfs
+    sudo omarchy-mac-boot-update
+    ```
+  - After the next reboot (fresh boot journal with zero `unknown parameter` warnings), verify:
+    `bash tools/modprobe-params-check.sh --require-notch-shown` exits `0` (`valid=7 stale=0`, `unknown_param_events=0`, `notch_summary: mode=runtime state=shown`, `result: PASS (0 issues)`).
+    Once upstream `omarchy-mac` ships `patches/omarchy-mac-pkgs-stale-modprobe.patch` (removing `/usr/lib/modprobe.d/asahi-notch.conf`), the temporary `/etc/modprobe.d/asahi-notch.conf -> /dev/null` mask can be removed.
+  - **Undo:**
+    ```bash
+    sudo rm -f /etc/modprobe.d/asahi-notch.conf
+    sudo mv -f /etc/modprobe.d/omarchy-mac-touchid.conf.oms62-bak /etc/modprobe.d/omarchy-mac-touchid.conf
+    sudo omarchy-mac-boot-update
+    ```
