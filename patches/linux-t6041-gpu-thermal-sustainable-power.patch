@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Allan Clempe <allan.clempe@gmail.com>
+Date: Thu, 3 Dec 2026 00:36:03 +1000
+Subject: [PATCH] arm64: dts: apple: t6041-j614c-j616c: set sustainable-power
+ on GPU zones
+
+gpu0-thermal through gpu3-thermal in t6041-j614c-j616c.dtsi were added
+before the T6041 CPU energy model and J614c-measured sustainable-power
+values landed, so they still omit sustainable-power.
+
+With power_allocator active, omitting sustainable-power on zones with a
+passive control trip logs four warnings at boot (thermal_zone18..21:
+"power_allocator: sustainable_power will be estimated") and leaves
+k_po = 0, k_pu = 0, k_i = 1 until a GPU sensor crosses the 90 C switch-on
+trip. At that point estimate_sustainable_power() sums the minimum-OPP
+power of the three CPU cooling devices (~5.69 W on a 14-core T6041,
+~6.77 W on a 16-core T6041) instead of the 48 W CPU budget.
+
+Set sustainable-power = <48000> on gpu0-thermal through gpu3-thermal,
+matching cpu-die-thermal in the same file (and mirroring
+t6040-gpu-thermal.dtsi, where all GPU zones share cpu-die-thermal's
+sustainable-power because their cooling-maps shed CPU power while the GPU
+firmware self-limits from 101 C).
+
+Signed-off-by: Allan Clempe <allan.clempe@gmail.com>
+---
+ arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi b/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi
+index 3d75b6e..65bb38f 100644
+--- a/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi
++++ b/arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi
+@@ -1028,11 +1028,15 @@
+ 		 * 90 C), and they shut down at 118 C after three samples. Each
+ 		 * zone reads one of the GPU's hotter sensors; which cluster each
+ 		 * sits on is not known, and under load they read within 1 C.
++		 * sustainable-power matches cpu-die-thermal's 48 W CPU budget,
++		 * as in t6040-gpu-thermal.dtsi, because these zones throttle
++		 * the three CPU clusters.
+ 		 */
+ 		gpu0-thermal {
+ 			polling-delay-passive = <1000>;
+ 			polling-delay = <5000>;
+ 			critical-samples = <3>;
++			sustainable-power = <48000>;
+ 			thermal-sensors = <&smc_hwmon 23>;	/* Tg05 */
+ 
+ 			trips {
+@@ -1093,6 +1097,7 @@
+ 			polling-delay-passive = <1000>;
+ 			polling-delay = <5000>;
+ 			critical-samples = <3>;
++			sustainable-power = <48000>;
+ 			thermal-sensors = <&smc_hwmon 39>;	/* Tg1V */
+ 
+ 			trips {
+@@ -1153,6 +1158,7 @@
+ 			polling-delay-passive = <1000>;
+ 			polling-delay = <5000>;
+ 			critical-samples = <3>;
++			sustainable-power = <48000>;
+ 			thermal-sensors = <&smc_hwmon 46>;	/* Tg2Q */
+ 
+ 			trips {
+@@ -1213,6 +1219,7 @@
+ 			polling-delay-passive = <1000>;
+ 			polling-delay = <5000>;
+ 			critical-samples = <3>;
++			sustainable-power = <48000>;
+ 			thermal-sensors = <&smc_hwmon 54>;	/* Tg3q */
+ 
+ 			trips {
+-- 
+2.56.1
+
