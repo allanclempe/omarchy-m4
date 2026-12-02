@@ -24,8 +24,11 @@
 #     aquamarine 0.16.0-1.4 (edge's 1.2 plus omarchy-pkgs#2739's alpha-variant
 #     scanout fallback: on firmware 27 the T6041 primary plane offers no
 #     XRGB8888, and stock aquamarine makes Hyprland crash-loop); and hyprland
-#     0.57.2-9.2 (edge's 9 plus patches/hyprland-alpha-variant-buffer-present.patch,
-#     omarchy-pkgs#3854, without which the fallback repeats stale frames);
+#     0.57.2-11.2 (edge's 11 plus patches/hyprland-alpha-variant-buffer-present.patch,
+#     omarchy-pkgs#3854, without which the fallback repeats stale frames, and
+#     patches/hyprland-direct-scanout-no-swapchain-reconfig.patch, without which
+#     fullscreen 8-bit clients thrash the swapchain and leave the screen black on
+#     Super; JOURNEY 9.101);
 #   - runs owner setup's kmscon with --no-drm, which then draws through the
 #     kernel's AR24 framebuffer: its DRM backend asks for XRGB8888 and draws
 #     nothing on that plane (omacom/omarchy#20512 does the same on Snapdragon);
@@ -104,7 +107,7 @@ declare -A PATCHED=(
   [linux-aurora]=7.3.0.aurora1-2.3
   [linux-aurora-headers]=7.3.0.aurora1-2.3
   [aquamarine]=0.16.0-1.4
-  [hyprland]=0.57.2-9.2
+  [hyprland]=0.57.2-11.2
   [omarchy-mac-boot]=20261128-0.1
   [omarchy-mac]=0.2.8-1.1
 )
@@ -139,7 +142,9 @@ declare -A PKG_SHA256=(
   [linux-aurora-headers-7.3.0.aurora1-2.3-aarch64.pkg.tar.xz]=4ced2369c0daae8639ebc84e538ac238ba1f35d9d9840159b9feb25e0c8cd408
   # JOURNEY 9.64: built natively on the J616c from the edge recipes plus the patches.
   [aquamarine-0.16.0-1.4-aarch64.pkg.tar.xz]=5d52ab0ce1aa42e3210163885e2f32017e0c164a55cad6fe3d862db3d6dd237b
-  [hyprland-0.57.2-9.2-aarch64.pkg.tar.xz]=bf3b315315da783e3f6fccab0e348ae7e593c4cf0a1a2501426a9ed504beab64
+  # JOURNEY 9.101: edge's 0.57.2-11 recipe plus alpha-variant-buffer-present and
+  # direct-scanout-no-swapchain-reconfig, built natively on the J616c.
+  [hyprland-0.57.2-11.2-aarch64.pkg.tar.xz]=434f5274d24e928d8655bc024da359252b23e4d83fb6739320f0906334ea41e8
   # JOURNEY 9.70: omacom/omarchy-mac-pkgs#209 (first boot enables greetd since
   # omacom/omarchy#20404), edge's recipes at its head 48ad4d7. Not held: both sort
   # below the release that carries the fix, which replaces them. Drop them then.
