@@ -14,6 +14,8 @@ Changes to other projects' repositories, kept here as plain `git diff` output so
 | `omarchy-lock-fingerprint-scanning.patch` | omacom/omarchy | `b20d7876f5ec6a45d18b9e4383dc4b6d9e8492ab` (quattro, 2026-11-19, "Keep colors in terminal windows an agent opens (#19507)") | The lock screen shows the fingerprint reader matching a finger: the icon pulses and the field says "Checking…" while fprintd reports a finger on the reader, the icon turns red for a finger it rejects, and a finger on the reader holds the idle blank (OMS-36, JOURNEY 9.48 to 9.50); sent upstream as [omacom/omarchy#19537](https://github.com/omacom/omarchy/pull/19537) |
 | `omarchy-mac-pkgs-touchid-rearm-pam.patch` | omacom/omarchy-mac-pkgs | `05b30d24712bd075574d02b4772c684d75b2e461` (main, 2026-12-02, "Merge pull request #227 from IronsideXXVI/j604-hdr-defaults") | Extends `omarchy-mac/lib/touchid-pam` from `sudo` and `polkit-1` (`auth include system-auth`) to cover local root login stacks `/etc/pam.d/greetd` (serving `omarchy-login` and `greetd-greeter`) and `/etc/pam.d/login` straight after their single trailing `auth include system-local-login`, so logging in with a password after a persistent Touch ID lockout reboot re-arms Touch ID immediately against Omarchy's root-only `aurora-touchid-rearm` helper without touching `system-auth` or exposing remote `sshd` logins; checks `omarchy-login` and `greetd-greeter` wrappers so a trailing auth factor withdraws `greetd`'s block, updates `omarchy-mac-touchid-pam.service`, `omarchy-mac/README.md`, and `mac-manual/content/04-security.md`, and extends `omarchy-mac/test/touchid-pam-test.sh` and `test/integration/touchid-pam-test.sh`. Plain `git diff` against `05b30d24`; passes `.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`, `omarchy-mac/test/all`, and `test/integration/touchid-pam-test.sh`. Merged upstream as [omacom/omarchy-mac-pkgs#249](https://github.com/omacom/omarchy-mac-pkgs/pull/249); verify with `bash tools/touchid-rearm-check.sh --require-login-stacks` and `bash tools/tests/touchid-rearm-check-test.sh` (OMS-40, JOURNEY 9.49, 9.112) |
 | `omarchy-m-test-h264-encode-nv12.patch` | omacom/omarchy-maclab | `d868832dff392154180678f827ac497d38e3ad7f` (main, v0.2.3, "Merge pull request #64 from omacom/fix/lend-stage-umask-noexec") | Fixes `benchmark.h264-encode` failing with `ffmpeg` exit `234` (`Encoder requires nv12 pixel format.`, `Conversion failed!`) on `apple-ave` V4L2 M2M: adds `"-pix_fmt", "nv12"` to `ENCODE_ARGV` in `cli/omarchy_m_test/engines.py` (matching `benchmarks.py`'s `clip_argv` option placement and `drivers/media/platform/apple/ave/ave-v4l2.c`, whose OUTPUT queue accepts only `V4L2_PIX_FMT_NV12` for H.264, never `testsrc2`'s default `yuv420p`) and adds 3 regression tests in `cli/tests/test_engines.py` (`EncodeTest`) covering `ENCODE_ARGV` `-pix_fmt nv12`, realistic `apple-ave` score/schema validation, and exit `234` rejection. Plain `git diff` against `d868832` (the `engines.py` hunk also applies cleanly to installed `omarchy-m-test 0.2.0`); passes `cli/scripts/check_boundary.py`, 42/42 `test_engines`, 976/976 standalone `cli` unit tests, and live J616c `benchmark.h264-encode` (`PASS`, 150 frames in `0.70 s`, `213 fps`). Merged upstream as [omacom/omarchy-maclab#71](https://github.com/omacom/omarchy-maclab/pull/71); verify with `bash tools/ave-encode-check.sh` and `bash tools/tests/ave-encode-check-test.sh` (OMS-63, JOURNEY 9.114) |
+| `omarchy-m-test-gpu-mlx-venv.patch` | omacom/omarchy-maclab | `d868832dff392154180678f827ac497d38e3ad7f` (main, v0.2.3, "Merge pull request #64 from omacom/fix/lend-stage-umask-noexec") | Fixes `gpu.mlx` skipping on Omarchy Macs where `omarchy-mlx` installs MLX in `/usr/lib/omarchy-mlx/venv/bin/python` rather than system `python3`: splits `_mlx_with()` out of `_mlx()` in `cli/omarchy_m_test/compute.py` so `gpu.mlx` keeps probing `python3 -I -c` first (zero extra host calls when `mlx` is installed globally, and never masking a broken/crashing/hung system `mlx` install), then falls back to `/usr/lib/omarchy-mlx/venv/bin/python -I -c` when `python3` is absent or lacks `mlx`; adds `"vulkan-aurora"`, `"omarchy-mlx"`, and `"omarchy-mlx-vulkan"` to `PACKAGES`; updates the skip wording; and adds 5 regression tests in `cli/tests/test_compute.py`. Plain `git diff` against `d868832` (runtime hunk also applies cleanly to installed `omarchy-m-test 0.2.0` and unpacked `lab test 0.2.3`); passes `cli/scripts/check_boundary.py`, 55/55 `test_compute`, 978/978 standalone `cli` unit tests, and live J616c `gpu.mlx` (`PASS`, `Device(gpu, 0)`, sum `2097152`). Merged upstream as [omacom/omarchy-maclab#73](https://github.com/omacom/omarchy-maclab/pull/73); verify with `bash tools/mlx-vulkan-check.sh` and `bash tools/tests/mlx-vulkan-check-test.sh` (OMS-71, JOURNEY 9.117) |
+| `omarchy-mlx-vulkan-gpu-cores.patch` | joshuaswarren/omarchy-mlx | `db7a2c75f17011dfced2eef06f0cf24d62dc34c5` (main, 2026-12-02, "ane: declare driver_identity before DigestCacheKey uses it (#1591)") | Fixes `mx.device_info()["gpu_cores"]` over-reporting top-bin core counts (`40` instead of `32` on the binned 32-core M4 Max J616c, `38` instead of `30` on binned M2 Max, etc.): queries `VK_AMD_shader_core_properties2::activeComputeUnitCount` into `CapabilityReport::shader_core_count` during physical-device discovery (`overlay/mlx/backend/omarchy/device.h`, `device.cpp`) — which Aurora's Borealis driver already exposes from `agx_get_num_cores()` / kernel `core_masks` (`32` verified live on J616c) — and resolves `gpu_cores` in `overlay/mlx/backend/omarchy/device_info.cpp` via `resolve_gpu_cores()` (preferring the live Vulkan active compute-unit count while preserving `kChipIdTable` fallback when `shader_core_count == 0` or under `caps.simulated`, and keeping unknown chips omitted), plus unit tests in `overlay/tests/omarchy/test_device_info_real_values.cpp`. Plain `git diff` against `db7a2c75`; applies cleanly forward and reverse; `device.cpp` and `device_info.cpp` pass `g++ -std=c++20 -fsyntax-only` and live C++20 `libvulkan.so.1` verification (`activeComputeUnitCount=32 -> resolve_gpu_cores(32, 40)=32`). Merged upstream as [joshuaswarren/omarchy-mlx#1650](https://github.com/joshuaswarren/omarchy-mlx/pull/1650) (OMS-71, JOURNEY 9.117) |
 
 ## omarchy-mac-boot-aurora.patch
 
@@ -94,3 +96,49 @@ cd cli && python3 -m unittest discover -s tests -t .
 ```
 
 To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff d868832dff392154180678f827ac497d38e3ad7f HEAD > patches/omarchy-m-test-h264-encode-nv12.patch`.
+
+## omarchy-m-test-gpu-mlx-venv.patch
+
+In `omacom/omarchy-maclab` (`d868832`, v0.2.3 — matching both unpacked `lab test 0.2.3` and standalone `omarchy-m-test 0.2.0`), `cli/omarchy_m_test/compute.py:_mlx()` only invokes `["python3", "-I", "-c", MLX_SCRIPT]`. On Omarchy Macs, the official `omarchy-mlx` package installs `mlx` inside its isolated virtual environment at `/usr/lib/omarchy-mlx/venv/bin/python` (wrapped by `/usr/bin/mlx-omarchy`) rather than in system Python site-packages, so `gpu.mlx` always skips with `MLX isn't installed for python3 (import mlx.core failed): the MLX op was not run`. In addition, `compute.py:PACKAGES` omitted the Arch package names `vulkan-aurora`, `omarchy-mlx`, and `omarchy-mlx-vulkan`.
+
+The patch fixes both cleanly:
+
+- Splits `_mlx_with(host, python)` out of `_mlx(host)` in `cli/omarchy_m_test/compute.py`, keeping `"python3"` first (zero extra host calls when `mlx` is installed globally, and never masking a broken/crashing/timed-out system `mlx` install) and falling back to `OMARCHY_MLX_PYTHON = "/usr/lib/omarchy-mlx/venv/bin/python"` under `-I` isolation when `python3` is absent (`126`/`127`) or cannot import `mlx` (`missing`).
+- Adds `"vulkan-aurora"`, `"omarchy-mlx"`, and `"omarchy-mlx-vulkan"` to `PACKAGES` so `gpu.mlx` evidence records the installed Vulkan and MLX package versions.
+- Adds 5 regression tests in `cli/tests/test_compute.py` covering `omarchy-mlx` venv fallback when `python3` lacks `mlx` or is absent, zero extra calls when `python3` has `mlx`, non-masking of broken system `mlx`, failing (not skipping) on broken/crashing/hung venv `mlx`, and `missing` reporting when `python3` is absent and the venv lacks `mlx`.
+- Stacks cleanly forward (`62 -> 66 -> 63 -> 64 -> 67 -> 71`) and reverse with all five earlier `omarchy-m-test` patches.
+
+Apply and test against `omacom/omarchy-maclab` (`main`):
+
+```
+git clone https://github.com/omacom/omarchy-maclab && cd omarchy-maclab
+git checkout d868832dff392154180678f827ac497d38e3ad7f
+git apply /path/to/omarchy-m4/patches/omarchy-m-test-gpu-mlx-venv.patch
+python3 cli/scripts/check_boundary.py
+cd cli && python3 -m unittest discover -s tests -t .
+```
+
+To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff d868832dff392154180678f827ac497d38e3ad7f HEAD > patches/omarchy-m-test-gpu-mlx-venv.patch`.
+
+## omarchy-mlx-vulkan-gpu-cores.patch
+
+In `joshuaswarren/omarchy-mlx` (`main` `db7a2c75`, and installed `omarchy-mlx 0.7.40-4` / `7ec53476`), `overlay/mlx/backend/omarchy/device_info.cpp` derives `mx.device_info()["gpu_cores"]` solely from a static chip-id table (`kChipIdTable`) keyed on `/proc/device-tree/compatible`, hardcoding `{"apple,t6041", "Apple M4 Max", 40}` (the unbinned top die). On the binned 32-core M4 Max J616c (`apple,j616c`, `apple,core-mask = 0x000000f6fdbf6fdb`, popcount 32), `mx.device_info()` therefore reports `gpu_cores: 40` instead of `32`.
+
+Aurora's Borealis Vulkan driver (`aurora-silicon/mesa`, `src/asahi/vulkan/hk_physical_device.c:180–185, 1839`) already advertises `VK_AMD_shader_core_properties2` with `activeComputeUnitCount = agx_get_num_cores(dev)` — the exact popcount of the kernel's fused `core_masks` (`32` verified live on J616c).
+
+The patch wires that live Vulkan query into `omarchy-mlx`:
+
+- `overlay/mlx/backend/omarchy/device.h`: adds `uint32_t shader_core_count{0};` to `CapabilityReport` and pure helper `resolve_gpu_cores(uint32_t driver_shader_cores, size_t table_gpu_cores)`.
+- `overlay/mlx/backend/omarchy/device.cpp`: checks `VK_AMD_SHADER_CORE_PROPERTIES_2_EXTENSION_NAME` in the already-enumerated device extension list during `collect_capabilities()` and chains `VkPhysicalDeviceShaderCoreProperties2AMD` into `vkGetPhysicalDeviceProperties2` to populate `caps.shader_core_count`.
+- `overlay/mlx/backend/omarchy/device_info.cpp`: populates `info["gpu_cores"]` via `omarchy::resolve_gpu_cores(caps.simulated ? 0u : caps.shader_core_count, chip->gpu_cores)` so binned dies report their real active core count while preserving `kChipIdTable` fallback when the extension is absent or under `MLX_OMARCHY_CAPS_SIM`, and keeping both `marketing_name` and `gpu_cores` absent on unknown chips.
+- `overlay/tests/omarchy/test_device_info_real_values.cpp`: adds unit tests for `resolve_gpu_cores()` and a live cross-check tying `info["gpu_cores"]` to `capability_report(0).shader_core_count`.
+
+Apply against `joshuaswarren/omarchy-mlx` (`main`):
+
+```
+git clone https://github.com/joshuaswarren/omarchy-mlx && cd omarchy-mlx
+git checkout db7a2c75f17011dfced2eef06f0cf24d62dc34c5
+git apply /path/to/omarchy-m4/patches/omarchy-mlx-vulkan-gpu-cores.patch
+```
+
+To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff db7a2c75f17011dfced2eef06f0cf24d62dc34c5 HEAD > patches/omarchy-mlx-vulkan-gpu-cores.patch`.

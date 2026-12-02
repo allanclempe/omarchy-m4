@@ -2576,3 +2576,83 @@ Task: **OMS-63** (Clocktopus Goal G-20).
     mv -f ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py.oms63-bak \
       ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py
     ```
+
+### 9.117 OMS-71: MLX Vulkan audit on 32-core J616c — `lab test` `gpu.mlx` venv detection, `gpu_cores: 40` vs 32, FP16 GEMM hardware rate, and GPU memory cap (2026-12-03)
+
+- **Context & baseline (`lab-before-system.json` & `custom-gpu-before.json`, installed `omarchy-mlx 0.7.40-4` / `mlx 0.32.4.dev202611101859+7ec53476`, `omarchy-mlx-vulkan 0.7.40-4`, `vulkan-aurora` / `mesa-aurora 1:26.3.0_devel.20261201.234660.a47a8a6766b-1`, `linux-aurora 7.3.0.aurora1-2.3`):**
+  1. `lab test`'s `gpu.mlx` skipped because `omarchy-mlx` installs `mlx` inside `/usr/lib/omarchy-mlx/venv/bin/python`, not system `python3`.
+  2. `mx.device_info()` reported `gpu_cores: 40` on this binned 32-core M4 Max (`Mac16,5`, `apple,j616c`, `G16C B1`).
+  3. 4096×4096 MLX Vulkan GEMM measured `10.181` TFLOPS FP32 vs `10.861` TFLOPS FP16 (previously flagged as ~42% efficiency against an assumed 25.86 TFLOPS 2× FP16 ceiling).
+  4. `mx.device_info()` reported `total_memory = memory_size = max_recommended_working_set_size = 19814940672` bytes (`18,897 MiB`, `18.454 GiB`) while `/sys/class/drm/card1/device/gpu_mem_limit_pct` is `50` and `MemTotal` is `36,128,016 KiB` (`35,281 MiB`, `34.454 GiB`).
+  - **Bonus finding (ICD override on M4 Max):** `omarchy-mlx 0.7.40-4` hard-depends on `omarchy-mlx-vulkan=0.7.40-4` (`mesa-git-sha: 439dc032d7`, M1/M2 Honeykrisp fork). Running `env -u VK_DRIVER_FILES /usr/bin/mlx-omarchy-info` fails on the J616c with `[omarchy] no Vulkan physical devices found`; MLX runs here because `~/.config/environment.d/omarchy-mlx-vulkan.conf` sets `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/asahi_icd.aarch64.json` (Borealis `git-a47a8a6766`, `icd_source: override`). Upstream `joshuaswarren/omarchy-mlx` `main` (`db7a2c75`, `device.cpp:380`, `init_with_icd_fallback()`) now falls back automatically from a packaged M1/M2 ICD to the system ICD, and `docs/m4-linux.md:27` notes M4 uses the system Borealis driver rather than `omarchy-mlx-vulkan`.
+
+- **Code-verified + live-verified root cause for all four items:**
+  1. **Item 1 — `gpu.mlx` skipped in `omacom/omarchy-maclab` (`d868832dff392154180678f827ac497d38e3ad7f`, v0.2.3, byte-identical to unpacked `lab test 0.2.3` and standalone `omarchy-m-test 0.2.0`):**
+     - `cli/omarchy_m_test/compute.py:_mlx()` (line 189) ran only `["python3", "-I", "-c", MLX_SCRIPT]`. `omarchy-mlx` installs MLX exclusively in `/usr/lib/omarchy-mlx/venv/bin/python` (wrapped by `/usr/bin/mlx-omarchy`). Live check confirmed `/usr/lib/omarchy-mlx/venv/bin/python -I -c` preserves `pyvenv.cfg` site-packages and returns `0.32.4.dev202611101859+7ec53476 Device(gpu, 0) 2097152.0`. `compute.py:PACKAGES` also omitted `"vulkan-aurora"`, `"omarchy-mlx"`, and `"omarchy-mlx-vulkan"`.
+  2. **Item 2 — `gpu_cores: 40` on 32-core J616c (`joshuaswarren/omarchy-mlx` `main` `db7a2c75`, `overlay/mlx/backend/omarchy/device_info.cpp:69,261–276`):**
+     - `device_info.cpp` derives `gpu_cores` purely from static `kChipIdTable` (`{"apple,t6041", "Apple M4 Max", 40}` — the full unbinned die) under the outdated comment `"NOT from Honeykrisp (which does not expose GPU cores)"`.
+     - In reality, **both** the kernel/DT and Borealis already report the exact binned count `32`:
+       - Kernel log: `aurora 28a600000.gpu: GPU firmware: macOS 27.2 (26B123, ...), 32 cores`; DT `/proc/device-tree/gpu@288000000/apple,core-mask` = `0x000000f6fdbf6fdb` (popcount `32`).
+       - Borealis (`aurora-silicon/mesa`, `src/asahi/vulkan/hk_physical_device.c:180–185, 1839`) advertises `VK_AMD_shader_core_properties` and `VK_AMD_shader_core_properties2` with `.activeComputeUnitCount = agx_get_num_cores(dev)` (popcount of kernel `DRM_IOCTL_ASAHI_GET_PARAMS` `core_masks`), verified live via `libvulkan.so.1` on this J616c as **`activeComputeUnitCount = 32`**.
+     - Note: `overlay/mlx/backend/omarchy/qmm_prefill_select.h:48–93` (`apple_gpu_cores(device_name)`) carries a separate hardcoded name table that omits `G16C` (returning `0u`) and hardcodes top-bin counts for `G14C`/`G15*`/`G16S`.
+  3. **Item 3 — FP16 GEMM `10.861`–`11.142` TFLOPS vs FP32 `10.181`–`10.264` TFLOPS (hardware 1× AGX3B rate, NOT 42% of 25.86 TFLOPS; plus a real `bf16 NT` gap on `G16C`):**
+     - `/proc/device-tree/opp-table-gpu` max OPPs on J616c: `opp14 = 1470.0 MHz` (`12.042` TFLOPS at 32 cores × 128 lanes × 2 FLOPs/FMA) and `opp15 = 1578.0 MHz` (`12.927` TFLOPS).
+     - Live Vulkan `libvulkan.so.1` probe on Borealis `a47a8a6766` confirmed `VK_KHR_shader_float16_int8`, `VK_KHR_16bit_storage`, `VK_KHR_cooperative_matrix`, `VK_KHR_shader_bfloat16`, `subgroupSize = 32`, and five `8×8×8` subgroup cooperative matrix shapes (`f32→f32`, `f16→f32`, `f16→f16`, `bf16→f32`, `bf16→bf16`). Per `aurora-silicon/mesa` `hk_physical_device.c:2922–2927`, the `16×16` matrix core (`matmad16_agx3`) is M5 (`AGX3C`) only; M4 (`G16C`, `AGX3B`) has only the `8×8×8` `matmad8_agx3` (`f32matmad8x8` / `f16matmad8x8`) instructions.
+     - Direct register-resident Vulkan compute microbenchmarks compiled with `glslc --target-env=vulkan1.3 -O` and verified via `MESA_SHADER_CACHE_DISABLE=true AGX_MESA_DEBUG=shaders` on AC power (`performance` profile):
+       - `alu_f32` (`ffma`): **11.830 TFLOPS** (`23.24 ms`)
+       - `alu_f16_scalar` (`hfma`): **11.839 TFLOPS** (`23.22 ms`) — scalar FP16 is **1× FP32 rate**, not 2× packed FP16!
+       - `alu_f16` (`f16vec2`, scalarized to 2× `hfma`): **11.336 TFLOPS** (`48.50 ms` for 2× FLOPs)
+       - `alu_mixed` (4× `ffma` + 4× `hfma` dual-issue): **19.241 TFLOPS** (`14.29 ms`, 1.63× single-pipe — proves separate FP32 and FP16 ALU pipes that dual-issue mixed ops, rather than 2× pure FP16)
+       - `cmat_f32_f32` (`matmad8_agx3 #0x22`, `f32matmad8x8`): **11.894 TFLOPS** (`23.11 ms`)
+       - `cmat_f16_f32` (`matmad8_agx3 #0x11`, `f32matmad8x8`, **exact instruction MLX `matmul_coopmat_direct.comp` emits**): **11.916 TFLOPS** (`23.07 ms`)
+       - `cmat_f16_f16` (`matmad8_agx3 #0x111`, `f16matmad8x8`): **11.929 TFLOPS** (`23.04 ms`)
+       - `cmat_bf16_f32` (`matmad8_agx3 #0x44`, `f32matmad8x8`): **11.924 TFLOPS** (`23.05 ms`)
+     - **Conclusion on FP16 efficiency:** The `25.86` TFLOPS denominator wrongly assumed NVIDIA/AMD-style 2× packed FP16 throughput. On Apple M4 (`G16C`, AGX3B), pure FP16/BF16/FP32 8×8×8 matrix math all share the same **1× ceiling (`12.93` TFLOPS @ 1578 MHz; `11.92` TFLOPS measured hardware `matmad8_agx3` ceiling)**. Live MLX benchmarks (AC, `performance`; `MLX_OMARCHY_TRACE_DISPATCH=1` confirmed `MatmulDirectF32Nn` #532, `MatmulDirectF16Nn` #528, `MatmulDirectBF16Nn` #541; `MLX_OMARCHY_NO_COOPMAT=1` dropped 4096³ NN to `1.52` / `3.81` / `1.48` TFLOPS):
+       - `N=2048`: FP32 NN `9.49` / NT `9.40` / TN `9.10`; FP16 NN `10.15` / NT `9.74` / TN `9.71`; BF16 NN `10.11` / NT **`6.07`** / TN `9.68` TFLOPS.
+       - `N=4096`: FP32 NN `10.26` / NT `10.15` / TN `9.93`; FP16 NN **`11.00`** (**85.0%** of 12.93 TFLOPS, **92.2%** of 11.92 TFLOPS `matmad8`) / NT `10.57` / TN `10.46`; BF16 NN **`10.99`** / NT **`6.43`** / TN `10.45` TFLOPS.
+       - `N=8192`: FP32 NN `9.57`, FP16 NN **`11.14`** (**86.2%** of 12.93 TFLOPS, **93.5%** of `matmad8`), BF16 NN **`11.14`** TFLOPS.
+       - FP16's ~1.07×–1.16× advantage over FP32 comes from halving operand load bandwidth (2 B vs 4 B), matching 20-core M4 Pro `G16S` (`receipts/2026-11-15-m4-pro-g16s-direct-rows/mm.txt`: `6.32–6.90 TFLOPS × 32/20 = 10.1–11.0 TFLOPS`). Neither Borealis nor MLX has a broken FP16 NN kernel.
+     - **Real `G16C` gap uncovered (`bfloat16 NT` 41% slow):** `bfloat16 a @ b.T` (`NT`, linear-layer prefill layout) drops from `10.99` to **`6.43` TFLOPS (-41.5%)** because `primitives.cpp:1197–1202` routes `bf16 NT` to the direct `MatmulDirectBF16Nt*` kernel only when `kDirectMatmulRows` (`matmul_direct_select.h`) has a measured row for that chip, and neither installed `0.7.40-4` nor upstream `joshuaswarren/omarchy-mlx` `main` (`db7a2c75`) lists `G16C` rows (unlike `G16S`, where adding 6 rows lifted `bf16 NT` by +78%–87% and `f16 NT/TN` by +2%–7%). Per `matmul_direct_select.h:11–12` ("Add a row only with the receipt that measured it"), this belongs in a hardware-receipt PR on `joshuaswarren/omarchy-mlx` once upgraded past `0.7.40-4`, not a speculative unmeasured patch.
+  4. **Item 4 — GPU memory / VRAM cap on 36 GiB J616c:**
+     - **No TTM:** `/sys/module/ttm/parameters/pages_limit` is absent because `aurora` uses pinned shmem + `memacct::Ledger`, not TTM. `/usr/bin/omarchy-apply-gpu-memory` checks `/sys/bus/pci/devices/*` only for PCI AMD (`0x1002`) and Intel `xe` (`0x8086` `0000:00:02.0`) and writes `ttm.pages_limit=...` to Limine; on Apple Silicon it exits `0` as a silent no-op.
+     - **Kernel `aurora` limits (`drivers/gpu/drm/asahi/asahi_core.rs:246–253`, `memacct.rs`, `sysfs.c`):** On `MemTotal = 36,128,016 KiB` (`36,995,088,384 B`, `35,281 MiB`, `34.454 GiB`), defaults are `mem_limit_pct = 67` (`limit = 24,786,709,217 B`, `23,638 MiB` device-wide) and `client_mem_limit_pct = 50` (`client_limit = 18,497,544,192 B`, `17,640 MiB` per client), visible at `/sys/class/drm/card1/device/gpu_mem_limit_pct` (`50`) and `/sys/class/drm/card1/device/gpu_memory` (`refused 0`), and exported via `DRM_IOCTL_ASAHI_GET_PARAMS`. Tunable at runtime by root writing `/sys/class/drm/card1/device/gpu_mem_limit_pct` (sets both limits to `pct%`; `0`/`>=100` disables) or persistently via `aurora.mem_limit_pct=<N> aurora.client_mem_limit_pct=<M>`.
+     - **Borealis Vulkan heap (`vulkan-aurora` `a47a8a6766`, `aurora-silicon/mesa` `hk_physical_device.c:2194`, `hk_physical_device.h:176`):** Live `vkGetPhysicalDeviceMemoryProperties2` reports `memoryHeaps[0].size = 18,496,880,640 B` (`17,640 MiB`, `ROUND_DOWN_TO(client_limit, 1 MiB)`) and `VK_EXT_memory_budget` `heapBudget[0] = 11,007,950,848 B` (`10.252 GiB`, tracking free RAM).
+     - **Installed `omarchy-mlx 0.7.40-4` over-promise bug (already fixed upstream in `joshuaswarren/omarchy-mlx` `main` `db7a2c75`):** Before Vulkan loads, installed `0.7.40-4` runs `apply_default_hk_sysmem()`, setting `HK_SYSMEM = max(MemTotal/2, MemTotal - 16 GiB)` aligned to 1 MiB = `35,281 - 16,384 = 18,897 MiB` (`19,814,940,672 B`) without checking `gpu_memory`'s `client_limit`. That over-promises by **1,257 MiB** above the kernel's `17,640 MiB` hard cap (`ENOMEM` before MLX's allocator trims cache). Passing `HK_SYSMEM=0` live confirmed `mx.device_info()["total_memory"]` drops cleanly to Borealis's `18,496,880,640 B` (`17,640 MiB`). Upstream `joshuaswarren/omarchy-mlx` `main` (`db7a2c75`, `device.cpp:223–249, 1373–1478`) already caps `HK_SYSMEM`/`BRL_SYSMEM` to `kernel_client_limit_bytes()` (`cap_hk_sysmem_to_kernel_limit()`). Note also that if an owner raises `aurora`'s limit above 50% on a 36 GiB Mac (e.g. `75%` = `25.8 GiB`, leaving an 8.6 GiB desktop reserve like `omarchy-apply-gpu-memory`), `omarchy-mlx`'s `default_hk_sysmem_bytes()` (`MemTotal - 16 GiB = 18.45 GiB`) will still set `HK_SYSMEM`/`BRL_SYSMEM` to `18,897 MiB` unless `HK_SYSMEM`/`BRL_SYSMEM` or drirc `heap_memory_percent` is set — another follow-up for `joshuaswarren/omarchy-mlx` now that Borealis sizes its default heap directly from `client_memory_limit`, alongside adding `aurora` support to `omacom/omarchy`'s `omarchy-apply-gpu-memory`.
+
+- **Deliverables & verification:**
+  1. `patches/omarchy-m-test-gpu-mlx-venv.patch` against `omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f` (upstream PR target: **`omacom/omarchy-maclab` `main`**):
+     - Adds `OMARCHY_MLX_PYTHON = "/usr/lib/omarchy-mlx/venv/bin/python"` fallback in `cli/omarchy_m_test/compute.py:_mlx()` (preserving `python3 -I` first with zero extra host calls when global `mlx` works or fails), adds `"vulkan-aurora"`, `"omarchy-mlx"`, `"omarchy-mlx-vulkan"` to `PACKAGES`, and adds 5 tests in `cli/tests/test_compute.py`.
+     - Verified on pristine `d868832`: `git apply --check` passes standalone, stacked forward (`62 -> 66 -> 63 -> 64 -> 67 -> 71`) and reverse (`71 -> 67 -> 64 -> 63 -> 66 -> 62`), and runtime `compute.py` hunk applies cleanly to temp copies of installed `omarchy-m-test 0.2.0` and unpacked `lab test 0.2.3`.
+     - Passes `cli/scripts/check_boundary.py` (`host boundary ok (56 files)`), `55/55` `tests.test_compute`, `978/978` standalone (`5` skipped), and `1008/1008` stacked (`5` skipped) full `cli` unit tests.
+     - Live J616c read-only verification (`2026-12-03`): unpatched `lab test 0.2.3` returns `skip`; patched `compute.collect(RealHost())` + `compute.gpu_result()` + `Scrubber.for_host()` returns **`pass`** (`MLX 0.32.4.dev202611101859+7ec53476: default device Device(gpu, 0): a 128x128 matrix product ran on the GPU and summed to 2097152`, listing `mesa-aurora`, `vulkan-aurora`, `linux-aurora`, `omarchy-mlx`, `omarchy-mlx-vulkan`).
+  2. `patches/omarchy-mlx-vulkan-gpu-cores.patch` against `joshuaswarren/omarchy-mlx` `main` `db7a2c75f17011dfced2eef06f0cf24d62dc34c5` (upstream PR target: **`joshuaswarren/omarchy-mlx` `main`**):
+     - Queries `VK_AMD_shader_core_properties2::activeComputeUnitCount` into `CapabilityReport::shader_core_count` (`device.h`, `device.cpp`), resolves `gpu_cores` via `resolve_gpu_cores()` in `device_info.cpp` (falling back to `kChipIdTable` when 0 or simulated), and adds tests in `test_device_info_real_values.cpp`.
+     - Verified `git apply --check` forward and reverse against `db7a2c75`, `g++ -std=c++20 -fsyntax-only` clean on both `device.cpp` and `device_info.cpp` (0 warnings on `device_info.cpp`), and live C++20 `libvulkan.so.1` test returned `activeComputeUnitCount=32 -> resolve_gpu_cores(32, 40)=32`.
+  3. Added read-only `tools/mlx-vulkan-check.sh` and 60 host unit tests in `tools/tests/mlx-vulkan-check-test.sh`:
+     - Inspects Vulkan capabilities (`libvulkan.so.1` / `vulkaninfo`), `omarchy-mlx` venv & `mx.device_info()`, `gpu_cores` vs `VK_AMD_shader_core_properties2` & DT `apple,core-mask`, TTM `pages_limit` vs `aurora` `gpu_memory`/`gpu_mem_limit_pct` vs `MemTotal` & MLX heap alignment, and installed `lab test` / `omarchy-m-test` `compute.py` venv fallback, with `$HOME` sanitization and zero private info leakage.
+     - Live on J616c (`2026-12-03`): default exits `1` (flagging `gpu_cores` `40 != 32`, `gpu_memory` `18897 > 17640`, and both unpatched `compute.py` copies, `4 issues`); `HK_SYSMEM=0 bash tools/mlx-vulkan-check.sh --allow-core-mismatch --pkg-dir <patched-tree> --require-cli-fix` exits `0`.
+
+- **Host trial & undo for Allan (OMS-57 — not run here):**
+  - The durable fixes reach `lab test` via `omacom/omarchy-maclab` and `omarchy-mlx` via `joshuaswarren/omarchy-mlx` + `omacom/omarchy-pkgs` package rebuild (upgrading past `0.7.40-4` also brings `cap_hk_sysmem_to_kernel_limit()` and automatic packaged-to-system ICD fallback). Until then, to trial the standalone `omarchy-m-test` `gpu.mlx` venv fix without `sudo`:
+    ```bash
+    # Read-only pre-check
+    bash tools/mlx-vulkan-check.sh || true
+
+    # Back up compute.py in standalone omarchy-m-test
+    base=~/.local/share/omarchy-m-test/omarchy_m_test
+    cp -a "$base/compute.py" "$base/compute.py.oms71-bak"
+
+    # Apply only the runtime hunk from patches/omarchy-m-test-gpu-mlx-venv.patch
+    git -C ~/.local/share/omarchy-m-test apply -p2 \
+      --include='omarchy_m_test/*' \
+      ~/Projects/omarchy-m4/patches/omarchy-m-test-gpu-mlx-venv.patch
+
+    # Verify read-only
+    HK_SYSMEM=0 bash tools/mlx-vulkan-check.sh --allow-core-mismatch --pkg-dir "$base" --require-cli-fix
+    ```
+  - Expected output: `HK_SYSMEM=0 bash tools/mlx-vulkan-check.sh --allow-core-mismatch --pkg-dir ~/.local/share/omarchy-m-test/omarchy_m_test --require-cli-fix` exits `0` (`result: PASS (0 issues)`), and `gpu.mlx` reports `PASS`.
+  - **Undo:**
+    ```bash
+    base=~/.local/share/omarchy-m-test/omarchy_m_test
+    mv -f "$base/compute.py.oms71-bak" "$base/compute.py"
+    ```
