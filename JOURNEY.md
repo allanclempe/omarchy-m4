@@ -2423,3 +2423,52 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   (9.72), so the image carries #31's `select-speaker-volume-unlock` and its drop-in, unchanged from
   OMS-48's branch. `tools/tests` pass. The derivation hasn't run yet: it needs the Mac in macOS.
 
+
+### 9.101 Fullscreen direct scanout black screen fixed in Hyprland (2026-12-02)
+- **Observation:** with `outlook-for-linux` (an 8-bit `XR24` Electron window) fullscreen on `eDP-1`
+  (`XR30`, `render:direct_scanout = 1` from `/usr/share/omarchy/default/hypr/looknfeel.lua`),
+  pressing `Super` turned the screen black and only regions the cursor passed over repainted; leaving
+  fullscreen (`Super + F`) restored normal rendering.
+- **Evidence:** `$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/hyprland.log` showed repeated
+  `Swapchain: Reconfigured a swapchain to 3456x2234 XR24 of length 3` →
+  `ERR from aquamarine: drm: Failed to submit a buffer with drmModeAddFB2WithModifiers` /
+  `Buffer failed to import to KMS` → `Swapchain: Reconfigured … XR30 of length 3` →
+  `drm: Modesetting eDP-1 with 3456x2234@120.00Hz`. Disabling direct scanout live via
+  `hyprctl eval 'hl.config({ render = { direct_scanout = 0 } })'` stopped the black screen and all
+  log thrashing immediately.
+- **Root cause (`src/output/Monitor.cpp` in Hyprland 0.57.2, also present on upstream `main`):**
+  1. `CMonitor::attemptDirectScanout()` called `m_state.test()` instead of `m_output->test()` (both
+     for cursor updates and for testing the fullscreen client buffer). Unlike `m_output->test()`,
+     `CMonitorState::test()` calls `updateSwapchain()`, which destroyed and reallocated the
+     monitor's 3-buffer compositor swapchain to the client's `XR24` format even though direct
+     scanout never uses the swapchain (it commits via `m_output->commit()` directly). On rollback
+     (when KMS rejected the client's `XR24` buffer on the T6041 alpha-only primary plane) or on
+     `handleDSleave()`, `m_drmFormat` was restored to `XR30` while `m_output->swapchain` remained in
+     `XR24`. The next composed frame's `beginRender()` rendered into that stale `XR24` swapchain
+     buffer; `m_state.commit()` then ran `updateSwapchain()` (allocating 3 fresh all-black `XR30`
+     buffers) and `ensureBufferPresent()` discarded the rendered `XR24` frame in favour of a blank
+     black `XR30` buffer with a modeset.
+  2. Even with `m_output->test()` in place (`hyprland 0.57.2-11.1`, sha256 `ef2f24cc…612711`, which
+     eliminated the black screen and all swapchain reconfigurations), `attemptDirectScanout()` still
+     called `m_output->state->setFormat(XR24)` → failed `drmModeAddFB2WithModifiers` → rolled back
+     `setFormat(XR30)`, leaving `AQ_OUTPUT_STATE_FORMAT` dirty and triggering `drm: Modesetting
+     eDP-1` on every composed frame while the `XR24` window stayed fullscreen.
+- **Fix:** `patches/hyprland-direct-scanout-no-swapchain-reconfig.patch` against Hyprland `0.57.2`
+  (with `hyprland-alpha-variant-buffer-present.patch`):
+  - Pre-checks `params.format` and `params.modifier` against `m_output->getRenderFormats()` (the
+    output's scanout plane formats) before mutating output state, failing fast when the plane does
+    not offer the client's format/modifier.
+  - Calls `m_output->test()` directly instead of `m_state.test()` in `attemptDirectScanout()`.
+  - Calls `m_state.updateSwapchain()` in `handleDSleave()` as a defensive guard before the next
+    composed frame.
+- **Built and verified:** `hyprland 0.57.2-11.2` built natively on the Mac from omacom/omarchy-pkgs
+  `4eabbcfe` (`pkgbuilds/hyprland`, edge's `-11` base plus both patches), sha256
+  `434f5274d24e928d8655bc024da359252b23e4d83fb6739320f0906334ea41e8`. Installed via `pacman -U` and
+  rebooted. With `render:direct_scanout = 1`, fullscreen `outlook-for-linux` + `Super` renders
+  cleanly; `hyprland.log` has zero `Swapchain: Reconfigured`, zero `drm: Modesetting eDP-1`, zero
+  `drmModeAddFB2WithModifiers` errors, and zero `mismatched format` lines after initial startup.
+- **In the build:** `tools/derive-j616c-image` now pins `hyprland 0.57.2-11.2` (`434f5274…ea41e8`)
+  in place of `0.57.2-9.2`; derivation not yet run (needs macOS).
+- **Upstream:** omacom/omarchy-pkgs#4411 (draft, `hyprland 0.57.2-13` on `master`'s `-12`), asking
+  Scott whether to carry it in omarchy-pkgs or send it to hyprwm/Hyprland, where the same
+  `m_state.test()` calls are still on `main`. Task OMS-56.
