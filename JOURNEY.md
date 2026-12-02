@@ -2484,3 +2484,62 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
 - **Check helper and host test:** added read-only `tools/gpu-stats-ring-check.sh` and
   `tools/tests/gpu-stats-ring-check-test.sh` (all suites in `tools/tests/*.sh` pass).
 
+### 9.103 Apple CLPC platform profiles disabled without ACPI (OMS-58, 2026-12-02)
+- **Live baseline on `2.3` (`7.3.0-1-2.3-ARCH`, J616c):** `apple-clpc` binds to
+  `5048aa000.power-management:performance-controller@1` (`compatible` `apple,t6041-max-clpc`,
+  `apple,t6041-clpc`), and its live device-tree node exposes `apple,high-power-mode` (from
+  `arch/arm64/boot/dts/apple/t6041-j616c.dts`), `apple,low-power-frequency-max-mhz = 2808`
+  (`0x00000af8`, matching `apple_clpc_hw_t6041.low_power_khz = 2808000` in
+  `drivers/soc/apple/clpc.c`), and the `apple,smc` phandle. Yet `/sys/class/platform-profile`
+  does not exist, `/proc/config.gz` has `# CONFIG_ACPI is not set` and `CONFIG_APPLE_CLPC=y`
+  with `CONFIG_ACPI_PLATFORM_PROFILE` absent, and `powerprofilesctl` (`power-profiles-daemon 0.30`)
+  falls back to `PlatformDriver: placeholder` on `balanced` and `power-saver` (with only
+  `CpuDriver: cpufreq` on `performance`). Apple SMC High Power mode (`zETM` record) and Low Power
+  mode's 2808 MHz CPU ceiling are therefore unreachable from userspace.
+- **Root cause (verified in kernel source):** `apple_clpc_probe()` in `drivers/soc/apple/clpc.c`
+  gates profile registration (`has_profile` and `devm_platform_profile_register()`) on
+  `IS_REACHABLE(CONFIG_ACPI_PLATFORM_PROFILE)`. In `aurora-silicon/linux` `main` (`db6da7821954`)
+  and `omacom/linux-aurora` edge (`ea21b9af9a4c`), `drivers/soc/apple/Kconfig` has
+  `select ACPI_PLATFORM_PROFILE if ACPI`, `drivers/acpi/Kconfig` defines `config ACPI_PLATFORM_PROFILE`
+  inside `if ACPI`, and `drivers/Makefile` only enters `acpi/` under `CONFIG_ACPI`. Because
+  distribution `linux-aurora` kernels build with `# CONFIG_ACPI is not set`, Kconfig drops
+  `ACPI_PLATFORM_PROFILE`, `drivers/acpi/platform_profile.o` is never built, and `apple-clpc`
+  silently skips registering its `low-power balanced performance` class device.
+- **Upstream PR status (`aurora-silicon/linux#2549`, checked 2026-12-02):**
+  [aurora-silicon/linux#2549](https://github.com/aurora-silicon/linux/pull/2549) (`"soc: apple:
+  clpc: offer platform profiles in kernels without ACPI"`, Diljit Singh / `DjDeveloperr`, head
+  `4dfa5b6658331ccd3a8ea03fd04fff06b07ea2e9`, opened 2026-11-20) is still **open** (ready for
+  review, 9/9 CI checks passing, no conflicts on `main`, hardware rows passing on J714s and
+  K114s with `# CONFIG_ACPI is not set`). It is waiting on one approving review from Core or
+  Omarchy Mac and cleanup of a commit trailer flagged in review. The 5-file change moves
+  `config ACPI_PLATFORM_PROFILE` outside `if ACPI` in `drivers/acpi/Kconfig`, builds
+  `acpi/platform_profile.o` under `ifndef CONFIG_ACPI` in `drivers/Makefile`, wraps legacy
+  `acpi_kobj` calls in `drivers/acpi/platform_profile.c` behind `#ifdef CONFIG_ACPI` via
+  `platform_profile_legacy_kobj()`, changes `APPLE_CLPC` to `select ACPI_PLATFORM_PROFILE`
+  unconditionally in `drivers/soc/apple/Kconfig`, and adds `CONFIG_ACPI_PLATFORM_PROFILE=y` to
+  `arch/arm64/configs/asahi.config`.
+- **Rebased patch and `linux-aurora 7.3.0.aurora1-3.1` build check:** stored as
+  `patches/linux-pr2549-clpc-platform-profile-no-acpi.patch` (rebased with zero fuzz onto
+  `aurora-silicon/linux` `db6da7821954` with only the author's human `Signed-off-by`; verified
+  clean with both `git apply --check` and `git am` against pristine `db6da7821954`). Already
+  compiled into the staged `linux-aurora 7.3.0.aurora1-3.1` package
+  (`~/build/oms57/k-audit/linux-aurora-7.3.0.aurora1-3.1-aarch64.pkg.tar.xz`, sha256
+  `1fe7c524…c1afc`; headers `be771605…ea3f`):
+  - Resolved `.config`: `# CONFIG_ACPI is not set`, `CONFIG_ACPI_PLATFORM_PROFILE=y`,
+    `CONFIG_APPLE_CLPC=y`.
+  - Build log confirms `CC drivers/acpi/platform_profile.o`.
+  - `vmlinux` and `System.map` carry `platform_profile_class`, `platform_profile_init`,
+    `platform_profile_register`, `devm_platform_profile_register`, `apple_clpc_profile_probe`,
+    `apple_clpc_profile_get`, and `apple_clpc_profile_set`.
+  - Live boot testing of `3.1` on the J616c (verifying `/sys/class/platform-profile/platform-profile-0`
+    registers `apple-clpc` with `low-power balanced performance` and `powerprofilesctl` switches
+    from `placeholder` to `platform_profile`) belongs to OMS-57; promoting the derivation's kernel
+    pin stays in OMS-51.
+- **Check helper and host tests:** added read-only `tools/clpc-platform-profile-check.sh` and
+  `tools/tests/clpc-platform-profile-check-test.sh` (40 host tests covering patched `3.1` mocks,
+  large/gzipped configs without SIGPIPE, unpatched `2.3` diagnostics, `powerprofilesctl` driver
+  checks, J616c DT decoding, exit codes, and patch verification). On the live `2.3` J616c,
+  `bash tools/clpc-platform-profile-check.sh --require-dt` exits `1` and reports
+  `CONFIG_ACPI=n CONFIG_ACPI_PLATFORM_PROFILE=absent CONFIG_APPLE_CLPC=y`, missing
+  `/sys/class/platform-profile`, `PlatformDriver: placeholder`, and the intact J616c DT
+  (`high_power_mode=present low_power_max_mhz=2808 smc=present`).
