@@ -2423,6 +2423,94 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   (9.72), so the image carries #31's `select-speaker-volume-unlock` and its drop-in, unchanged from
   OMS-48's branch. `tools/tests` pass. The derivation hasn't run yet: it needs the Mac in macOS.
 
+### 9.104 T6041 DCP firmware 27 AFK init error (`AFK[ep:20]: failed to extract init props: -2`, OMS-59, 2026-12-02)
+- **Live baseline on `2.3` (`7.3.0-1-2.3-ARCH`, J616c):** on macOS 27.2 (`26B123`, DT
+  `apple,firmware-compat = <27 2 0>`, `DCP_FIRMWARE_V_27_0`), all four external DCPs
+  (`3a2e00000.dcp`, `602e00000.dcp`, `306e00000.dcp`, `606e00000.dcp`, compatible
+  `apple,t6041-dcpext`) bind `AFK[ep:20]: new service system on channel 1`,
+  `AFK[ep:20]: new service powerlog-service on channel 3`, `AFK[ep:23]: new service disp0-service
+  on channel 1`, and `AFK[ep:2c]: new service AppleDCPDPTXRemotePort` on channels 1 and 3. The
+  internal DCP (`402e00000.dcp`, compatible `apple,t6041-dcp`) logs
+  `apple-dcp 402e00000.dcp: AFK[ep:20]: failed to extract init props: -2` (`-ENOENT`) on every
+  boot (confirmed in both current and previous boots of `journalctl -k`) and leaves `ep:20`
+  channel 1 (`system`) unbound, while `AFK[ep:20]: new service powerlog-service on channel 3`
+  binds. Once OMS-47 admitted the ANE preload (9.100) and OMS-50 resolved the G17 statistics-ring
+  stop (9.102), this `AFK[ep:20]` line is the last boot-time kernel error on `2.3`.
+- **Root cause (verified in kernel source):** in `drivers/gpu/drm/apple/afk.c::afk_recv_handle_init()`,
+  firmware 27 announcements on `SYSTEM_ENDPOINT` (`ep:20`, hosting `system` and
+  `powerlog-service` in `systemep.c`) pass their init-property blob to
+  `parse_epic_service_init(..., h17p_keys=true, epic_unit_first=true)`. When an announced
+  infrastructure service omits the EPIC identity keys (`EPICName`/`compartment`,
+  `EPICProviderClass`/`name`, `EPICUnit`/`interface-id`), `parse_epic_service_init()` returns
+  `-ENOENT` (`-2`). `afk_recv_handle_init()` already falls back to matching by the announced
+  service `name` on `-ENOENT` in `DCP_FIRMWARE_V_27_0` whenever `dcp_has_external_output(ep->dcp)`
+  is true (`dcp->dcpext || dcp->nr_typec_routes || dcp->fixed_phy`), which is why all four
+  `apple,t6041-dcpext` instances bind both `system` and `powerlog-service` without error. On the
+  internal DCP (`apple_dcp_hw_t6041`), `dcp->dcpext`, `dcp->nr_typec_routes`, and `dcp->fixed_phy`
+  are all false/zero, so `dcp_has_external_output()` returns false, none of the other `-ENOENT`
+  fallback clauses match, and `afk_recv_handle_init()` prints
+  `AFK[ep:20]: failed to extract init props: -2` and returns with the service unbound. In addition,
+  unpatched `drivers/gpu/drm/apple/parser.c::parse_epic_service_init()` checked
+  `if (!parsed_unit || !parsed_name || !parsed_class) ret = -ENOENT;` unconditionally after the
+  loop, overwriting a real parse error (such as `-EINVAL` on a non-integer `EPICUnit`) with
+  `-ENOENT` so it could masquerade as an absent identity.
+- **Upstream PR status (`aurora-silicon/linux#3768`, checked 2026-12-02):**
+  [aurora-silicon/linux#3768](https://github.com/aurora-silicon/linux/pull/3768) (`"drm/apple: dcp:
+  enable AFK init-prop name fallback on T6030 internal DCP"`, Diljit Singh / `DjDeveloperr`, head
+  `a57f97381dc51ffd1f23ec85a2e88053c325f51e`, 5 commits, 7 files) is still **open** (`draft: false`,
+  15/15 CI checks passing, no conflicts on `main`). It adds `bool afk_name_fallback` to
+  `struct apple_dcp_hw_data` (`dcp-internal.h`), extends `afk_recv_handle_init()` (`afk.c`) to
+  check `dcp_has_external_output(ep->dcp) || ep->dcp->hw.afk_name_fallback` under
+  `DCP_FIRMWARE_V_27_0`, guards `if (!ret && ...)` in `parse_epic_service_init()` (`parser.c`),
+  sets `.afk_name_fallback = true` on `apple_dcp_hw_t6030` (`dcp.c`), and updates the AFK/DCP
+  host fixtures (`tools/asahi/dcpext26-startup-tests.py`,
+  `tools/testing/selftests/drivers/gpu/apple-dcp/{boot,edid}.py`) including a malformed
+  `EPICUnit` `-EINVAL` regression test. A maintainer `hold` asked for a second DCP generation
+  hardware receipt for the shared `parser.c` change; both a J516s (T6030, 2-cycle deep sleep, 0
+  AFK errors) and a J714s (M5 Pro / T6050, peer-control S2R at exact head `a57f97381dc5`,
+  2026-12-02) hardware row are now posted, leaving `#3768` awaiting `hold` removal and one
+  approving review from Core or Omarchy Mac.
+- **Patch, verification, and `linux-aurora 7.3.0.aurora1-3.1` binary check:** stored as
+  `patches/linux-t6041-dcp-afk-name-fallback.patch` (carrying `#3768` rebased onto
+  `aurora-silicon/linux` `db6da7821954` plus `.afk_name_fallback = true` on `apple_dcp_hw_t6041`
+  and the `afk.c` comment update, with human-only `Signed-off-by` trailers for Diljit Singh and
+  Allan Clempe):
+  - `git apply --check` and `git am` pass with zero fuzz against pristine `db6da7821954`.
+  - `scripts/checkpatch.pl --strict --no-tree`: 0 errors, 0 warnings, 0 checks (93 lines checked).
+  - Host Python tests on the patched `db6da7821954` tree (`~/build/oms57/k-audit/src/linux`):
+    `tools/asahi/dcpext26-startup-tests.py` PASS (including malformed `EPICUnit` `-EINVAL`),
+    `tools/testing/selftests/drivers/gpu/apple-dcp/run.py --group boot` 6/6 PASS (including
+    `v27-panel-handoff` and `t6041-v27-admission`), `--group edid` 4/4 PASS (including
+    `service-rebind`), `tools/asahi/run-host-tests.py --only afk` 13/13 PASS, and
+    `--only dcpext26` 23/23 PASS.
+  - Binary verification of staged `linux-aurora 7.3.0.aurora1-3.1`
+    (`~/build/oms57/k-audit/linux-aurora-7.3.0.aurora1-3.1-aarch64.pkg.tar.xz`, sha256
+    `1fe7c524…c1afc`; `appledrm.ko`): `.rodata` inspection of the 96-byte `apple_dcp_hw_data`
+    tables confirms byte offset `85` (`afk_name_fallback`) is `1` on `apple_dcp_hw_t6041`
+    (`num_dptx_ports=2`) and `apple_dcp_hw_t6030` (`num_dptx_ports=1`) and `0` on
+    `apple_dcp_hw_t6031` and `apple_dcp_hw_t6041_dcpext`; disassembly of `afk_recv_handle_init`
+    confirms the `-ENOENT` firmware-27 branch tests `dcp->hw.afk_name_fallback` (`ldrb w10, [x8, #733]`,
+    immediately after `afk_announced_names` at offset `732`) before logging
+    `AFK[ep:%02x]: failed to extract init props: %d`.
+  - Live boot and deep-sleep wake acceptance on `3.1` belongs to OMS-57; promoting
+    `tools/derive-j616c-image`'s kernel pin stays in OMS-51.
+- **Upstream PR plan:** do not duplicate `#3768`. Once `aurora-silicon/linux#3768` merges, open a
+  minimal follow-up PR on `aurora-silicon/linux` adding only `.afk_name_fallback = true` on
+  `apple_dcp_hw_t6041` in `drivers/gpu/drm/apple/dcp.c` (plus updating the comment in `afk.c`)
+  with the J616c `3.1` boot/wake hardware receipt from OMS-57. For `omacom/omarchy-pkgs`
+  (`pkgbuilds/linux-aurora`), edge's `7.3.0.aurora4-1` (`omacom/linux-aurora` `ea21b9af9a4c`)
+  predates `#3768`; request intake after `#3768` and the T6041 follow-up merge (or carry
+  `patches/linux-t6041-dcp-afk-name-fallback.patch` in the interim).
+- **Check helper and host tests:** added read-only `tools/dcp-afk-check.sh` and 40 host tests in
+  `tools/tests/dcp-afk-check-test.sh` (covering patched boot and wake logs, the exact live `2.3`
+  `402e00000.dcp` `-2` line, post-wake `-2` regressions, `-22`/`-EINVAL` malformed EPIC errors,
+  AFK parse errors, missing `powerlog-service`/`system` bindings, >256 KiB logs without SIGPIPE,
+  exit-2 input/source errors, and patch fixture checks). Live on the J616c `2.3`,
+  `bash tools/dcp-afk-check.sh` exits `1` reporting `402e00000.dcp:ep:20:-2(x1)` (`system=4
+  powerlog_service=5 disp0_service=4` across 5 DCPs), `--device 402e00000.dcp --require-system`
+  exits `1` flagging both the `-2` error and `system=0`, and `--device 3a2e00000.dcp
+  --require-system` exits `0`.
+
 ### 9.112 Durable `pam_aurora_touchid.so` re-arm across lock screen and local root login stacks (OMS-40, 2026-12-03)
 
 Task: **OMS-40** (Clocktopus Goal G-20).
