@@ -13,8 +13,10 @@
 #   DMESG_FILE             path to a kernel log file (optional; else journalctl/dmesg)
 #
 # Exit codes:
-#   0  statistics ring healthy (no stop error, no quarantine, not stale)
-#   1  statistics ring stopped, quarantined, stale, or inactive with --require-active
+#   0  statistics ring healthy (no stop error, no quarantine, not stale;
+#      a gated idle GPU reads utilisation_status=valid with utilisation_samples=0)
+#   1  statistics ring stopped, quarantined, stale, or no active tag-0x13
+#      samples with --require-active
 #   2  usage error or explicit input unavailable
 set -euo pipefail
 

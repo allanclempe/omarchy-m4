@@ -73,6 +73,23 @@ utilisation_samples 0
 utilisation_host_ns 0
 EOF
 
+cat >"$tmp/stats-gated-idle" <<'EOF'
+utilisation_status valid
+util_tiler_percent 0
+util_renderer_percent 0
+util_device_percent 0
+pstate_status valid
+pstate 0
+requested_frequency_hz unsupported
+achieved_frequency_hz 0
+busy_ns 16340000000
+power_mw unsupported
+temperature_raw unsupported
+utilisation_source firmware-statistics-tag-0x13
+utilisation_samples 0
+utilisation_host_ns 99000000000
+EOF
+
 cat >"$tmp/stats-stale" <<'EOF'
 utilisation_status stale
 util_tiler_percent unsupported
@@ -155,6 +172,12 @@ expect_rc "healthy idle/unavailable stats passes default check" 0 \
 
 expect_rc "idle/unavailable stats fails --require-active" 1 \
   bash "$checker" --require-active --agx-stats "$tmp/stats-idle" --reports "$tmp/reports-clean" --dmesg "$tmp/dmesg-clean"
+
+expect_rc "gated idle stats (valid, 0 samples) passes default check" 0 \
+  bash "$checker" --agx-stats "$tmp/stats-gated-idle" --reports "$tmp/reports-clean" --dmesg "$tmp/dmesg-clean"
+
+expect_rc "gated idle stats (valid, 0 samples) fails --require-active" 1 \
+  bash "$checker" --require-active --agx-stats "$tmp/stats-gated-idle" --reports "$tmp/reports-clean" --dmesg "$tmp/dmesg-clean"
 
 expect_rc "stopped ring in dmesg + stale agx_stats fails" 1 \
   bash "$checker" --agx-stats "$tmp/stats-stale" --reports "$tmp/reports-primary-quarantined" --dmesg "$tmp/dmesg-stopped"
