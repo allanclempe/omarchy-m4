@@ -3590,3 +3590,89 @@ Task: **OMS-62** (Clocktopus Goal G-20).
     sudo mv -f /etc/modprobe.d/omarchy-mac-touchid.conf.oms62-bak /etc/modprobe.d/omarchy-mac-touchid.conf
     sudo omarchy-mac-boot-update
     ```
+
+### 9.112 Durable `pam_aurora_touchid.so` re-arm across lock screen and local root login stacks (OMS-40, 2026-12-03)
+
+Task: **OMS-40** (Clocktopus Goal G-20).
+
+- **Live state on the J616c (`omarchy-mac 0.2.12-1`, `aurora-touchid-rearm 20261128-1`, `omarchy-dev 4.6.0.r8775.g35a994f-1`, `pam 1.7.3-1`):**
+  - Since 9.49 (2026-11-21), Omarchy upstream packaged `aurora-touchid-rearm 20261128-1` (`omacom/omarchy-pkgs`, built from `aurora-silicon/aurora-sep-userspace` `068b56677595` `touchid-rearm/`) as a direct dependency of `omarchy-mac 0.2.12-1`, and landed `omarchy-mac/lib/touchid-pam` (`omacom/omarchy-mac-pkgs#168`, `4af2483`).
+  - Two deliberate upstream decisions in `omacom/omarchy-pkgs`'s `aurora-touchid-rearm 20261128-1`:
+    1. `aurora-touchid-boot.service` and `/etc/aurora/touchid.conf` are omitted from the package, settling 9.49's boot-wait warning so Touch ID works from the first login after boot.
+    2. `root-callers-only.patch` (`if (cred.uid != 0) { answer("refused root callers only\n"); return 1; }`) and `SocketMode=0600` (`root:root`) on `/run/aurora-touchid-rearm.sock` restrict the helper to UID `0` callers only, because `/usr/lib/pam.d/aurora-touchid-rearm` verifies via bare `pam_unix.so` without `pam_faillock.so` (`MaxConnections=8`).
+  - Live `/etc/pam.d/` inspection (read-only):
+    - `/usr/lib/security/pam_aurora_touchid.so` is installed (`0755 root:root`), `aurora-touchid-rearm.socket` is active (`srw------- 1 root root /run/aurora-touchid-rearm.sock`), `/etc/omarchy-mac/touchid-on` and `/dev/sep-bio-rearm` exist, and `aurora-touchid-rearm@.service.d/50-omarchy-mac-touchid.conf` gates activation on both.
+    - `/etc/pam.d/sudo` (setuid root) and `/etc/pam.d/polkit-1` (`polkit-agent-helper@.service`, socket-activated as root) already carry `touchid-pam`'s managed block (`# omarchy-mac: a password here re-arms Touch ID; turning Touch ID off removes this` followed by `-auth      optional                    pam_aurora_touchid.so`) straight after `auth include system-auth`, verified working in the journal (`aurora-touchid-rearm[11631]: noted a password authentication of clempe for Touch ID`).
+    - **Gap 1 — Local root logins (`greetd` / `omarchy-login` and console `login`) are unwired:** `/etc/pam.d/omarchy-login` -> `auth include greetd` -> `auth include system-local-login` -> `system-login` -> `system-auth` (`greetd` runs as UID `0`), and `/etc/pam.d/login` -> `auth include system-local-login` (runs as UID `0`), have no `pam_aurora_touchid.so`. Because Touch ID lockouts persist across reboots (`/var/lib/aurora-sep-touchid-lockout.bin`), logging in with a password at the greetd login screen or a VT after a reboot does **not** re-arm Touch ID even though both stacks run as root and are accepted by `aurora-touchid-rearm 20261128-1`.
+    - **Gap 2 — `/etc/pam.d/omarchy-lock-password` lacks `pam_aurora_touchid.so`, and `/usr/bin/omarchy-apply-lock` overwrites it whole:** `omarchy-apply-lock` writes `/etc/pam.d/omarchy-lock-password` via `tee` without `-auth optional pam_aurora_touchid.so`, wiping any manual line on fingerprint setup/removal or upgrades. In addition, `quickshell` (`omarchy-shell`) runs `PamContext { config: "omarchy-lock-password" }` in-process as UID `1000` (unprivileged; even `/run/faillock` is `drwxr-xr-x root:root`), so against Omarchy's root-only `0600` socket `pam_aurora_touchid.so` gets `EACCES` and returns `PAM_IGNORE` silently with zero impact on unlock. End-to-end lock-screen re-arm works immediately on upstream `aurora-silicon/aurora-sep-userspace` (`0666` socket, as in 9.49) and will work on Omarchy's package once lock-screen PAM delegates to a privileged helper (like `polkit-agent-helper@.service`) or `aurora-touchid-rearm` permits same-UID callers behind `pam_faillock`.
+- **Linux-PAM control-flag, jump-offset, and security analysis (empirically verified on `libpam 1.7.3`):**
+  - `pam_aurora_touchid.c` reads `PAM_USER`, `PAM_AUTHTOK`, `PAM_SERVICE`, and `PAM_RHOST`, does nothing when `PAM_AUTHTOK` is unset (so `pam_fprintd.so` and `greetd` autologin skip without opening the socket), never prompts, and always returns `PAM_IGNORE`. `aurora-touchid-rearm.c` re-verifies the password via `/usr/lib/pam.d/aurora-touchid-rearm` (`pam_unix.so`) before issuing `SEP_BIO_REARM` on `/dev/sep-bio-rearm`.
+  - **Why `omarchy-lock-password` places `-auth optional pam_aurora_touchid.so` after `auth required pam_faillock.so authsucc`:**
+    - `omarchy-lock-password` mirrors Arch's `system-auth` jump table: `-auth [success=2 default=ignore] pam_systemd_home.so` skips 2 lines to `pam_permit.so`, and `auth [success=1 default=bad] pam_unix.so` skips 1 line (`auth [default=die] pam_faillock.so authfail`) to `pam_permit.so`. Inserting `pam_aurora_touchid.so` directly after `pam_unix.so` shifts both jumps onto `pam_faillock.so authfail [default=die]` and locks out valid passwords.
+    - Placing `-auth optional pam_aurora_touchid.so` after `auth required pam_faillock.so authsucc` (last `auth` line) keeps both jumps intact, aborts wrong passwords at `[default=die]` before `pam_aurora_touchid.so` is ever called, never alters stack results (`PAM_IGNORE`), and silently skips missing modules on non-Apple systems (leading `-`).
+  - **Why per-service wiring (`sudo`, `polkit-1`, `greetd`, `login`) is strictly safer than editing `/etc/pam.d/system-auth`:**
+    1. `sshd` and `remote` include `system-remote-login` -> `system-login` -> `system-auth`; wiring `system-auth` would let remote SSH passwords re-arm physical Touch ID.
+    2. `sudo` and `polkit-1` already carry `touchid-pam`'s block after `auth include system-auth`; wiring `system-auth` too would invoke `pam_aurora_touchid.so` twice per auth.
+    3. Per-service checks withdraw `pam_aurora_touchid.so` whenever an administrator appends a trailing second factor (e.g. `pam_u2f.so`) after `include`, whereas putting it inside `system-auth` would re-arm Touch ID before a trailing factor runs.
+  - **Real `libpam 1.7.3` test harness proof** (`aurora-sep-userspace/touchid-rearm/tests/pam-stack-check` + `pam_aurora_touchid.so` + `aurora-touchid-rearm-test`, all 46 upstream tests + 6 custom stack cases passing):
+    - `omarchy-lock-password` stack: right password -> `PAM_SUCCESS`, `rearmed`, `connections=1`; wrong password -> `PAM_AUTH_ERR`, `locked`, `connections=0`; missing `.so` with leading `-` -> right `PAM_SUCCESS`, wrong `PAM_AUTH_ERR`; misplaced between `pam_unix [success=1]` and `authfail [default=die]` -> right password fails auth!
+    - `omarchy-login` -> `greetd` -> `system-local-login` -> `system-login` -> `system-auth` chain: right password -> `PAM_SUCCESS`, `rearmed`, `connections=1`; wrong password -> `PAM_AUTH_ERR`, `locked`, `connections=0` (proving `include` propagates `[default=die]` out of `system-auth`, whereas `substack` leaks wrong passwords to `pam_aurora_touchid` with `connections=1`).
+- **Upstream patches, check helper, and verification:**
+  1. `patches/omarchy-apply-lock-touchid-rearm.patch` against `omacom/omarchy` `quattro` `874548a37e5b0da0846db7f80f3f3011a6f9bcd4`:
+     - Emits `-auth      optional                    pam_aurora_touchid.so` after `auth       required                    pam_faillock.so authsucc` in `bin/omarchy-apply-lock` (byte-identical to installed `/usr/bin/omarchy-apply-lock`) and adds static + runtime jump/placement regression assertions to `test/shell.d/apply-lock-test.sh`.
+     - Verified on pristine `874548a3`: `git apply --check`, `bash -n`, `test/shell.d/apply-lock-test.sh`, `test/shell.d/fingerprint-package-test.sh`, and `test/shell.d/security-polkit-faillock-test.sh` all pass.
+  2. `patches/omarchy-mac-pkgs-touchid-rearm-pam.patch` against `omacom/omarchy-mac-pkgs` `main` `05b30d24712bd075574d02b4772c684d75b2e461`:
+     - Extends `omarchy-mac/lib/touchid-pam` to manage `greetd` and `login` (after their single trailing `auth include system-local-login`) alongside `sudo` and `polkit-1` (`auth include system-auth`), verifies `omarchy-login` and `greetd-greeter` wrappers stay clean before keeping `greetd`'s block, updates `omarchy-mac-touchid-pam.service`, `omarchy-mac/README.md`, and `mac-manual/content/04-security.md`, and adds unit + integration coverage in `omarchy-mac/test/touchid-pam-test.sh` and `test/integration/touchid-pam-test.sh`.
+     - Verified on pristine `05b30d24`: `git apply --check`, `.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`, `bash -n`, full `omarchy-mac/test/all`, and `test/integration/touchid-pam-test.sh` (against patched `omacom/omarchy`) all pass with exit `0`.
+  3. Added read-only `tools/touchid-rearm-check.sh` and 90 host unit tests in `tools/tests/touchid-rearm-check-test.sh`.
+     - Live on the J616c (`2026-12-03`): `bash tools/touchid-rearm-check.sh` exits `1` (4 issues: `pam[greetd]`, `pam[login]`, `pam[omarchy-lock-password]` missing `pam_aurora_touchid.so`, and `apply_lock_durability` non-durable; confirms `module: PASS`, `pam[sudo]: PASS`, `pam[polkit-1]: PASS`, `socket: INFO (mode=600 owner_uid=0 scope=root-only touchid_on=present)`, and emits `lock_socket_note`).
+- **Host remediation & undo for Allan (OMS-57 — not run here):**
+  - Read-only pre-check, backups, and wiring `/etc/pam.d/{greetd,login}` with `touchid-pam`'s exact managed block (adopted automatically once `omarchy-mac` ships `patches/omarchy-mac-pkgs-touchid-rearm-pam.patch`, and effective immediately for graphical `greetd`/`omarchy-login` and VT `login` password re-arm on `aurora-touchid-rearm 20261128-1`) plus adding `-auth optional pam_aurora_touchid.so` to `/etc/pam.d/omarchy-lock-password` (durable across `omarchy-apply-lock` once `omacom/omarchy` ships `patches/omarchy-apply-lock-touchid-rearm.patch`):
+    ```bash
+    # Read-only pre-check
+    bash tools/touchid-rearm-check.sh || true
+    cat /etc/pam.d/greetd
+    cat /etc/pam.d/login
+    cat /etc/pam.d/omarchy-lock-password
+
+    # Backups
+    sudo cp -a /etc/pam.d/greetd /etc/pam.d/greetd.oms40-bak
+    sudo cp -a /etc/pam.d/login /etc/pam.d/login.oms40-bak
+    sudo cp -a /etc/pam.d/omarchy-lock-password /etc/pam.d/omarchy-lock-password.oms40-bak
+
+    # 1. Wire greetd and login straight after 'auth include system-local-login'
+    #    using omarchy-mac's exact managed marker/module lines
+    for svc in greetd login; do
+      awk '
+        { print }
+        tolower($0) ~ /^[[:space:]]*auth[[:space:]]+include[[:space:]]+system-local-login[[:space:]]*$/ {
+          print "# omarchy-mac: a password here re-arms Touch ID; turning Touch ID off removes this"
+          print "-auth      optional                    pam_aurora_touchid.so"
+        }
+      ' "/etc/pam.d/$svc.oms40-bak" | sudo tee "/etc/pam.d/.$svc.oms40-new" >/dev/null
+      sudo chown --reference="/etc/pam.d/$svc" "/etc/pam.d/.$svc.oms40-new"
+      sudo chmod --reference="/etc/pam.d/$svc" "/etc/pam.d/.$svc.oms40-new"
+      sudo mv -fT "/etc/pam.d/.$svc.oms40-new" "/etc/pam.d/$svc"
+    done
+
+    # 2. Wire omarchy-lock-password straight after 'auth required pam_faillock.so authsucc'
+    awk '
+      { print }
+      tolower($0) ~ /^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_faillock\.so[[:space:]]+authsucc[[:space:]]*$/ {
+        print "-auth      optional                    pam_aurora_touchid.so"
+      }
+    ' /etc/pam.d/omarchy-lock-password.oms40-bak | sudo tee /etc/pam.d/.omarchy-lock-password.oms40-new >/dev/null
+    sudo chown --reference=/etc/pam.d/omarchy-lock-password /etc/pam.d/.omarchy-lock-password.oms40-new
+    sudo chmod --reference=/etc/pam.d/omarchy-lock-password /etc/pam.d/.omarchy-lock-password.oms40-new
+    sudo mv -fT /etc/pam.d/.omarchy-lock-password.oms40-new /etc/pam.d/omarchy-lock-password
+
+    # 3. Verify PAM stacks (apply_lock_durability remains FAIL until omarchy-dev ships patches/omarchy-apply-lock-touchid-rearm.patch)
+    bash tools/touchid-rearm-check.sh --require-login-stacks || true
+    ```
+  - Note: keep a root or `sudo` session open in a terminal while verifying PAM edits, and test `greetd` / VT `login` password re-arm after a 5-miss Touch ID lockout (`journalctl -t aurora-touchid-rearm`).
+  - **Undo:**
+    ```bash
+    sudo mv -f /etc/pam.d/greetd.oms40-bak /etc/pam.d/greetd
+    sudo mv -f /etc/pam.d/login.oms40-bak /etc/pam.d/login
+    sudo mv -f /etc/pam.d/omarchy-lock-password.oms40-bak /etc/pam.d/omarchy-lock-password
+    ```

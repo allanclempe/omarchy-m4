@@ -1,0 +1,94 @@
+diff --git a/bin/omarchy-apply-lock b/bin/omarchy-apply-lock
+index 1472e04..671a515 100755
+--- a/bin/omarchy-apply-lock
++++ b/bin/omarchy-apply-lock
+@@ -28,6 +28,10 @@ as_root() {
+ 
+ echo "Configuring lock screen password authentication..."
+ 
++# Place pam_aurora_touchid.so after pam_faillock.so authsucc so it runs only on
++# accepted passwords (pam_faillock.so authfail uses [default=die]) without
++# shifting pam_systemd_home's [success=2] or pam_unix's [success=1] jumps. The
++# leading '-' and 'optional' keep it a silent no-op where the module is absent.
+ as_root tee /etc/pam.d/omarchy-lock-password >/dev/null <<'EOF'
+ #%PAM-1.0
+ auth       required                    pam_faillock.so preauth silent deny=10 unlock_time=120
+@@ -37,6 +41,7 @@ auth       [default=die]               pam_faillock.so authfail deny=10 unlock_t
+ auth       optional                    pam_permit.so
+ auth       required                    pam_env.so
+ auth       required                    pam_faillock.so authsucc
++-auth      optional                    pam_aurora_touchid.so
+ account    include                     system-local-login
+ EOF
+ 
+diff --git a/test/shell.d/apply-lock-test.sh b/test/shell.d/apply-lock-test.sh
+index b3cb03e..2150dbc 100644
+--- a/test/shell.d/apply-lock-test.sh
++++ b/test/shell.d/apply-lock-test.sh
+@@ -29,6 +29,50 @@ if grep -F 'omarchy-cmd-present fprintd-list' "$apply_lock" >/dev/null ||
+ fi
+ pass "the lock helper pins fprintd-list to its packaged system path"
+ 
++assert_password_pam_rearm() {
++  local pam_file="$1"
++
++  awk '
++    /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
++    {
++      line = $0
++      gsub(/^[[:space:]]+/, "", line)
++      lower = tolower(line)
++      if (lower ~ /^-?auth[[:space:]]/) {
++        auth_count++
++        auth[auth_count] = line
++        if (lower ~ /pam_systemd_home\.so/) homed = auth_count
++        if (lower ~ /pam_unix\.so/) unix = auth_count
++        if (lower ~ /pam_faillock\.so/ && lower ~ /authfail/) authfail = auth_count
++        if (lower ~ /pam_permit\.so/) permit = auth_count
++        if (lower ~ /pam_faillock\.so/ && lower ~ /authsucc/) authsucc = auth_count
++        if (lower ~ /pam_aurora_touchid\.so/) {
++          rearm_count++
++          rearm = auth_count
++          rearm_line = line
++        }
++      }
++    }
++    END {
++      if (homed == 0 || unix == 0 || authfail == 0 || permit == 0 || authsucc == 0) exit 11
++      # Preserve the relative PAM jumps: homed skips 2 to permit, unix skips 1 to permit.
++      if (permit != homed + 3 || permit != unix + 2) exit 12
++      if (auth[authfail] !~ /\[default=die\]/) exit 13
++      if (rearm_count != 1 || rearm != authsucc + 1 || rearm != auth_count) exit 14
++      if (rearm_line !~ /^-auth[[:space:]]+optional[[:space:]]+pam_aurora_touchid\.so([[:space:]]|$)/) exit 15
++    }
++  ' "$pam_file" || fail "omarchy-lock-password places optional -auth pam_aurora_touchid.so last after pam_faillock authsucc without shifting PAM jumps" "$(cat "$pam_file")"
++}
++
++# Static check of the embedded omarchy-lock-password stack (runs even without user namespaces).
++embedded_password_pam=$(awk '
++  /^as_root tee \/etc\/pam\.d\/omarchy-lock-password/ { inside = 1; next }
++  inside && /^EOF$/ { exit }
++  inside { print }
++' "$apply_lock")
++assert_password_pam_rearm <(printf '%s\n' "$embedded_password_pam")
++pass "the lock helper embeds optional -auth pam_aurora_touchid.so after pam_faillock authsucc"
++
+ # Exercise the helper as real root when the suite already has it, or as root in
+ # an unprivileged user namespace otherwise. A hardened kernel can disable user
+ # namespaces, so preserve the static coverage above and skip only this probe.
+@@ -214,6 +258,7 @@ grep -Fx '0' "$trusted_uid" >/dev/null || fail "the trusted fprintd-list probe r
+ grep -Fx "$target_user" "$trusted_args" >/dev/null || fail "the trusted fprintd-list probe receives the target user"
+ [[ -s $password_pam && -s $fingerprint_pam ]] ||
+   fail "the isolated root lock-helper run writes both scratch PAM fixtures"
++assert_password_pam_rearm "$password_pam"
+ [[ -x $test_tmp/system-sleep/fprintd-resume ]] ||
+   fail "the lock helper installs the resume hook beside the fingerprint PAM file"
+ [[ -f $test_tmp/fprintd.service.d/10-stop-timeout.conf ]] ||
+@@ -258,6 +303,7 @@ pass "an unknown enrollment probe preserves existing recovery files"
+ TEST_FPRINTD_OUTPUT="User alice has no fingers enrolled for Goodix MOC Fingerprint Sensor." \
+   run_as_root "$patched_helper" "an empty enrollment clears fingerprint authentication"
+ [[ -s $password_pam ]] || fail "password authentication remains configured without fingerprints"
++assert_password_pam_rearm "$password_pam"
+ [[ ! -e $fingerprint_pam && ! -e $test_tmp/system-sleep/fprintd-resume && ! -e $test_tmp/fprintd.service.d/10-stop-timeout.conf ]] ||
+   fail "empty enrollment removes fingerprint PAM and resume recovery files"
+ pass "empty enrollment removes fingerprint authentication and its resume recovery"
