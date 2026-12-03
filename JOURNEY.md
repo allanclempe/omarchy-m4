@@ -3377,6 +3377,49 @@ Task: **OMS-40** (Clocktopus Goal G-20).
     sudo mv -f /etc/pam.d/login.oms40-bak /etc/pam.d/login
     sudo mv -f /etc/pam.d/omarchy-lock-password.oms40-bak /etc/pam.d/omarchy-lock-password
     ```
+
+### 9.113 Automatic keyboard backlight from the ambient light sensor (`aop-sensors-als` + `apple::kbd_backlight`) (2026-12-03)
+
+Task: **OMS-66** (Clocktopus Goal G-20).
+
+- **Live read-only J616c hardware and baseline state (`linux-aurora 7.3.0.aurora1-2.3`, `omarchy-dev 4.6.0.r8775.g35a994f-1`, `omarchy-settings-dev 4.6.0.r8775.g35a994f-1`, `omarchy-mac 0.2.12-1`, `omarchy-m-test 0.2.0`):**
+  - **Ambient light sensor (`iio:device0`):**
+    - `/sys/bus/iio/devices/iio:device0 -> /sys/devices/platform/510c10000.aop/als.6.auto/iio:device0`
+    - `name = aop-sensors-als`, `of_node/compatible = apple,t6041-aop-als,apple,aop-als`
+    - `in_illuminance_input` reads floating-point lux live (`1.271549`–`1.330559` lux in a dark room; `34.1` lux in the `lab-before-system.json` capture), and `in_colortemp_input` reads colour temperature (`1015.687988`–`1340.407348` K; `5222.8` K in `lab-before-system.json`).
+    - Adjacent AOP IIO siblings share the bus: `iio:device1` (`aop-sensors-als-temp`, matches `*als*` by name but exposes no `in_illuminance_*` channel), `iio:device2` (`aop-sensors-accel`), `iio:device3` (`aop-sensors-devmotion6`), `iio:device4` (`aop-sensors-las`), and `iio:device5` (`aop-sensors-gyro`).
+  - **Keyboard backlight LED (`apple::kbd_backlight`):**
+    - `/sys/class/leds/apple::kbd_backlight -> /sys/devices/platform/led-controller/leds/apple::kbd_backlight`
+    - Device tree `/proc/device-tree/led-controller/compatible = pwm-leds`, `led-0/label = apple::kbd_backlight`, `led-0/function = kbd_backlight`.
+    - `brightness = 0`, `max_brightness = 255`, `trigger = [none] ...`.
+    - Tagged `:seat:systemd:` by `/usr/lib/udev/rules.d/71-seat.rules` (`SUBSYSTEM=="leds", TAG+="seat"`) and `/usr/lib/udev/rules.d/99-systemd.rules` (`systemd-backlight@leds:apple::kbd_backlight.service` active/exited); `brightnessctl --machine-readable -d apple::kbd_backlight info` reads `apple::kbd_backlight,leds,0,0%,255` as a normal user (and `brightnessctl set` writes through `systemd-logind`'s seat `SetBrightness` D-Bus method without `sudo`).
+    - Early-boot passphrase lighting already works: `omarchy-mac-boot`'s `/usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules` uses `KERNEL=="*kbd_backlight"`.
+  - **Baseline `lab-before-system.json` symptoms (and why no loop runs):**
+    - `input.ambient-light`: `pass` (`ok - the ambient light sensor reads lux`).
+    - `input.auto-keyboard-light`: `skip` (`apple-display-check reported nothing for 'the ALS keyboard loop runs'`).
+    - `input.keyboard-light-follows-room`: `skip` (`skipped: no keyboard light (brightnessctl lists no kbd_backlight)`).
+    - Neither `omarchy-brightness-keyboard-auto` nor `omarchy-brightness-keyboard-auto.service` is installed (`LoadState=not-found`), and `iio-sensor-proxy` is not installed (`inactive`).
+- **Root cause verified across upstream repositories (both Case B and Case A):**
+  1. **Primary gap — `omacom/omarchy` (`quattro`, `874548a3`, Case B — generic feature Q4 not yet ported from `omacom/omarchy-mac` `quattro-upstream`):**
+     - `omacom/omarchy-mac` (`quattro-upstream`) already built and tested the generic IIO-ALS -> `*kbd_backlight*` user loop (`bin/omarchy-brightness-keyboard-auto` + `default/systemd/user/omarchy-brightness-keyboard-auto.service` + manual-level handoff in `bin/omarchy-brightness-keyboard` + first-run enablement + migration + manual section), tracked as generic item **Q4** in `omacom/omarchy-mac/docs/apple-silicon-gap-audit.md`.
+     - Per `omacom/omarchy-mac-pkgs/CONTRIBUTING.md` (checked alongside `.github/scripts/check-scope` and `.github/scripts/check-architecture-gates`), desktop/shared hardware helpers that work on any Linux laptop belong in `omacom/omarchy`, not `omarchy-mac-pkgs` (whose `mac-manual/content/06-keyboard.md` and `12-hardware.md` already describe the ambient-light keyboard loop).
+     - `omacom/omarchy-pkgs`'s `pkgbuilds/omarchy-settings/PKGBUILD` and `pkgbuilds/omarchy-settings-dev/PKGBUILD` **already carry** the conditional packaging hook (`if [[ -f default/systemd/user/omarchy-brightness-keyboard-auto.service ]]; then install -Dm644 ... "$pkgdir/usr/lib/systemd/user/omarchy-brightness-keyboard-auto.service"; fi`), and `omarchy` / `omarchy-dev` installs all `bin/*` commands automatically.
+     - Porting onto current `quattro` also uncovered a subtle interaction bug with `quattro`'s newer flocked `$saved` lock-blank file in `bin/omarchy-brightness-keyboard` (`omarchy-brightness-keyboard-$device`): if a lock blank wrote `$saved` (e.g. `226`) and the user later adjusted the keys manually to `0` without an intervening `restore`, the stale `$saved` stayed on disk so the next lock `off` preserved `226` instead of `0` and `restore` overwrote the user's deliberate `0`. Clearing stale `$saved` on `up`/`down`/`cycle` (under `$saved.lock`) and when auto writes a new level while unlocked fixes this while preserving `quattro`'s repeated-`off` lock-blank protection.
+  2. **Secondary gap — `omacom/omarchy-maclab` (`main`, `d868832`, Case A — hardcoded bare `kbd_backlight` LED name):**
+     - M1/M2 device trees label the keyboard LED `kbd_backlight`, while M3 Pro/Max name it `white:kbd_backlight` and M4 Max J616c labels it `apple::kbd_backlight`.
+     - `cli/omarchy_m_test/display.py` hardcodes `KEYBOARD = "kbd_backlight"` (`if KEYBOARD not in known:`), causing `input.keyboard-light-follows-room` to skip on every M3 Pro/Max and M4 Mac even once the loop is running.
+     - Vendored `vendor/omarchy-mac/apple-display-check.sh` line 88 checks `if [[ ! -e /sys/class/leds/kbd_backlight ]]`, mistaking J616c (`apple::kbd_backlight`) and M3 Pro/Max (`white:kbd_backlight`) for a MacBook Neo with no keyboard backlight and skipping both `ALS and keyboard LED are available` and `the ALS keyboard loop runs`. As a result, `input.auto-keyboard-light` returns `skip` instead of reporting the missing tool today or passing once the service runs.
+- **Patch, diagnostics, and verification:**
+  1. **ALS keyboard backlight service in `omacom/omarchy`:** already handled upstream by open PRs [omacom/omarchy#14557](https://github.com/omacom/omarchy/pull/14557) (`Automatic keyboard lighting from the ambient light sensor`) and [omacom/omarchy#13148](https://github.com/omacom/omarchy/pull/13148) (`Turn the keyboard backlight on in the dark using the ambient light sensor`), so no duplicate `omacom/omarchy` patch is carried here.
+  2. `patches/omarchy-m-test-kbd-backlight-name.patch` against `omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f`:
+     - Updates `cli/omarchy_m_test/display.py` with `keyboard_light_device()` (preferring exact `kbd_backlight` `leds`, else sorted `*kbd_backlight*` `leds`) and extends `_keyboard_auto()` in `cli/omarchy_m_test/scripts.py` without touching vendored `vendor/omarchy-mac/apple-display-check.sh`.
+     - Adds 5 regression tests across `cli/tests/test_audio_display.py` and `cli/tests/test_core_checks.py`.
+     - Verified on pristine `d868832`: applies cleanly standalone, passes all `cli` unit tests, and on the live J616c (read-only) resolves `Light(name='apple::kbd_backlight', kind='leds', value=0, top=255)` and reports `input.auto-keyboard-light` as `fail` with `omarchy-brightness-keyboard-auto isn't installed` instead of skipping.
+  3. Added read-only `tools/als-kbd-backlight-check.sh` and 54 host unit tests in `tools/tests/als-kbd-backlight-check-test.sh`.
+     - Live on the J616c (`2026-12-03`): `bash tools/als-kbd-backlight-check.sh` exits `1` (`als: PASS` on `aop-sensors-als` `1.330559` lux -> `expected_kbd_pct=100%`, `kbd_led: PASS` on `apple::kbd_backlight` `0/255` `naming=prefixed`, `auto_bin: FAIL`, `auto_service: FAIL`, `manual_handoff: INFO`, `iio_sensor_proxy: INFO`); `bash tools/als-kbd-backlight-check.sh --hardware-only` exits `0`.
+- **Host verification once `omacom/omarchy#14557` lands:**
+  - Run `bash tools/als-kbd-backlight-check.sh --require-manual-handoff` and confirm `result: PASS (0 issues)`, `omarchy-brightness-keyboard-auto.service` `active (running)`, covering the notch lights `apple::kbd_backlight`, and shining light dims it to `0/255`.
+
 ### 9.114 Hardware H.264 encode benchmark omits `-pix_fmt nv12` in `omarchy-m-test` (2026-12-03)
 
 Task: **OMS-63** (Clocktopus Goal G-20).
