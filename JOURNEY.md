@@ -2890,3 +2890,160 @@ libinput reports `kernel bug: Touch jump detected and discarded.` on the J616c M
     `apple,touch-states` and the 5 libinput touch jumps.
   - `bash tools/mtp-trackpad-check.sh --boot -1`: exits `0` (`kernel_driver_errors: total=0`,
     `mtp_fw_z2_sts_err: 0`; prior boot's Hyprland runtime log is no longer present in `/run/user`).
+
+### 9.108 Battery pinned in `performance` profile (`16.0 W` idle draw) and `omarchy-powerprofiles-set` UPower fallback (OMS-61, 2026-12-03)
+
+Read-only audit of the J616c baseline (`lab test --unattended --dry-run` on `7.3.0-1-2.3-ARCH`,
+2026-12-02 22:38 AEST), live `power-profiles-daemon` (`omarchy-power-profiles-daemon 0.30-10`),
+`upower 1.91.5-1`, `omarchy-dev 4.6.0.r8775.g35a994f-1`, `omarchy-settings-dev
+4.6.0.r8775.g35a994f-1`, `omarchy-mac 0.2.12-1`, `/var/lib/power-profiles-daemon/state.ini`,
+`~/.local/state/omarchy/powerprofiles/`, `/sys/devices/system/cpu/cpufreq/`,
+`/sys/class/power_supply/`, and upstream `omacom/omarchy` (`dbc2c902`) + `omacom/omarchy-pkgs`
+(`omarchy-power-profiles-daemon 0.30-10`) traced why the Mac drew **16.0 W** idle on battery:
+
+- **Baseline evidence (`2026-12-02`, boot `0` on `7.3.0-1-2.3-ARCH`):**
+  - The Mac booted on battery at `21:21:46 AEST` (`~/.local/state/omarchy/battery/usage.json`
+    confirms `21:00: plugged=0`, `22:00: plugged=0`, losing `20.8%` of the `98.38 Wh` battery in
+    one hour, ~20.5 W average; AC was reconnected at `23:03:55` via `tps6598x-source-psy-1-08` and
+    `23:04:02` via `macsmc-ac`).
+  - At `22:38`, `lab` recorded `power.battery: macsmc-battery: Discharging, 87% charged, charge
+    limit 100%`, `power.idle-draw: 16.0 W average (lowest 11.6 W, highest 25.0 W)` (flagging
+    above 15 W), `thermal.sensors: CPU Die Max 60.7 °C` (`macsmc-battery 34.0 °C`), `thermal.fans:
+    Fan 1 1326 rpm (target 1350), Fan 2 1428 rpm (target 1458)`, and `cpu.frequency-scaling` showing
+    all three clusters pinned to the `performance` governor (`policy0` CPUs `0,5,6,7,8` `1260-4512
+    MHz, performance`; `policy1` CPUs `1-4` `1020-2592 MHz, performance`; `policy9` CPUs `9-13`
+    `1260-4512 MHz, performance`).
+- **Why `battery_aware=false` in `/var/lib/power-profiles-daemon/state.ini` is NOT the root cause:**
+  - `/etc/tmpfiles.d/omarchy-power-profiles.conf` (owned by `omarchy-settings-dev`, upstream
+    `omacom/omarchy` PR `#20384` commit `67c1fee6`) and `/usr/share/omarchy/migrations/1795770783.sh`
+    (hardened in PR `#20499` commit `536592fd`) intentionally seed and enforce `battery_aware=false`.
+  - Upstream `power-profiles-daemon`'s `battery_aware` property never switches `ActiveProfile` from
+    `performance` to `balanced` on unplug: it only adjusts drivers implementing `battery_changed`
+    (Intel/AMD EPP inside `balanced`: `balance_performance` vs `balance_power`, and AMD GPU actions).
+  - Verified in `omacom/omarchy-pkgs` (`pkgbuilds/omarchy-power-profiles-daemon/`): neither
+    `ppd-driver-cpufreq.c` (`cpufreq-boost-driver.patch`, `cpufreq-apple-no-boost.patch`,
+    `cpufreq-caps-governor.patch`) nor `ppd-driver-platform-profile.c`
+    (`platform-profile-class.patch`) implements a `power_changed` handler. Flipping
+    `battery_aware=true` on Apple Silicon is a no-op and would fight migration `1795770783.sh`.
+  - Instead, Omarchy switches AC (`performance` default) and battery (`balanced` default) profiles
+    explicitly via `/usr/bin/omarchy-powerprofiles-set` (owned by `omarchy-dev`), invoked at login
+    from `/usr/share/omarchy/default/hypr/autostart.lua` (`omarchy-powerprofiles-init`) and on
+    AC/battery transitions from `/usr/share/omarchy/shell/plugins/services/battery/Service.qml`
+    (`UPower.onOnBatteryChanged` -> `applyPowerProfile()`).
+- **Exact root causes (three distinct layers):**
+  1. **Immediate cause on this live J616c — persisted `~/.local/state/omarchy/powerprofiles/battery`
+     = `performance`:**
+     - `/home/clempe/.local/state/omarchy/powerprofiles/battery` contains `performance` (created
+       `2026-11-29 14:04:08.486 +1000`, 40 ms after `/var/lib/power-profiles-daemon/state.ini` was
+       written with `Profile=performance` at `14:04:08.446 +1000` — the exact two-step sequence of
+       `omarchy-powerprofiles-set <battery|autodetect> performance`).
+       `~/.local/state/omarchy/powerprofiles/ac` does not exist.
+     - Because `$XDG_STATE_HOME/omarchy/powerprofiles/battery` overrides Omarchy's `balanced`
+       battery default, every boot on battery (`omarchy-powerprofiles-init`) and every AC unplug
+       (`Service.qml` `onOnBatteryChanged` -> `omarchy-powerprofiles-set battery`) re-applies
+       `performance`.
+     - **Important trap in OMS-57 staging:** running bare `powerprofilesctl set balanced` only
+       updates `/var/lib/power-profiles-daemon/state.ini` until the next unplug or battery boot,
+       when `omarchy-powerprofiles-set` re-reads `~/.local/state/omarchy/powerprofiles/battery` and
+       puts `performance` right back. Durable remediation must remove
+       `~/.local/state/omarchy/powerprofiles/battery` (restoring Omarchy's `balanced` battery
+       default) or set it via `omarchy-powerprofiles-set battery balanced`.
+  2. **Why `performance` on battery costs 16.0 W idle — `omarchy-power-profiles-daemon 0.30-10`
+     governor pinning and OMS-58 interaction:**
+     - `omarchy-power-profiles-daemon 0.30-10` carries `cpufreq-caps-governor.patch` (kept on
+       `apple-cpufreq` even after `cpufreq-snapdragon-schedutil.patch` reverted it on Snapdragon X
+       because pinning idle cores at max frequency added 2 W idle and triggered battery resets).
+       In `performance`, `ppd-driver-cpufreq` sets `scaling_governor=performance` on all three
+       `apple-cpufreq` policies (pinning all 10 P-cores at `4512 MHz` boost and all 4 E-cores at
+       `2592 MHz` even at idle). In `balanced`, it restores `schedutil` (`1260`/`1020 MHz` idle)
+       with `/sys/devices/system/cpu/cpufreq/boost=1`; in `power-saver`, `schedutil` with `boost=0`
+       (capping P-cores at `4104 MHz`).
+     - **Interaction with OMS-58 (`2.3` vs `3.1`):** on `2.3`, `/sys/class/platform-profile` is
+       absent (`CONFIG_ACPI_PLATFORM_PROFILE` not built), so `powerprofilesctl` runs
+       `PlatformDriver: placeholder` on `balanced`/`power-saver` (no platform driver on
+       `performance`). On staged `3.1` (OMS-58, `patches/linux-pr2549-clpc-platform-profile-no-acpi.patch`),
+       `apple-clpc` registers `/sys/class/platform-profile/platform-profile-0` (`low-power balanced
+       performance`), which `omarchy-power-profiles-daemon 0.30-10`'s `platform-profile-class.patch`
+       binds automatically as `PlatformDriver: platform_profile`. Staying pinned in `performance` on
+       battery under `3.1` would therefore also engage Apple SMC High Power Mode (`zETM`) on
+       battery, while `balanced` restores both `schedutil` and `apple-clpc` `balanced` (and
+       `power-saver` engages `apple-clpc`'s `2808 MHz` `low-power` cap).
+     - **Follow-up question (separate from OMS-61):** `cpufreq-caps-governor.patch` explicitly
+       noted that Apple Silicon with boost frequencies had not been measured yet; after OMS-57 lands
+       `3.1` and battery `balanced` is verified, measuring M4 Max idle watts and Speedometer under
+       `schedutil` + `uclamp.min` vs `performance` governor on AC can settle whether Apple Silicon
+       should follow Snapdragon X's `schedutil` path in `omarchy-power-profiles-daemon`. Also note
+       that before a graphical session logs in (e.g., sitting at greetd or headless SSH on battery),
+       `power-profiles-daemon` restores `state.ini`'s last profile until `autostart.lua` runs
+       `omarchy-powerprofiles-init`.
+  3. **Upstream bug in `omacom/omarchy` (`bin/omarchy-powerprofiles-set`) — `autodetect` fails open
+     to `ac` (`performance`) when `UPower` is unavailable:**
+     - `upower.service` is `disabled` and D-Bus-activated on demand: on boot `0`,
+       `power-profiles-daemon` started at `21:21:47`, `start-hyprland` launched at `21:21:47`
+       (at the exact second `wireplumber` logged `Failed to get percentage from UPower:
+       org.freedesktop.DBus.Error.NameHasNoOwner`), and `upowerd` did not finish starting until
+       `21:21:48`.
+     - In upstream `bin/omarchy-powerprofiles-set` (at `omacom/omarchy` `dbc2c902`, identical to
+       installed `omarchy-dev 4.6.0.r8775.g35a994f-1`), `autodetect` checked only
+       `[[ $(busctl get-property ... OnBattery 2>/dev/null) == "b true" ]]` and fell into `else
+       action=ac` on any failure or empty reply — silently pinning a battery-powered laptop to
+       `performance` at login (or saving an explicit `autodetect <profile>` choice under `ac`
+       instead of `battery`).
+- **Upstream fix (`patches/omarchy-battery-power-profile.patch`):**
+  - Plain `git diff` against `omacom/omarchy` `quattro` `dbc2c902f5322caf933469c38120215b421b55da`
+    updating `bin/omarchy-powerprofiles-set` `autodetect` to match `"b true"` and `"b false"`
+    explicitly and fall back to `omarchy-battery-present && ! omarchy-power-present` (sysfs
+    `/sys/class/power_supply/*`, handling `macsmc-battery`, `macsmc-ac`, and
+    `tps6598x-source-psy-*` while ignoring `Device`-scoped peripheral batteries) whenever UPower is
+    unavailable, plus 5 regression cases in `test/shell.d/powerprofiles-set-test.sh`.
+  - Verified against a clean `omacom/omarchy` checkout at `dbc2c902`: the new regression test fails
+    (`not ok - autodetect falls back to sysfs battery when UPower is unavailable`) without the fix,
+    `git apply --check` and `git apply` succeed cleanly (both on `dbc2c902` and on a temp copy of
+    installed `/usr/share/omarchy/bin/omarchy-powerprofiles-set`), and `bash
+    test/shell.d/powerprofiles-set-test.sh` passes 14/14 alongside `battery-present-test.sh` (4/4)
+    and `power-present-test.sh` (3/3). Reaches the Mac via upstream `omacom/omarchy` (`omarchy-dev`);
+    `tools/derive-j616c-image` is left untouched.
+- **Check helper and host tests:** added read-only `tools/battery-power-profile-check.sh` and 82
+  host unit tests in `tools/tests/battery-power-profile-check-test.sh` (covering healthy `3.1` +
+  OMS-58 + OMS-61 battery fixture with zero battery-serial leakage and numeric policy sorting,
+  healthy AC `performance` + saved `battery=balanced`, `power-saver` on battery, live `16.0 W`
+  battery-pinned replay, live AC `saved battery=performance` trap + `--allow-battery-performance`,
+  partial CPU governor pinning, AC governor/profile mismatch, UPower/sysfs disagreements,
+  UPower-unavailable sysfs detection, `--require-platform-profile`, `--require-sysfs-fallback`,
+  missing Omarchy scripts/hooks, legacy vulnerable `99-power-profile.rules`, `Device`-scoped desktop
+  battery, >300 KiB `state.ini` without SIGPIPE, exit-2 error paths, and end-to-end `git apply` +
+  direct execution of patched `bin/omarchy-powerprofiles-set`). Live on the J616c (AC online `1`):
+  - `bash tools/battery-power-profile-check.sh`: exits `1`, reporting `on_battery=no ac_online=yes
+    upower_on_battery=false`, `active=performance battery_aware=false (intentional via
+    omarchy-settings; no-op on apple-cpufreq/apple-clpc)`, `platform_drivers=performance:none,
+    balanced:placeholder,power-saver:placeholder`, `policies=3 perf_gov=3 boost=1`,
+    `omarchy_state: ac=default(performance) battery=performance`, `sysfs_fallback=absent`, and
+    `FAIL: saved Omarchy battery power profile is 'performance'
+    (/home/clempe/.local/state/omarchy/powerprofiles/battery); unplugging or booting on battery
+    will pin CPUs to the performance governor`.
+  - `bash tools/battery-power-profile-check.sh --require-platform-profile --require-sysfs-fallback`:
+    exits `1`, additionally flagging `PlatformDriver: placeholder` (OMS-58) and missing sysfs
+    fallback in `omarchy-powerprofiles-set` (OMS-61).
+- **Host remediation & undo for Allan (OMS-57, run on the Mac when ready — not run here):**
+  - Read-only pre-check, backup, fix (removing the stale `battery=performance` override instead of
+    bare `powerprofilesctl set balanced`, then applying the current source's profile), and verify:
+    ```bash
+    # Read-only check
+    bash tools/battery-power-profile-check.sh || true
+    cat ~/.local/state/omarchy/powerprofiles/battery
+
+    # Backup and clear the saved battery=performance override (no sudo needed)
+    cp -a ~/.local/state/omarchy/powerprofiles/battery \
+      ~/.local/state/omarchy/powerprofiles/battery.oms61-bak
+    rm ~/.local/state/omarchy/powerprofiles/battery
+    omarchy-powerprofiles-set autodetect
+
+    # Verify (on AC: exits 0 with battery=default(balanced); on battery: exits 0 with
+    # active=balanced and all 3 policies on schedutil)
+    bash tools/battery-power-profile-check.sh
+    ```
+  - **Undo:** `mv ~/.local/state/omarchy/powerprofiles/battery.oms61-bak ~/.local/state/omarchy/powerprofiles/battery && omarchy-powerprofiles-set autodetect`.
+  - After unplugging AC (and after OMS-57 boots `3.1` with OMS-58), verify `bash
+    tools/battery-power-profile-check.sh --require-platform-profile` exits `0` on battery with
+    `active=balanced`, `perf_gov=0` (`schedutil` on `policy0`/`policy1`/`policy9`), and re-run
+    `lab test --unattended --dry-run` on battery to confirm `power.idle-draw <= 15 W`.
