@@ -80,6 +80,14 @@ row below. A task whose fix lives only on the Mac isn't done.
   SHA-256s (`--pkgs-dir`), live `pacman.conf` `IgnorePkg` holds vs `[omarchy]` edge versions, and
   every J616c image workaround with its drop criterion (OMS-51, JOURNEY 9.118); host tests live in
   `tools/tests/derive-j616c-image-test.sh`.
+- `tools/j616c-gpu-bench.sh` runs read-only reproducible GLES 3.2 FP32/BW and MLX Vulkan
+  FP32/FP16/BF16 GEMM microbenchmarks alongside warm `agx_stats`, `gpu_memory`, DT core-mask,
+  `platform-profile`, and power telemetry (`--json`, `--out`, `--dry-run`, `--mock-dir`); host tests
+  live in `tools/tests/j616c-gpu-bench-test.sh` (OMS-57, JOURNEY 9.119).
+- `docs/oms-57-audit-and-handoff.md` summarizes the `2026-12-02` J616c audit baseline, GPU roofline
+  and fixes, staged `linux-aurora 7.3.0.aurora1-3.1` receipt, all 18 stacked G-20 branches with
+  upstream PR routing, and the reversible host apply, verification, and rollback runbook (OMS-57,
+  JOURNEY 9.119).
 - `patches/j616c-installer.patch` is the installer work: J616c developer admission, the
   `raw-ctxr` Recovery boot mode for aura's raw Stage 1 (upstream's own `macho` mode serves other
   M4 Macs), the J616c's 27.2 (26B123) stub firmware and no other, and camera tuning collection on
