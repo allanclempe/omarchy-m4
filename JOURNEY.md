@@ -3491,3 +3491,62 @@ Task: **OMS-63** (Clocktopus Goal G-20).
     mv -f ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py.oms63-bak \
       ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py
     ```
+
+### 9.115 OMS-64: `lab test --gpu-benchmark` opaque exit 4 on battery (and AC), fail-fast AC preflight, and desktop Mac detection (2026-12-03)
+
+- **Symptom:** During the earlier audit while running on battery (`ac: "offline"`), `lab test --gpu-benchmark` exited `4` with the opaque error `"Benchmark result failed its privacy/schema boundary; nothing was signed, written or uploaded."` instead of refusing cleanly before running workloads with a clear "plug in AC power" message.
+- **Root cause (`omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f`, v0.2.3, matching both unpacked `~/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test` (`0.2.3`) and standalone `~/.local/share/omarchy-m-test/omarchy_m_test` (`0.2.0`)):**
+  1. **Stale bundled GPU benchmark schema (`cli/omarchy_m_test/gpu_native/report.schema.json` vs `schema/gpu-benchmark-v1.schema.json`) — exact trigger of exit `4`:**
+     - `schema/gpu-benchmark-v1.schema.json` explicitly allows `"ac": {"enum": ["online", "offline", "unknown"]}` and `"status": {"enum": ["pass", "fail", "unsupported", "guard-inconclusive"]}` — `ac == "offline"` itself did **not** violate the schema.
+     - Instead, `lab test` launches the embedded Python engine with `LAB_TEST=1` (`internal/labtest/labtest.go`), so `omarchy_m_test/__init__.py` sets `TOOL_NAME = "lab"` and `gpu_benchmark.execute()` writes `"tool": {"name": "lab", ...}`.
+     - When `lab test` was introduced, `schema/gpu-benchmark-v1.schema.json:27` was updated to `"enum": ["omarchy-m-test", "lab"]`, **but `cli/omarchy_m_test/gpu_native/report.schema.json:27` (the copy read at runtime by `bundled.gpu_document_schema()`) was left at `"const": "omarchy-m-test"`**.
+     - Reproducing against `RealHost` on the J616c confirmed: with `TOOL_NAME = "omarchy-m-test"`, `gpu_schema.errors()` returned `[]` on an offline `guard-inconclusive` document; with `TOOL_NAME = "lab"`, `gpu_schema.errors()` returned `["$.tool.name: must be 'omarchy-m-test'"]` against `report.schema.json` (and `[]` against `schema/gpu-benchmark-v1.schema.json`).
+     - Because `gpu_benchmark.cli()` only checks `gpu_schema.errors()` *after* `execute()` returns, this drift broke **every** `lab test --gpu-benchmark` invocation: on battery it masked `ac-not-confirmed` behind exit `4` `"privacy/schema boundary"`, on AC it would run all 65 Vulkan benchmark invocations for minutes and then discard the entire result with exit `4`, and in `lab test --gpu-compare` it rejected any saved document whose `tool.name` was `"lab"`. CI missed it because `test_lab_test.py` tested only normal `--dry-run` reports and no test compared `report.schema.json` with `schema/gpu-benchmark-v1.schema.json`.
+  2. **Missing fail-fast AC preflight and opaque error output (`cli/omarchy_m_test/gpu_benchmark.py`):**
+     - `gpu_benchmark.cli()` did not check `snapshot(host)` before entering `execute()`, so even with a fixed schema on battery it ran `stack()` (`pacman -Q`, `/proc/config.gz`), spawned `gpu-benchmark compute` (`launcher.py` `guard()` -> `ac-not-confirmed`), wrote an empty `guard-inconclusive` JSON file, and printed only `<workload>: guard-inconclusive` without `case['reason']` or any mention of AC power.
+     - On schema validation failure, lines 260–264 discarded `gpu_schema.errors()` completely instead of printing the schema error paths (which in `gpu_schema.py` contain only JSON paths and rule text, never raw field values).
+  3. **Desktop Mac AC misclassification (`cli/omarchy_m_test/gpu_native/launcher.py`):**
+     - `launcher.py:snapshot()` only globbed `/sys/class/power_supply/*/online`, returning `"unknown"` on a desktop Mac (`Mac mini`, `Mac Studio`, `iMac`, `Mac Pro`) with no `online` files or `"offline"` when idle `tps6598x-source-psy-*` USB-C controllers reported `online=0`.
+     - Because `launcher.py:guard()` (pinned by `LauncherGuards.test_own_memory_and_thermal_guards_fail_closed`) and `gpu_benchmark.py:cooled()` both fail closed unless `h['ac'] == 'online'`, desktop Macs would be refused with `ac-not-confirmed`.
+- **Deliverables & verification:**
+  1. `patches/omarchy-m-test-gpu-benchmark-ac.patch` against `omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f` (upstream PR target: **`omacom/omarchy-maclab` `main`**; leaves the C/GLSL helper sources hashed in `gpu-benchmark-build.json` untouched):
+     - Syncs `cli/omarchy_m_test/gpu_native/report.schema.json` (`"enum": ["omarchy-m-test", "lab"]`, byte-identical to `schema/gpu-benchmark-v1.schema.json`).
+     - Adds `read_ac()` in `cli/omarchy_m_test/gpu_native/launcher.py`: ignores `scope=Device` peripheral batteries (e.g. `hidpp_battery_0`), treats `type=Mains` (`macsmc-ac`) as authoritative over idle/peripheral USB-C ports, accepts external `online=1` on USB-PD-only systems, confirms wall-powered desktop Macs (`Apple Mac mini`, `Apple Mac Studio`, `Apple iMac`, `Apple Mac Pro`) without a system battery (`present != 0`) as `ac="online"`, and fails closed (`offline`/`unknown`) on laptops (including early bring-up MacBooks lacking a battery driver) and desktop UPS systems.
+     - Updates `cli/omarchy_m_test/gpu_benchmark.py`: after argument checks and risk confirmation (keeping `mac.calls == []` on decline), runs `identify(host)` and `snapshot(host)`; refuses `ac == "offline"` (`"GPU benchmarks require AC power, but this Mac is on battery. Plug in AC power and run again. Nothing ran."`) and `ac == "unknown"` with exit `2` before running any workload, `pacman` query, or file write (both normally and under `--dry-run`); passes `machine` and `start` to `execute()` to avoid duplicate host calls; prints up to 5 concrete `gpu_schema.errors()` paths if validation ever fails; and appends `(<reason>)` to non-passing case lines.
+     - Adds 9 regression tests in `cli/tests/test_gpu_benchmark.py` covering schema parity, `LAB_TEST=1` AC run + `--gpu-compare` + battery refusal, `--dry-run` on battery and AC, `unknown` AC preflight, mid-run stop reason output, concrete schema-path errors, and laptop/desktop `read_ac()` cases.
+     - Verified on pristine `d868832`: `git apply --check` standalone, stacked in forward (`62 -> 66 -> 63 -> 64`) and reverse (`64 -> 63 -> 66 -> 62`) order with OMS-62, OMS-66, and OMS-63 patches, and runtime hunks against temp copies of installed `omarchy-m-test 0.2.0` and unpacked `lab test 0.2.3`.
+     - Passes `cli/scripts/check_boundary.py` (`host boundary ok (56 files)`), `29/29` `tests.test_gpu_benchmark` (`33/33` with `tests.test_lab_test`), `982/982` full `cli` unit tests standalone (`5` skipped), and `996/996` full `cli` unit tests stacked with all four `omarchy-m-test` patches (`5` skipped).
+  2. Live J616c read-only verification (`2026-12-03`):
+     - Patched `launcher.py snapshot` on J616c (`/sys/class/power_supply`: `macsmc-ac` `Mains` `online=1`, `macsmc-battery` `Battery` `scope=System` `present=1`, `tps6598x-source-psy-1-08` `USB` `online=1`, three other `tps6598x` `USB` `online=0`) returned `"ac": "online"`.
+     - Patched `app.main(['--gpu-benchmark', '--accept-gpu-risk'], host)` under `LAB_TEST=1` (`TOOL_NAME="lab"`) with simulated `ac="offline"` on `RealHost` exited `2`, ran only `('gpu-benchmark', ['snapshot'])`, wrote no file, and printed `"GPU benchmarks require AC power, but this Mac is on battery. Plug in AC power and run again. Nothing ran."`.
+  3. Added read-only `tools/gpu-bench-ac-check.sh` and 53 host unit tests in `tools/tests/gpu-bench-ac-check-test.sh`:
+     - Checks AC power readiness (`/sys/class/power_supply/*/{type,scope,present,online}` + `/proc/device-tree/model`, never reading serials, manufacturers, or model names) and inspects installed `lab test` / `omarchy-m-test` copies for the synced `report.schema.json`, pre-benchmark AC preflight in `gpu_benchmark.py`, and desktop-safe `read_ac()` in `launcher.py`.
+     - Live on J616c (`2026-12-03`): default exits `1` (`ac_power: PASS (ac=online form_factor=laptop mains=1/1 ext_online=2/5 system_battery=yes)`, flagging all 3 missing fixes in both unpacked `lab test 0.2.3` and standalone `omarchy-m-test 0.2.0`, `6 issues`); `--power-only` exits `0`; `--pkg-dir <patched-tree> --require-cli-fix` exits `0`.
+- **Host trial & undo for Allan (OMS-57 — not run here):**
+  - The durable fix reaches `lab test` when `omacom/omarchy-maclab` merges the PR and cuts a new `lab` release (whose embedded `engine.tar.gz` unpacks into a fresh `~/.local/share/lab/engine/<hash>/`). Until then, to verify standalone `omarchy-m-test` locally without `sudo`:
+    ```bash
+    # Read-only pre-check
+    bash tools/gpu-bench-ac-check.sh || true
+
+    # Back up the three files in standalone omarchy-m-test
+    base=~/.local/share/omarchy-m-test/omarchy_m_test
+    cp -a "$base/gpu_benchmark.py" "$base/gpu_benchmark.py.oms64-bak"
+    cp -a "$base/gpu_native/launcher.py" "$base/gpu_native/launcher.py.oms64-bak"
+    cp -a "$base/gpu_native/report.schema.json" "$base/gpu_native/report.schema.json.oms64-bak"
+
+    # Apply only the runtime hunks from patches/omarchy-m-test-gpu-benchmark-ac.patch
+    git -C ~/.local/share/omarchy-m-test apply -p2 \
+      --include='omarchy_m_test/*' \
+      /home/clempe/Projects/omarchy-m4/patches/omarchy-m-test-gpu-benchmark-ac.patch
+
+    # Verify with gpu-bench-ac-check.sh
+    bash tools/gpu-bench-ac-check.sh --pkg-dir "$base" --require-cli-fix
+    ```
+  - Expected output: `bash tools/gpu-bench-ac-check.sh --pkg-dir ~/.local/share/omarchy-m-test/omarchy_m_test --require-cli-fix` exits `0` (`result: PASS (0 issues)`), running `omarchy-m-test --gpu-benchmark --accept-gpu-risk` on battery exits `2` immediately with `"GPU benchmarks require AC power, but this Mac is on battery. Plug in AC power and run again. Nothing ran."`, and running on AC validates and writes `omarchy-m-test-gpu-benchmark.json` (and likewise for `lab test --gpu-benchmark` once updated).
+  - **Undo:**
+    ```bash
+    base=~/.local/share/omarchy-m-test/omarchy_m_test
+    mv -f "$base/gpu_benchmark.py.oms64-bak" "$base/gpu_benchmark.py"
+    mv -f "$base/gpu_native/launcher.py.oms64-bak" "$base/gpu_native/launcher.py"
+    mv -f "$base/gpu_native/report.schema.json.oms64-bak" "$base/gpu_native/report.schema.json"
+    ```
