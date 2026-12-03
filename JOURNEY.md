@@ -3712,3 +3712,33 @@ Task: **OMS-63** (Clocktopus Goal G-20).
   3. `nvme0n1` runs `[kyber]`, `nvme0n2`/`nvme0n3` run `[none]`, and `udev` logs 0 `-EBUSY` errors.
   4. `tools/j616c-gpu-bench.sh` matches baseline TFLOPS/BW with `agx_stats` live under load (`utilisation_status: valid`, `utilisation_samples > 0`, `pstate_status: valid`).
   5. Unplugging AC switches to `balanced` (`schedutil` on all 3 policies) with `power.idle-draw <= 15 W`.
+
+### 9.120 Live `3.1` boot verification and fixing `hardware.drivers` T6041 by-design nodes (2026-12-03)
+
+Allan applied `/home/clempe/build/oms57/apply-oms57-fixes.sh`, rebooted the J616c into **`linux-aurora 7.3.0.aurora1-3.1`** (`7.3.0-1-3.1-ARCH`), and ran `lab test --unattended --dry-run` (plus a second run after re-enabling Bluetooth, which had been manually soft-blocked in the first run):
+
+- **Boot cleanliness (`journalctl -k -b 0 -p err..emerg`):** **0 entries (`-- No entries --`)**.
+  - `apple-dcp 402e00000.dcp: AFK[ep:20]: new service system on channel 1` (`dcp-afk-check.sh`: `PASS`, `system=5 powerlog_service=5 disp0_service=4`, 0 parse errors; OMS-59).
+  - `/sys/class/platform-profile/platform-profile-0`: `name=apple-clpc`, `profile=balanced`, `choices=low-power balanced performance`; `powerprofilesctl` reports `PlatformDriver: platform_profile` across all three profiles (`clpc-platform-profile-check.sh`: `PASS`; OMS-58).
+  - `nvme0n1`: `[kyber]`, `nvme0n2`/`nvme0n3`: `[none]`, `0` `-EBUSY` errors (`nvme-scheduler-check.sh`: `PASS`; OMS-60).
+  - `systemd-growfs`: `0` `crypt_resize()` `EPERM` errors (`growfs-luks-check.sh`: `PASS`; OMS-68).
+  - `modprobe`: `0` `unknown parameter` warnings, runtime notch `card1-eDP-1/notch=shown` (`modprobe-params-check.sh`: `PASS`; OMS-62).
+  - `/proc/cmdline`: `log_buf_len=16M` gone (`wake-edac-pcie-check.sh`: `PASS`; OMS-65).
+  - All 8 host-applied health checks (`clpc-platform-profile`, `dcp-afk`, `wake-edac-pcie`, `battery-power-profile`, `nvme-scheduler`, `growfs-luks`, `modprobe-params`, `j616c-holds`) exit `0` (`PASS`).
+- **Power, thermals, and acoustics on battery:**
+  - `power.idle-draw`: dropped **42.5%** from `16.0 W` avg (`11.6–25.0 W`, `> 15 W` warning) to **`9.2 W`** avg (`8.9–11.2 W`, zero warnings; `9.9 W` avg in the quiet patched run).
+  - `cpu.frequency-scaling`: all three policies (`policy0`, `policy1`, `policy9`) run `schedutil` (`1260`/`1020 MHz` idle) instead of `performance` (`4512`/`2592 MHz`).
+  - `thermal.sensors` & `thermal.fans`: idle `CPU Die Max` dropped from `60.7 °C` to **`47.2 °C`**, and both fans dropped from `1326 / 1428 rpm` to **`0 / 0 rpm`** (silent).
+- **GPU & MLX Vulkan (`tools/j616c-gpu-bench.sh` on `3.1`, captured on battery `balanced`):**
+  - GLES 3.2 FP32 ALU: **`12.393 TFLOPS`** (`95.9%` of `12.93 TFLOPS` peak, up `+7.6%` from `11.522` on `2.3`); Mem BW `366.32 GB/s`.
+  - MLX Vulkan `4096³` (10 iters): **`10.846` FP32** (`+6.5%`), **`11.335` FP16** (`+4.4%`, `95.0%` of `matmad8_agx3` ceiling), **`11.623` BF16 NN** (`+5.8%`), **`6.823` BF16 NT** (`+6.0%`).
+  - Under-load `agx_stats`: `utilisation_status: valid`, `util_device_percent: 99`, `pstate_status: valid`, `pstate: 10`, `achieved_frequency_hz: 1578000000`, `busy_ns: 758175703`, `utilisation_source: firmware-statistics-tag-0x13`, `utilisation_samples: 2`, `agx_stats_healthy: true` (`#3767` + `#3775` verified live on hardware).
+- **Root-causing and fixing the 4th `lab test` failure (`hardware.drivers`, 14 unclaimed nodes):**
+  - On unmodified `lab 0.2.3` with Bluetooth back on (`44 pass, 4 fail, 41 skip`), the 4 failures were `packages.repositories` (OMS-67), `display.notch-strip` (OMS-62), `benchmark.h264-encode` (OMS-63), and `hardware.drivers` (300 claimed, 14 unclaimed).
+  - Inspecting all 14 unclaimed nodes against Linux 7.3 kernel source proved all 14 are intentionally unbound by design:
+    1. `apple,t6041-cluster-pwrgate` (1 node, `/power-gate@50282c000`, compatible `apple,cluster-pwrgate`): initialized via `early_initcall(apple_cluster_pwrgate_init)` in `drivers/soc/apple/apple-cluster-pwrgate.c` (`CONFIG_APPLE_CLUSTER_PWRGATE=y`, explicitly unclaimed because registers are shared with sleep code).
+    2. `apple,t6041-display-power` (2 nodes, `/display-power@502800000` and `/display-power@5048a9c14`): consumed via `of_parse_phandle(..., "apple,display-power", 0)` in `drivers/gpu/drm/apple/dcp.c` for host-driven T6041 suspend-to-RAM.
+    3. `cache` (3 nodes, `/l2-cache-cluster0..2`): ARM64 L2 cache descriptor nodes at DT root (outside `/cpus`), consumed by `drivers/base/cacheinfo.c`.
+    4. `apple,t6041-pmgr-pwrstate` (8 nodes, `dcs_24`..`dcs_31`, all carrying `apple,auto-managed` without `apple,always-on`): fused-off DRAM channels on the 36 GiB / 384-bit binned J616c die, where `apple_pmgr_ps_probe()` (`drivers/pmdomain/apple/pmgr-pwrstate.c:1063-1071`) returns `-ENODEV` (`auto-managed domain %s is off at boot, skipping`).
+  - Added `patches/omarchy-m-test-hardware-drivers-t6041.patch` against `omacom/omarchy-maclab` `d868832` (updating `cli/omarchy_m_test/inventory.py` and `cli/tests/test_inventory.py`), verified cleanly standalone (`974/974` CLI tests) and stacked forward and reverse with all six earlier `omarchy-m-test` patches (`1,009/1,009` CLI tests, `check_boundary.py` clean, zero golden diff).
+  - Running the full 7-patch `omarchy-m-test --unattended --dry-run` quietly on `7.3.0-1-3.1-ARCH` flipped **all 4 original failures + `gpu.mlx` to `PASS`** (**49 pass, 1 fail, 39 skip**): `packages.repositories` `PASS`, `hardware.drivers` `PASS` (`300 claimed, 19 by design, 0 unclaimed`), `display.notch-strip` `PASS`, `benchmark.h264-encode` `PASS` (`197 fps`), `gpu.mlx` `PASS` (`Device(gpu, 0)`, sum `2097152`), `network.bluetooth` `PASS`, `power.idle-draw` `PASS` (`9.9 W`). The lone remaining fail is `input.auto-keyboard-light` (`omarchy-brightness-keyboard-auto isn't installed`), exposed by OMS-66's `apple::kbd_backlight` discovery fix and awaiting OMS-66's `omacom/omarchy` PR.

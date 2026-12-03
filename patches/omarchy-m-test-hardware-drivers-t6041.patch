@@ -1,0 +1,155 @@
+diff --git a/cli/omarchy_m_test/inventory.py b/cli/omarchy_m_test/inventory.py
+index ebfc6e9..6ac8689 100644
+--- a/cli/omarchy_m_test/inventory.py
++++ b/cli/omarchy_m_test/inventory.py
+@@ -70,11 +70,21 @@ DEFERRED = ["sudo", "-n", "cat", "/sys/kernel/debug/devices_deferred"]
+ SKIPPED_SUBTREES = ("/cpus", "/chosen", "/reserved-memory")
+ # Containers: their children are the hardware; simple-pm-bus binds them only when this is their first compatible.
+ CONTAINERS = frozenset({"simple-bus", "simple-mfd", "simple-pm-bus", "syscon"})
+-# Nodes whose device no driver binds by design (seen unbound on the M1 Pro, 2026-09-27).
+-UNBOUND_BY_DESIGN = frozenset({"apple,cluster-cpufreq", "arm,armv8-timer", "u-boot,sysinfo-smbios"})
+-# Apple's CPU frequency clusters by SoC: newer device trees name only the SoC's own cluster compatible (the
+-# MacBook Neo's t8140) or an older SoC's, without apple,cluster-cpufreq.
+-UNBOUND_BY_DESIGN_PATTERN = re.compile(r"apple,t[0-9]{4}-cluster-cpufreq")
++# Nodes whose device no driver binds by design (seen unbound on the M1 Pro, 2026-09-27;
++# expanded for Linux 7.3+ T6041 early-initcall cluster power gates and DT root L2 cache nodes).
++UNBOUND_BY_DESIGN = frozenset({
++    "apple,cluster-cpufreq",
++    "apple,cluster-pwrgate",
++    "arm,armv8-timer",
++    "cache",
++    "u-boot,sysinfo-smbios",
++})
++# Apple SoC-specific unbound-by-design nodes: CPU frequency clusters, early-initcall cluster
++# power gates (apple-cluster-pwrgate.c), and phandle-consumed DCP display-power descriptors.
++UNBOUND_BY_DESIGN_PATTERN = re.compile(r"apple,t[0-9]{4}-(cluster-cpufreq|cluster-pwrgate|display-power)")
++# PMGR power-state domains that return -ENODEV by design when apple,auto-managed is set and
++# the domain is fused off at boot (e.g. inactive DRAM channels on binned SoCs).
++AUTO_MANAGED_PMGR = frozenset({"apple,t8103-pmgr-pwrstate", "apple,pmgr-pwrstate"})
+ # Compatible -> the kernel option whose module drives it but loads only on request (no module alias).
+ OPT_IN_DRIVERS = {"apple,sep": "CONFIG_APPLE_SEP"}
+ 
+@@ -111,6 +121,7 @@ class Node:
+     driver: str  # bound, unbound or none
+     opt_in: bool = False  # its driver is a module the running kernel loads only on request (OPT_IN_DRIVERS)
+     deferred: str = ""  # why its device is still waiting for its driver (devices_deferred), if the kernel says
++    by_design: bool = False  # unbound by design via DT property (e.g. fused-off apple,auto-managed PMGR domain)
+ 
+     @property
+     def type(self) -> str:
+@@ -127,7 +138,7 @@ class Node:
+ 
+     @property
+     def unbound_by_design(self) -> bool:
+-        return bool(UNBOUND_BY_DESIGN.intersection(self.compatibles)) or any(
++        return self.by_design or bool(UNBOUND_BY_DESIGN.intersection(self.compatibles)) or any(
+             UNBOUND_BY_DESIGN_PATTERN.fullmatch(compatible) for compatible in self.compatibles)
+ 
+ 
+@@ -351,11 +362,33 @@ def _nodes(host: Host) -> tuple[list[Node] | None, str, set[str], bool]:
+     for path, compatibles in compatible.items():
+         if path == "/" or not compatibles or any(path == s or path.startswith(s + "/") for s in SKIPPED_SUBTREES):
+             continue
++        node_status = status.get(path, "okay")
+         driver = "none" if path not in claimed else ("bound" if claimed[path] else "unbound")
+-        nodes.append(Node(compatibles, status.get(path, "okay"), driver, deferred=deferred_at.get(path, "") if driver == "unbound" else ""))
++        deferred = deferred_at.get(path, "") if driver == "unbound" else ""
++        by_design = (
++            node_status == "okay"
++            and driver == "unbound"
++            and not deferred
++            and bool(AUTO_MANAGED_PMGR.intersection(compatibles))
++            and _is_auto_managed_off(host, path)
++        )
++        nodes.append(Node(compatibles, node_status, driver, deferred=deferred, by_design=by_design))
+     return nodes, "", names, deferrals_read
+ 
+ 
++def _is_auto_managed_off(host: Host, path: str) -> bool:
++    """True when an unbound PMGR power-state node is apple,auto-managed (and not apple,always-on).
++
++    apple-pmgr-pwrstate intentionally returns -ENODEV for auto-managed domains that are off
++    at boot (fused-off DRAM channels on binned SoCs), unless apple,always-on is also set.
++    """
++    try:
++        props = set(host.regular_files(f"{DT_BASE}{path}"))
++    except OSError:
++        return False
++    return "apple,auto-managed" in props and "apple,always-on" not in props
++
++
+ def _status(values: list[str]) -> str:
+     value = (values[0] if values else "okay").strip().lower()
+     if value in ("okay", "ok"):
+diff --git a/cli/tests/test_inventory.py b/cli/tests/test_inventory.py
+index 1e55a7a..f71d83b 100644
+--- a/cli/tests/test_inventory.py
++++ b/cli/tests/test_inventory.py
+@@ -151,12 +151,63 @@ class GoldenInventoryTest(unittest.TestCase):
+     def test_soc_specific_cpu_frequency_clusters_are_unbound_by_design(self):
+         # The MacBook Neo's device tree names only apple,t8140-cluster-cpufreq; the M3 names t8112's.
+         from omarchy_m_test.inventory import Node
+-        for compatibles in (("apple,t8140-cluster-cpufreq",), ("apple,t8122-cluster-cpufreq", "apple,t8112-cluster-cpufreq")):
+-            node = Node(compatibles, "okay", "unbound")
+-            self.assertTrue(node.unbound_by_design)
+-            self.assertFalse(node.unclaimed)
++        for compatibles in (
++            ("apple,t8140-cluster-cpufreq",),
++            ("apple,t8122-cluster-cpufreq", "apple,t8112-cluster-cpufreq"),
++            ("apple,t6041-cluster-pwrgate", "apple,cluster-pwrgate"),
++            ("apple,t6041-cluster-pwrgate",),
++            ("apple,t6041-display-power",),
++            ("apple,t6040-display-power",),
++            ("cache",),
++        ):
++            with self.subTest(compatibles=compatibles):
++                node = Node(compatibles, "okay", "unbound")
++                self.assertTrue(node.unbound_by_design)
++                self.assertFalse(node.unclaimed)
+         self.assertTrue(Node(("apple,t8140-dart",), "okay", "unbound").unclaimed)
+ 
++    def test_fused_off_auto_managed_pmgr_domains_are_unbound_by_design(self):
++        # On binned SoCs (e.g. 36 GiB J616c), fused-off DRAM channels carry apple,auto-managed
++        # and apple-pmgr-pwrstate intentionally returns -ENODEV; always-on, deferred, or plain
++        # unbound PMGR domains must still report as unclaimed.
++        rec = copy.deepcopy(M2_MAX)
++        rec = edit(rec, NODE_PROPERTIES, lambda s: s + (
++            f"{DT}/power-gate@50282c000/compatible:apple,t6041-cluster-pwrgate\0apple,cluster-pwrgate\0\n"
++            f"{DT}/display-power@502800000/compatible:apple,t6041-display-power\0\n"
++            f"{DT}/l2-cache-cluster0/compatible:cache\0\n"
++            f"{DT}/pmgr@502280000/power-controller@340/compatible:apple,t6041-pmgr-pwrstate\0apple,t8103-pmgr-pwrstate\0\n"
++            f"{DT}/pmgr@502280000/power-controller@348/compatible:apple,t6041-pmgr-pwrstate\0apple,t8103-pmgr-pwrstate\0\n"
++            f"{DT}/pmgr@502280000/power-controller@350/compatible:apple,t6041-pmgr-pwrstate\0apple,t8103-pmgr-pwrstate\0\n"
++            f"{DT}/pmgr@502280000/power-controller@358/compatible:apple,t6041-pmgr-pwrstate\0apple,t8103-pmgr-pwrstate\0\n"
++        ))
++        rec = edit(rec, DEVICES, lambda s: s + (
++            "/sys/devices/platform/50282c000.power-gate/uevent:OF_FULLNAME=/power-gate@50282c000\n"
++            "/sys/devices/platform/502800000.display-power/uevent:OF_FULLNAME=/display-power@502800000\n"
++            "/sys/devices/platform/l2-cache-cluster0/uevent:OF_FULLNAME=/l2-cache-cluster0\n"
++            "/sys/devices/platform/502280000.pmgr/502280000.pmgr:power-controller@340/uevent:OF_FULLNAME=/pmgr@502280000/power-controller@340\n"
++            "/sys/devices/platform/502280000.pmgr/502280000.pmgr:power-controller@348/uevent:OF_FULLNAME=/pmgr@502280000/power-controller@348\n"
++            "/sys/devices/platform/502280000.pmgr/502280000.pmgr:power-controller@350/uevent:OF_FULLNAME=/pmgr@502280000/power-controller@350\n"
++            "/sys/devices/platform/502280000.pmgr/502280000.pmgr:power-controller@358/uevent:OF_FULLNAME=/pmgr@502280000/power-controller@358\n"
++        ))
++        rec.setdefault("regular_files", {}).update({
++            f"{DT}/pmgr@502280000/power-controller@340": ["compatible", "apple,auto-managed", "label", "reg"],
++            f"{DT}/pmgr@502280000/power-controller@348": ["compatible", "apple,auto-managed", "apple,always-on", "label", "reg"],
++            f"{DT}/pmgr@502280000/power-controller@350": ["compatible", "label", "reg"],
++            f"{DT}/pmgr@502280000/power-controller@358": ["compatible", "apple,auto-managed", "label", "reg"],
++        })
++        answer(rec, inventory.DEFERRED, stdout="502280000.pmgr:power-controller@358\tplatform: wait for supplier foo\n", returncode=0)
++
++        _, _, report = run(rec)
++
++        unclaimed = {e["compatible"]: e for e in report["inventory"]["unclaimed"]}
++        self.assertNotIn("apple,t6041-cluster-pwrgate", unclaimed)
++        self.assertNotIn("apple,t6041-display-power", unclaimed)
++        self.assertNotIn("cache", unclaimed)
++        # @340 is fused-off auto-managed (unbound by design); @348 (always-on), @350 (not auto-managed),
++        # and @358 (deferred) must all stay unclaimed (count == 3).
++        self.assertEqual(unclaimed["apple,t6041-pmgr-pwrstate"]["count"], 3)
++        self.assertEqual(errors(SCHEMA, report), [])
++
+     def test_the_sep_is_unclaimed_only_when_the_kernel_has_no_on_request_module_for_it(self):
+         # apple-sep has no module alias: Omarchy loads it when Touch ID is turned on (the Touch ID section checks it).
+         from omarchy_m_test.inventory import Node, _mark_opt_in, _state
