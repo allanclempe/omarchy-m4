@@ -3420,3 +3420,74 @@ Task: **OMS-66** (Clocktopus Goal G-20).
      - Live on the J616c (`2026-12-03`): `bash tools/als-kbd-backlight-check.sh` exits `1` (`als: PASS` on `aop-sensors-als` `1.330559` lux -> `expected_kbd_pct=100%`, `kbd_led: PASS` on `apple::kbd_backlight` `0/255` `naming=prefixed`, `auto_bin: FAIL`, `auto_service: FAIL`, `manual_handoff: INFO`, `iio_sensor_proxy: INFO`); `bash tools/als-kbd-backlight-check.sh --hardware-only` exits `0`.
 - **Host verification once `omacom/omarchy#14557` lands:**
   - Run `bash tools/als-kbd-backlight-check.sh --require-manual-handoff` and confirm `result: PASS (0 issues)`, `omarchy-brightness-keyboard-auto.service` `active (running)`, covering the notch lights `apple::kbd_backlight`, and shining light dims it to `0/255`.
+
+### 9.114 Hardware H.264 encode benchmark omits `-pix_fmt nv12` in `omarchy-m-test` (2026-12-03)
+
+Task: **OMS-63** (Clocktopus Goal G-20).
+
+- **Baseline failure on J616c (`linux-aurora 7.3.0.aurora1-2.3`, `ffmpeg 2:9.1-2`, `omarchy-m-test 0.2.0`):**
+  - In `lab-before-system.json` (`lab test --unattended --dry-run`), `benchmark.h264-encode` failed despite `apple-ave` probing cleanly:
+    - `status`: `fail`, `classification.outcome`: `not-in-asahi` (`feature: video-encoder`).
+    - `evidence`: `["encoder device: apple-ave", "hardware encode failed (Conversion failed!)"]`.
+  - Reproducing `omarchy_m_test/engines.py`'s exact `ENCODE_ARGV` (`ffmpeg -nostdin -hide_banner -benchmark -f lavfi -i testsrc2=size=1920x1080:rate=30 -t 5 -c:v h264_v4l2m2m -f null -`) live on `/dev/video12` fails immediately with exit `234` (`(-EINVAL) & 0xff`):
+    - `testsrc2` produces `yuv420p` frames (`Stream #0:0: Video: wrapped_avframe, yuv420p, 1920x1080`).
+    - FFmpeg's `h264_v4l2m2m` opens `/dev/video12` (`driver 'apple-ave' on card 'Apple AVE video encoder' in mplane mode`), requests `output=NV12/yuv420p capture=H264/none`, logs `Encoder requires nv12 pixel format.`, and aborts with `Invalid argument` -> `Conversion failed!` (exit `234`). Because `engines.py`'s `_last_line(done.stderr)` captures only the final stderr line, the report showed only `Conversion failed!`.
+- **Kernel driver pixel-format audit (`drivers/media/platform/apple/ave/ave-v4l2.c` and live `/dev/video12`):**
+  - Live sysfs and `v4l2-ctl -d /dev/video12`:
+    - `/sys/class/video4linux/video12/name = apple-ave`, `/sys/devices/platform/283100000.video-codec`, `DRIVER=apple-ave`, `OF_FULLNAME=/video-codec@283100000`, `OF_COMPATIBLE_0=apple,t6041-ave`.
+    - `VIDIOC_ENUM_FMT` OUTPUT_MPLANE: `NV12` (`Y/UV 4:2:0`), `P010` (`10-bit Y/UV 4:2:0`).
+    - `VIDIOC_ENUM_FMT` CAPTURE_MPLANE: `H264`, `HEVC`.
+  - In `drivers/media/platform/apple/ave/ave-v4l2.c`:
+    - `ave_coded_fmts[] = { V4L2_PIX_FMT_H264, V4L2_PIX_FMT_HEVC }`, `ave_raw_fmts[] = { V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_P010 }`.
+    - `ave_raw_fmt_ok()` (lines 95–101) accepts `V4L2_PIX_FMT_NV12` for both H.264 and HEVC, and `V4L2_PIX_FMT_P010` only for HEVC Main 10 when `ave_main10_supported(ave)` holds (H.264 has no 10-bit profile in `apple-ave`). Neither `V4L2_PIX_FMT_YUV420` (`yuv420p`) nor 2-buffer `V4L2_PIX_FMT_NV12M` is accepted (`ave_fill_raw()` uses `num_planes = 1` contiguous Y + interleaved CbCr with 64-byte stride alignment).
+    - When a client requests an unsupported raw format on `VIDIOC_TRY_FMT` / `VIDIOC_S_FMT`, `ave_fill_raw()` (lines 127–128) coerces `f->pixelformat = V4L2_PIX_FMT_NV12`. Because FFmpeg's generic `v4l2_m2m_enc` wrapper does not restrict its static pixel-format list to `nv12`, FFmpeg passes `testsrc2`'s `yuv420p` directly to `v4l2_m2m_enc` without auto-inserting `format=nv12`, then rejects the driver's `NV12` response at encoder open.
+    - `ave-mctf-v4l2.c` (`ave_mctf_formats[]`) likewise accepts only `V4L2_PIX_FMT_NV12` and `V4L2_PIX_FMT_APPLE_L8V0`.
+    - Live check of `hevc_v4l2m2m` on `/dev/video12` confirmed the identical failure without `-pix_fmt nv12` (exit `234`, `Encoder requires nv12 pixel format.`) and clean pass with `-pix_fmt nv12` (`150` frames in `0.754 s`, `~199 fps`).
+- **Audit of `omacom/omarchy-maclab` (`main` `d868832dff392154180678f827ac497d38e3ad7f`, v0.2.3, moved from `maralcbr/omarchy-m-testing`):**
+  - Installed `~/.local/share/omarchy-m-test/omarchy_m_test/engines.py` (`0.2.0`) is byte-identical to upstream `cli/omarchy_m_test/engines.py` (`d868832`).
+  - Checked every `ffmpeg` invocation across `omacom/omarchy-maclab`:
+    - `cli/omarchy_m_test/engines.py` (`ENCODE_ARGV`, `benchmark.h264-encode`) is the **only** `v4l2m2m` / hardware video encoder command in the repository. No `hevc_v4l2m2m` or AV1 hardware encode check exists yet.
+    - `cli/omarchy_m_test/benchmarks.py` (`clip_argv`, `benchmark.{h264,hevc}-decode`) software-encodes input clips with `libx264`/`libx265` and explicit `-pix_fmt yuv420p` for VA-API decode.
+    - `cli/omarchy_m_test/video.py` / `testcard/video-card.sh` (`video.{h264,hevc}-on-screen`) software-encodes colour bars (`format=yuv420p`) for `mpv` VA-API decode (both pass on J616c).
+    - `cli/omarchy_m_test/camera.py` (`camera.frames`) reads `nv12` frames from `/dev/video0` (`apple-isp`) to `-f null -` (passes on J616c).
+  - All recorded corpus/golden fixtures (`cli/tests/corpus/*`, `cli/tests/recordings/*`) have `engines` with `"observed": false` (predating this check), so changing `ENCODE_ARGV` breaks zero recordings. `SUITE = 1` stays unchanged: it is shared with `benchmark.ane`, and `hwread.py` (`_ENCODER = re.compile(r"apple-ave|\bave\b")`) only invokes `benchmark.h264-encode` on `apple-ave`, where it could not produce a passing score prior to this fix.
+- **Deliverables & verification:**
+  1. `patches/omarchy-m-test-h264-encode-nv12.patch` against `omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f` (upstream PR target: **`omacom/omarchy-maclab` `main`**):
+     - Adds `"-pix_fmt", "nv12"` to `ENCODE_ARGV` in `cli/omarchy_m_test/engines.py` (right after `"-c:v", "h264_v4l2m2m"`, matching `benchmarks.py:156`'s option order) with a 1-line comment explaining `apple-ave`'s NV12 requirement.
+     - Adds 3 regression tests in `cli/tests/test_engines.py` (`EncodeTest`): asserting `-pix_fmt nv12` appears after `-i` alongside `-c:v h264_v4l2m2m`, validating a realistic `apple-ave` run against the report score schema, and checking exit `234` pixel-format rejection.
+     - Verified on pristine `d868832`: applies cleanly standalone, stacks cleanly in both orders with `patches/omarchy-m-test-display-notch-strip.patch` (OMS-62) and `patches/omarchy-m-test-kbd-backlight-name.patch` (OMS-66), and its `engines.py` hunk applies cleanly to installed `omarchy-m-test 0.2.0`.
+     - Passes `cli/scripts/check_boundary.py` (`host boundary ok (56 files)`), `42/42` `tests.test_engines`, `976/976` full `cli` unit tests standalone (`5` skipped), and `987/987` full `cli` unit tests with all three patches stacked (`5` skipped).
+  2. Live J616c end-to-end verification (read-only on host; temp bitstream written only under `/tmp` and deleted immediately):
+     - Patched `engines.run(ctx)` via `RealHost` on J616c: `benchmark.h264-encode` returned `status: "pass"`, `classification.outcome: "works"`, `evidence: ["encoder device: apple-ave", "150 frames of 1080p H.264 in 0.70 s: 213 fps"]`, `score: {"value": 213, "unit": "fps", "tool": "ffmpeg h264_v4l2m2m", "suite": 1}`.
+     - Bitstream verification (`ffmpeg -c:v h264_v4l2m2m -pix_fmt nv12 -f h264` + `ffprobe` + `ffmpeg -v error` decode): `codec_name=h264`, `profile=Main`, `1920x1080`, `nb_read_frames=150` (`675 KiB`), `0` decode errors.
+  3. Added read-only `tools/ave-encode-check.sh` and 48 host unit tests in `tools/tests/ave-encode-check-test.sh`:
+     - Checks `apple-ave` V4L2 device presence and `v4l2-ctl` output/capture formats (`NV12,P010` / `H264,HEVC`), `ffmpeg -h encoder=h264_v4l2m2m`, live `nv12` encode (with optional `--verify-bitstream` `ffprobe` + decode check and `--no-live-encode` dry mode), and `omarchy_m_test/engines.py` `ENCODE_ARGV` for `-pix_fmt nv12`.
+     - Live on J616c (`2026-12-03`): default `bash tools/ave-encode-check.sh` exits `1` (`ave_device: PASS`, `ffmpeg_encoder: PASS`, `nv12_encode: PASS` `30/30` frames `178 fps`, `engines_py: FAIL` on unpatched `~/.local/share/omarchy-m-test/omarchy_m_test/engines.py`); `--hardware-only --verify-bitstream` exits `0` (`h264:Main:1920x1080:30frames:0err`); against the patched `engines.py` with `--verify-bitstream --require-engines-fix --seconds 5` exits `0` (`150/150` frames, `0.710 s`, `211 fps`, `h264:Main:1920x1080:150frames:0err`).
+- **Host trial & undo for Allan (OMS-57 — not run here):**
+  - After `omacom/omarchy-maclab` merges the PR and cuts a release, upgrade `omarchy-m-test` normally; to try locally beforehand without `sudo`:
+    ```bash
+    # Read-only pre-check
+    bash tools/ave-encode-check.sh || true
+
+    # Backup installed engines.py and apply only the engines.py hunk
+    cp -a ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py \
+      ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py.oms63-bak
+    python3 -c '
+    import os
+    p = os.path.expanduser("~/.local/share/omarchy-m-test/omarchy_m_test/engines.py")
+    s = open(p).read()
+    old = "\"-c:v\", \"h264_v4l2m2m\", \"-f\", \"null\", \"-\"]"
+    new = "\"-c:v\", \"h264_v4l2m2m\", \"-pix_fmt\", \"nv12\", \"-f\", \"null\", \"-\"]"
+    assert old in s
+    open(p, "w").write(s.replace(old, new, 1))
+    '
+
+    # Verify with ave-encode-check.sh and omarchy-m-test
+    bash tools/ave-encode-check.sh --verify-bitstream --require-engines-fix --seconds 5
+    ```
+  - Expected output: `bash tools/ave-encode-check.sh --verify-bitstream --require-engines-fix --seconds 5` exits `0` (`result: PASS (0 issues)`), and `benchmark.h264-encode` passes in `omarchy-m-test` / `lab test --unattended --dry-run` (~200+ fps on `apple-ave`).
+  - **Undo:**
+    ```bash
+    mv -f ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py.oms63-bak \
+      ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py
+    ```
