@@ -2703,9 +2703,10 @@ Task: **OMS-63** (Clocktopus Goal G-20).
   sudo install -Dm644 tools/image/60-j616c-plymouth-handoff.conf /etc/systemd/system/plymouth-quit.service.d/60-j616c-plymouth-handoff.conf
 
   # 4. Dry-run and apply the Omarchy consumer hunks via a temporary staging tree (default -p1)
-  # Expected: git apply --check -v prints "Checking patch ... cleanly." for all 4 files
-  # (bin/omarchy-launch-shell, default/uwsm/env.d/10-omarchy, default/splash/greeter,
-  # default/hypr/looknfeel.lua); mkinitcpio -P reports
+  # Expected: the --check -v run prints 6 "Skipped patch" lines and "Checking patch <file>..."
+  # for the 4 files (bin/omarchy-launch-shell, default/uwsm/env.d/10-omarchy,
+  # default/splash/greeter, default/hypr/looknfeel.lua), exit 0; the apply -v run adds
+  # "Applied patch <file> cleanly." for each of the 4; mkinitcpio -P reports
   # "Running build hook: [j616c-plymouth-wait-drm]" and "Image generation successful".
   stage=$(mktemp -d)
   install -Dm755 /usr/bin/omarchy-launch-shell "$stage/bin/omarchy-launch-shell"
