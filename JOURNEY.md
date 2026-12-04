@@ -2656,3 +2656,78 @@ Task: **OMS-63** (Clocktopus Goal G-20).
     base=~/.local/share/omarchy-m-test/omarchy_m_test
     mv -f "$base/compute.py.oms71-bak" "$base/compute.py"
     ```
+
+### 9.121 `s2idle` by default: what `SEP SLEEP` asks of xART, both modes' drain, and the SD card on a `deep` wake (OMS-73, OMS-53, 2026-12-04 to 2026-12-05)
+- **Why:** since aurora-silicon/linux#3670 a T6041 `deep` sleep is refused when no SEP sleep request is
+  registered (9.98, 9.99). `apple-sep` loads only once the owner turns Touch ID on, and loading it
+  always opens the shared xART store writable since aurora-silicon/linux#2591 (`xart_writes=0` is gone).
+  So on an install without Touch ID a lid close leaves the Mac awake. These runs settle what `s2idle`
+  costs and what `deep` touches, before the image picks a default.
+- **The Mac:** `linux-aurora 7.3.0.aurora1-3.1` (aurora-silicon/linux `db6da782` plus two carries,
+  built on the Mac under OMS-57; the derivation on `main` still pins `2.3`), Touch ID on, `xart_guard=1`
+  from omarchy-mac's options file, all on battery.
+- **`SEP SLEEP` and xART (`apple_sep xarm_trace=1`, a one-boot drop-in, since removed):** the trace logs
+  each xART op the enclave asks for, by opcode and length, without payloads.
+  - Two `deep` sleeps (11:58:06 to 12:02:01, 12:23:32 to 12:27:08) and three `s2idle` sleeps: **no xART op**
+    between `PM: suspend entry` and the wake, in either mode. The kernel's own `SEP SLEEP` path is a
+    control-endpoint message and writes nothing there either (`sep.rs`, `sleep_request()`).
+  - Each finger unlock asks for four root-record writes (`op 0x01`, 1447 bytes each, status 0), for
+    the template update and the lockout record, sleep or not. They go to the shared root records:
+    `xart_guard=1` allows them, only `xart_guard=2` refuses them. `xart_guard_refusals 0`,
+    `xarm_failures 0` throughout.
+  - Whether the SEP takes `SEP SLEEP` with no xART attached can't be tried on 7.3: the driver has no
+    attach without it.
+- **The guard's default:** `profile.rs` gives T6041 T6040's `xart_guard: 1` (`..T6040`), at aurora-silicon
+  main `bd3112c5` and in `3.1`'s `db6da782`. Not read on hardware without omarchy-mac's `xart_guard=1`:
+  the `-40` kernel ran it at 0 (9.75), and a boot with the guard at 0 would run Touch ID's restore unguarded.
+- **`s2idle` wakes clean:** 12:04:55 to 12:11:45, and 8 h 02 min overnight (23:28:01 to 07:30:35). Display,
+  Touch ID (finger unlock), Wi-Fi, Bluetooth (headphones reconnected on their own) and the SD card (stayed
+  mounted; a direct read after the wake) all came back. The PCIe links stay up, so nothing retrains. The
+  enclave isn't told to sleep in `s2idle` (no "back from its sleep request"), so it stays powered.
+- **`deep` drops the SD card:** with the card mounted, the wake at 12:27:08 logged `mmc0: card 1234 removed`,
+  udisks cleaned up the mount (`FAT-fs: unable to read boot sector to mark fs as dirty`), and 1.1 s later
+  the card was found again and remounted with `Volume was not properly unmounted`. A 64 MiB direct read then
+  ran at 17.3 MB/s. Bluetooth came back (`hci0: firmware booted again after the sleep`), as it has since
+  `2.1` (OMS-65, PR #41). Anything not yet flushed to a mounted card is lost across a `deep` sleep.
+- **`event-log source 9` is `deep`-only:** it fired after the first `deep` wake of the 2026-12-04 boot until
+  `apple_soc_edac` masked IRQ 249 after eight retries; later wakes that boot prove nothing. On a fresh boot
+  (07:38:29) with `s2idle` set before any sleep, a 7-minute `s2idle` sleep (07:39:43 to 07:47:01) left the
+  count at 0. So it belongs to the `deep` commit and wake path, which fits OMS-65's ClkGen mux suspect (PR #41): `t6041-sleep.c` writes the ClkGen SOC mux words, which `sleep-t6040.h` says the PMGR drops and reports through the event log.
+- **Drain**, from upower's history (energy-based percent; the gauge lags a minute or two after a wake, so
+  each wake level is taken from the readings a few minutes later, at the awake rate):
+
+  | Sleep | Window | Level | Rate |
+  | --- | --- | --- | --- |
+  | `deep` | 12-03 22:44:36 to 12-04 11:25:38 (12 h 41 min) | 85.21% to about 84.3% | about 0.07 %/h |
+  | `s2idle` | 12-04 23:28:01 to 12-05 07:30:35 (8 h 02 min) | about 79.3% to 69.7% | about 1.2 %/h |
+  | `s2idle` | 12-04 16:58:32 to 18:34:07 (1 h 36 min) | 29.8% to about 27.6–28.3% | 0.9 to 1.4 %/h |
+
+  `s2idle` draws about 17 times what `deep` does: about 3½ days asleep from full, against weeks.
+- **The default:** `s2idle` until `deep` needs no opt-in and wakes clean (no `event-log source 9`, the SD
+  card kept). The kernel parameter rather than systemd's `MemorySleepMode`, so `/sys/power/mem_sleep` reads
+  `[s2idle]` from boot for every tool that checks it (`omarchy-hibernation-setup`, `omarchy-debug`, the sleep
+  stats hook).
+- **Where the parameter goes:** on Apple Macs `/etc/default/grub` is the one command-line source:
+  omarchy-mac-boot's `omarchy-mac-limine-cmdline` (the `20-omarchy-mac-cmdline` pre-hook) writes Limine's
+  `KERNEL_CMDLINE[default]` from `GRUB_CMDLINE_LINUX` and `_DEFAULT` with `=`, so `/etc/limine-entry-tool.d`
+  drop-ins never reach the kernel. The running line has neither `initramfs_async=0` nor
+  `systemd.tty.term.console=dumb` from `omarchy-defaults.conf`. `omarchy-boot-cmdline set` writes only
+  there, as does Omarchy's N1x migration for its own `mem_sleep_default=s2idle`. The flows that rewrite the grub line
+  (`grub-console.sh`, `provision.sh`'s re-key, `factory-reset.sh`) edit words in place and keep the rest.
+- **In the build:** `tools/grub-cmdline-word` adds `mem_sleep_default=s2idle` to `GRUB_CMDLINE_LINUX`
+  unless either variable already sets it (an owner's choice wins); `derive-j616c-image` runs it before
+  any package install rebuilds the UKI, and checks the UKI's command line carries it. Test:
+  `tools/tests/grub-cmdline-word-test.sh` (17 cases). On a copy of the Mac's `/etc/default/grub`, the Mac's
+  own `omarchy-mac-limine-cmdline` gives `… user4k=on rd.luks.name=… mem_sleep_default=s2idle quiet splash …`.
+  The derivation has not been run with it yet (it needs macOS).
+- **An owner who wants `deep`** (Touch ID on): `echo deep | sudo tee /sys/power/mem_sleep` for one boot,
+  or, to keep it, replace `mem_sleep_default=s2idle` with `mem_sleep_default=deep` in `/etc/default/grub`'s
+  `GRUB_CMDLINE_LINUX` and run `sudo omarchy-mac-boot-update` (the kernel takes the last value, so adding
+  `deep` before the image's `s2idle` changes nothing).
+  Without Touch ID the kernel refuses `deep` and the Mac stays awake.
+- **Open:**
+  - `omarchy-boot-cmdline` and other `limine-entry-tool.d` drop-ins don't reach the kernel on Apple Macs,
+    which would also leave `omarchy-hibernation-setup`'s `resume=` off the line. For omarchy-mac-boot.
+  - `event-log source 9` and the SD card drop on a `deep` wake (OMS-65).
+  - The image's default goes once `deep` needs no Touch ID opt-in (or `apple-sep` loads by default) and
+    wakes clean: no `event-log source 9`, a mounted SD card kept.
