@@ -2656,3 +2656,47 @@ Task: **OMS-63** (Clocktopus Goal G-20).
     base=~/.local/share/omarchy-m-test/omarchy_m_test
     mv -f "$base/compute.py.oms71-bak" "$base/compute.py"
     ```
+
+
+### 9.118 Seamless Plymouth boot splash and handoff on Apple Silicon (OMS-74, 2026-12-05)
+
+- **Symptom on J616c (`omarchy-dev 4.6.0.r8775`, `greetd`, `plymouth 26.134.222-3`):** cold boot showed a low-res Omarchy logo first, then a black screen as `apple-drm`/`apple-dcp` took over, then a crisp LUKS unlock prompt and scrolling progress bar, then the bar disappeared and a second chunky Omarchy logo and loading bar started from zero before the desktop appeared.
+- **Root cause (verified from `journalctl -b` and installed `/usr/share/omarchy`):**
+  1. `omacom/omarchy#20404` replaced Plymouth with `omarchy-splash` only in x86's busybox initramfs; Apple Silicon's systemd initramfs keeps Plymouth (`/etc/mkinitcpio.conf.d/00-omarchy-hooks.conf`).
+  2. At early boot (`07:38:30`), `plymouth-start.service` starts with `ShowDelay=0` while `simpledrm` (`fb0: simpledrmdrmfb`, `3456×2234`, no physical dimensions) is still active, <1 s before `apple-drm` binds `402e00000.dcp`, removes `simpledrm`, and runs `set_digital_out_mode "3456x2160"` (`07:38:31`), causing the initial low-res logo and black-screen modeset gap before Plymouth reopens on `appledrmfb`.
+  3. After LUKS unlock (`07:38:44`), `plymouth-quit.service` runs plain `plymouth quit` (without `--retain-splash`), leaving no `/run/omarchy-splash-hold/adopt`, `/run/omarchy-splash-progress`, or `AQ_SPLASH_ADOPT=1`. `greetd` then starts Hyprland → `omarchy-launch-shell` → `shell/startup-cover.qml`, which draws a second Omarchy logo (`default/splash/ui/Logo.qml`, 81×19 pixel grid) and a second progress bar starting from 0% until `omarchy-shell` sends `reveal`.
+- **Fix (settled design: keep Plymouth in the systemd initramfs, wait for `apple-drm`, retain Plymouth's frame across `greetd` → Hyprland, and skip the duplicate `startup-cover.qml` on first login):**
+  - `patches/omarchy-mac-boot-plymouth-wait-drm.patch` (against `omacom/omarchy-mac-pkgs` `main` `072fae3`): adds `omarchy-mac-plymouth-wait-drm` + `plymouth-start.service.d/10-omarchy-mac-wait-drm.conf` staged into the initramfs by `omarchy-mac-encrypt`, waiting up to 3 s for `apple-drm` / `appledrmfb` before `plymouthd` starts (skips off Apple Silicon and on `nomodeset`, never blocks boot on timeout). Passes `mac-plymouth-wait-drm-test.sh`, `.github/scripts/check-scope`, and `.github/scripts/check-architecture-gates`.
+  - `patches/omarchy-plymouth-handoff.patch` (against `omacom/omarchy` `quattro` `851c554`): adds `default/splash/plymouth-quit` + `plymouth-quit.service.d/10-omarchy-plymouth-handoff.conf` (`plymouth quit --retain-splash` + `/run/omarchy-plymouth-handoff` on graphical boots only; plain `plymouth quit` on console, rescue, and `omarchy-provision-owner` boots), exports `AQ_SPLASH_ADOPT=1` in `default/uwsm/env.d/10-omarchy` and `default/splash/greeter`, clears the marker on `greetd-greeter` `close_session`, sets `misc.startup_hold_layer = "background:omarchy-background"` in `default/hypr/looknfeel.lua` for the Plymouth handoff, skips `startup-cover.qml` once per boot in `bin/omarchy-launch-shell`, updates `docs/boot-splash.md`, and adds `test/shell.d/plymouth-handoff-test.sh`. Passes `plymouth-handoff-test.sh` and `boot-splash-hold-test.sh`.
+  - Image derivation: `tools/derive-j616c-image` installs `tools/image/j616c-plymouth-wait-drm` (with initcpio hook + `mkinitcpio.conf.d/96-j616c-plymouth-wait-drm.conf`) and `tools/image/j616c-plymouth-quit` (`plymouth-quit.service.d/60-j616c-plymouth-handoff.conf`); verified by `tools/tests/plymouth-handoff-test.sh`.
+- **Live trial on the Mac (needs Allan's approval before running; includes backups and undo):**
+  ```bash
+  # 1. Read-only check
+  pacman -Q omarchy-dev omarchy-mac-boot plymouth
+  ls -la /usr/share/omarchy/bin/omarchy-launch-shell /usr/share/omarchy/default/hypr/looknfeel.lua
+
+  # 2. Backup touched files
+  sudo cp -a /usr/share/omarchy/bin/omarchy-launch-shell /usr/share/omarchy/bin/omarchy-launch-shell.oms74-bak
+  sudo cp -a /usr/share/omarchy/default/uwsm/env.d/10-omarchy /usr/share/omarchy/default/uwsm/env.d/10-omarchy.oms74-bak
+  sudo cp -a /usr/share/omarchy/default/splash/greeter /usr/share/omarchy/default/splash/greeter.oms74-bak
+  sudo cp -a /usr/share/omarchy/default/hypr/looknfeel.lua /usr/share/omarchy/default/hypr/looknfeel.lua.oms74-bak
+  sudo cp -a /etc/pam.d/greetd-greeter /etc/pam.d/greetd-greeter.oms74-bak
+
+  # 3. Install helpers, drop-ins, and initramfs hook, then rebuild initramfs
+  sudo install -Dm755 tools/image/j616c-plymouth-wait-drm /usr/local/lib/omarchy-j616c/plymouth-wait-drm
+  sudo install -Dm644 tools/image/60-j616c-plymouth-wait-drm.conf /etc/systemd/system/plymouth-start.service.d/60-j616c-plymouth-wait-drm.conf
+  sudo install -Dm644 tools/image/j616c-plymouth-wait-drm.initcpio /etc/initcpio/install/j616c-plymouth-wait-drm
+  sudo install -Dm644 tools/image/96-j616c-plymouth-wait-drm.conf /etc/mkinitcpio.conf.d/96-j616c-plymouth-wait-drm.conf
+  sudo install -Dm755 tools/image/j616c-plymouth-quit /usr/local/lib/omarchy-j616c/plymouth-quit
+  sudo install -Dm644 tools/image/60-j616c-plymouth-handoff.conf /etc/systemd/system/plymouth-quit.service.d/60-j616c-plymouth-handoff.conf
+  sudo git -C /usr/share/omarchy apply --include='bin/omarchy-launch-shell' --include='default/uwsm/env.d/10-omarchy' --include='default/splash/greeter' --include='default/hypr/looknfeel.lua' "$PWD/patches/omarchy-plymouth-handoff.patch"
+  sudo mkinitcpio -P
+
+  # Undo:
+  # sudo rm -f /usr/local/lib/omarchy-j616c/plymouth-wait-drm /usr/local/lib/omarchy-j616c/plymouth-quit \
+  #   /etc/systemd/system/plymouth-start.service.d/60-j616c-plymouth-wait-drm.conf \
+  #   /etc/systemd/system/plymouth-quit.service.d/60-j616c-plymouth-handoff.conf \
+  #   /etc/initcpio/install/j616c-plymouth-wait-drm /etc/mkinitcpio.conf.d/96-j616c-plymouth-wait-drm.conf
+  # for f in /usr/share/omarchy/bin/omarchy-launch-shell /usr/share/omarchy/default/uwsm/env.d/10-omarchy /usr/share/omarchy/default/splash/greeter /usr/share/omarchy/default/hypr/looknfeel.lua /etc/pam.d/greetd-greeter; do sudo mv -f "$f.oms74-bak" "$f"; done
+  # sudo mkinitcpio -P
+  ```

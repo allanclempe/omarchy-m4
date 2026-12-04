@@ -305,6 +305,26 @@ container() {
   in_chroot pacman -S --noconfirm --needed "${wanted[@]}" >>"$W/pacman.log" 2>&1 ||
     fail "could not install the pinned edge builds (pacman.log)"
 
+  log "boot splash: wait for apple-drm before Plymouth and retain splash across greetd handoff (OMS-74)"
+  install -D -m 0755 /tools/image/j616c-plymouth-wait-drm \
+    "$T/usr/local/lib/omarchy-j616c/plymouth-wait-drm"
+  install -D -m 0644 /tools/image/60-j616c-plymouth-wait-drm.conf \
+    "$T/etc/systemd/system/plymouth-start.service.d/60-j616c-plymouth-wait-drm.conf"
+  install -D -m 0644 /tools/image/j616c-plymouth-wait-drm.initcpio \
+    "$T/etc/initcpio/install/j616c-plymouth-wait-drm"
+  install -D -m 0644 /tools/image/96-j616c-plymouth-wait-drm.conf \
+    "$T/etc/mkinitcpio.conf.d/96-j616c-plymouth-wait-drm.conf"
+  install -D -m 0755 /tools/image/j616c-plymouth-quit \
+    "$T/usr/local/lib/omarchy-j616c/plymouth-quit"
+  install -D -m 0644 /tools/image/60-j616c-plymouth-handoff.conf \
+    "$T/etc/systemd/system/plymouth-quit.service.d/60-j616c-plymouth-handoff.conf"
+  if [[ -f $T/usr/lib/omarchy/initcpio/omarchy-mac-plymouth-wait-drm ]]; then
+    log "note: omarchy-mac-boot now ships omarchy-mac-plymouth-wait-drm; the image's copy can go"
+  fi
+  if [[ -f $T/usr/share/omarchy/default/splash/plymouth-quit ]]; then
+    log "note: omarchy now ships default/splash/plymouth-quit; the image's copy can go"
+  fi
+
   log "installing the PKGS input: the patched kernel, aquamarine and Hyprland, QEMU and userpages"
   in_chroot pacman -Qq qemu-user-static-binfmt >/dev/null 2>&1 ||
     fail "the image has no qemu-user-static-binfmt to replace; recheck OMS-41"

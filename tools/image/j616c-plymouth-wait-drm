@@ -1,0 +1,45 @@
+#!/bin/bash
+# Wait briefly for Apple's native display driver (apple-drm / appledrmfb) to
+# replace simpledrm before Plymouth starts, so early boot skips the low-res
+# simpledrm logo flash and mid-splash DCP modeset blackout. Always exits 0 so
+# a missing driver or nomodeset boot falls back to simpledrm without stalling.
+
+set -uo pipefail
+
+proc=${OMARCHY_PROC_ROOT:-/proc}
+sys=${OMARCHY_SYS_ROOT:-/sys}
+timeout_tenths=${OMARCHY_MAC_PLYMOUTH_WAIT_TENTHS:-30}
+poll_interval=${OMARCHY_MAC_PLYMOUTH_POLL_INTERVAL:-0.1}
+
+[[ -e $proc/device-tree/soc/display-subsystem ]] || exit 0
+
+if [[ -r $proc/cmdline ]]; then
+  read -r cmdline <"$proc/cmdline" || cmdline=""
+  case " $cmdline " in
+    *" nomodeset "*) exit 0 ;;
+  esac
+fi
+
+native_display_ready() {
+  local card driver fb_name
+  for card in "$sys"/class/drm/card[0-9]*; do
+    [[ -e $card ]] || continue
+    [[ ${card##*/} == *-* ]] && continue
+    driver=$(readlink -f "$card/device/driver" 2>/dev/null) || continue
+    [[ ${driver##*/} == "apple-drm" ]] && return 0
+  done
+  if [[ -r $sys/class/graphics/fb0/name ]]; then
+    read -r fb_name <"$sys/class/graphics/fb0/name" || fb_name=""
+    [[ $fb_name == "appledrmfb" ]] && return 0
+  fi
+  return 1
+}
+
+elapsed=0
+while (( elapsed < timeout_tenths )); do
+  native_display_ready && exit 0
+  sleep "$poll_interval"
+  elapsed=$((elapsed + 1))
+done
+
+exit 0

@@ -1,0 +1,47 @@
+#!/bin/bash
+# Quits Plymouth on boot, retaining its last splash frame when handing off to a
+# graphical display manager so Hyprland (greetd or the desktop session) can
+# adopt it without flashing the console or showing a second startup cover.
+# Console, rescue, emergency and first-boot owner setup boots quit Plymouth
+# normally and leave no handoff marker.
+
+set -uo pipefail
+
+handoff=${OMARCHY_PLYMOUTH_HANDOFF_FILE:-/run/omarchy-plymouth-handoff}
+no_desktop=${OMARCHY_NO_DESKTOP_FILE:-/run/omarchy-first-boot/no-desktop}
+plymouth_bin=${OMARCHY_PLYMOUTH_BIN:-/usr/bin/plymouth}
+systemctl_bin=${OMARCHY_SYSTEMCTL_BIN:-/usr/bin/systemctl}
+
+should_retain_splash() {
+  [[ ! -e $no_desktop ]] || return 1
+
+  # First-boot owner provisioning takes tty1 itself and must get a clean console.
+  if "$systemctl_bin" is-active --quiet omarchy-provision-owner.service 2>/dev/null; then
+    return 1
+  fi
+  if "$systemctl_bin" list-jobs --no-legend 2>/dev/null | grep -qw 'omarchy-provision-owner\.service'; then
+    return 1
+  fi
+
+  # Retain only when a graphical display manager is starting or active.
+  if "$systemctl_bin" is-active --quiet display-manager.service 2>/dev/null; then
+    return 0
+  fi
+  if "$systemctl_bin" list-jobs --no-legend 2>/dev/null | grep -qE '\b(display-manager|greetd)\.service\b'; then
+    return 0
+  fi
+  return 1
+}
+
+if should_retain_splash; then
+  "$plymouth_bin" quit --retain-splash
+  status=$?
+  if (( status == 0 )); then
+    install -d -m 0755 "$(dirname "$handoff")" 2>/dev/null || true
+    install -m 0644 /dev/null "$handoff" 2>/dev/null || true
+  fi
+  exit "$status"
+else
+  rm -f "$handoff"
+  exec "$plymouth_bin" quit
+fi

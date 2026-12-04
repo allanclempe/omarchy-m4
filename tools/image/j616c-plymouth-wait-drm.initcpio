@@ -1,0 +1,20 @@
+#!/bin/bash
+# Stages j616c-plymouth-wait-drm into the initramfs when plymouth-start.service
+# is present, unless omarchy-mac-boot already ships its own wait-drm helper.
+
+build() {
+  if [[ -f $BUILDROOT/usr/lib/systemd/system/plymouth-start.service &&
+        ! -f $BUILDROOT/usr/lib/omarchy/initcpio/omarchy-mac-plymouth-wait-drm ]]; then
+    add_file /usr/local/lib/omarchy-j616c/plymouth-wait-drm \
+      /usr/local/lib/omarchy-j616c/plymouth-wait-drm 755
+    add_file /etc/systemd/system/plymouth-start.service.d/60-j616c-plymouth-wait-drm.conf \
+      /usr/lib/systemd/system/plymouth-start.service.d/60-j616c-plymouth-wait-drm.conf 644
+  fi
+  return 0
+}
+
+help() {
+  cat <<HELPEOF
+Stages the J616c Plymouth apple-drm wait helper into the systemd initramfs (OMS-74).
+HELPEOF
+}
