@@ -2667,7 +2667,7 @@ Task: **OMS-63** (Clocktopus Goal G-20).
   3. After LUKS unlock (`07:38:44`), `plymouth-quit.service` runs plain `plymouth quit` (without `--retain-splash`), leaving no `/run/omarchy-splash-hold/adopt`, `/run/omarchy-splash-progress`, or `AQ_SPLASH_ADOPT=1`. `greetd` then starts Hyprland → `omarchy-launch-shell` → `shell/startup-cover.qml`, which draws a second Omarchy logo (`default/splash/ui/Logo.qml`, 81×19 pixel grid) and a second progress bar starting from 0% until `omarchy-shell` sends `reveal`.
 - **Fix (settled design: keep Plymouth in the systemd initramfs, wait for `apple-drm`, retain Plymouth's frame across `greetd` → Hyprland, and skip the duplicate `startup-cover.qml` on first login):**
   - `patches/omarchy-mac-boot-plymouth-wait-drm.patch` (against `omacom/omarchy-mac-pkgs` `main` `072fae3`): adds `omarchy-mac-plymouth-wait-drm` + `plymouth-start.service.d/10-omarchy-mac-wait-drm.conf` staged into the initramfs by `omarchy-mac-encrypt`, waiting up to 3 s for `apple-drm` / `appledrmfb` before `plymouthd` starts (skips off Apple Silicon and on `nomodeset`, never blocks boot on timeout). Passes `mac-plymouth-wait-drm-test.sh`, `.github/scripts/check-scope`, and `.github/scripts/check-architecture-gates`.
-  - `patches/omarchy-plymouth-handoff.patch` (against `omacom/omarchy` `quattro` `851c554`): adds `default/splash/plymouth-quit` + `plymouth-quit.service.d/10-omarchy-plymouth-handoff.conf` (`plymouth quit --retain-splash` + `/run/omarchy-plymouth-handoff` on graphical boots only; plain `plymouth quit` on console, rescue, and `omarchy-provision-owner` boots), exports `AQ_SPLASH_ADOPT=1` in `default/uwsm/env.d/10-omarchy` and `default/splash/greeter`, clears the marker on `greetd-greeter` `close_session`, sets `misc.startup_hold_layer = "background:omarchy-background"` in `default/hypr/looknfeel.lua` for the Plymouth handoff, skips `startup-cover.qml` once per boot in `bin/omarchy-launch-shell`, updates `docs/boot-splash.md`, and adds `test/shell.d/plymouth-handoff-test.sh`. Passes `plymouth-handoff-test.sh` and `boot-splash-hold-test.sh`.
+  - `patches/omarchy-plymouth-handoff.patch` (against `omacom/omarchy` `quattro` `851c554`): adds `default/splash/plymouth-quit` + `plymouth-quit.service.d/10-omarchy-plymouth-handoff.conf` (`plymouth quit --retain-splash` + `/run/omarchy-plymouth-handoff` on graphical boots only; plain `plymouth quit` on console, rescue, and `omarchy-provision-owner` boots), exports `AQ_SPLASH_ADOPT=1` in `default/uwsm/env.d/10-omarchy` and `default/splash/greeter`, clears the marker on `close_session` in both `etc/pam.d/greetd-greeter` and `etc/pam.d/omarchy-login` via `pam_exec.so quiet type=close_session`, sets `misc.startup_hold_layer = "background:omarchy-background"` in `default/hypr/looknfeel.lua` for the Plymouth handoff (gating `setup-cover.png` on `/run/omarchy-provision-owner`), skips `startup-cover.qml` once per boot in `bin/omarchy-launch-shell`, updates `docs/boot-splash.md`, and adds `test/shell.d/plymouth-handoff-test.sh`. Passes `plymouth-handoff-test.sh` and `boot-splash-hold-test.sh`.
   - Image derivation: `tools/derive-j616c-image` installs `tools/image/j616c-plymouth-wait-drm` (with initcpio hook + `mkinitcpio.conf.d/96-j616c-plymouth-wait-drm.conf`) and `tools/image/j616c-plymouth-quit` (`plymouth-quit.service.d/60-j616c-plymouth-handoff.conf`); verified by `tools/tests/plymouth-handoff-test.sh`.
 - **Live trial on the Mac (needs Allan's approval before running; includes backups, dry-run checks, expected output, and undo; note that edits to `/usr/bin/omarchy-launch-shell`, `/usr/share/uwsm/env.d/10-omarchy`, and `/usr/share/omarchy/...` last only until the next `omarchy update`):**
   ```bash
@@ -2702,15 +2702,33 @@ Task: **OMS-63** (Clocktopus Goal G-20).
   sudo install -Dm755 tools/image/j616c-plymouth-quit /usr/local/lib/omarchy-j616c/plymouth-quit
   sudo install -Dm644 tools/image/60-j616c-plymouth-handoff.conf /etc/systemd/system/plymouth-quit.service.d/60-j616c-plymouth-handoff.conf
 
-  # 4. Dry-run and apply the Omarchy consumer hunks directly to their installed paths
-  # Expected: git apply --check prints nothing and exits 0; mkinitcpio -P reports
+  # 4. Dry-run and apply the Omarchy consumer hunks via a temporary staging tree (default -p1)
+  # Expected: git apply --check -v prints "Checking patch ... cleanly." for all 4 files
+  # (bin/omarchy-launch-shell, default/uwsm/env.d/10-omarchy, default/splash/greeter,
+  # default/hypr/looknfeel.lua); mkinitcpio -P reports
   # "Running build hook: [j616c-plymouth-wait-drm]" and "Image generation successful".
-  git -C /usr/share/omarchy apply --check --include='default/splash/greeter' --include='default/hypr/looknfeel.lua' "$PWD/patches/omarchy-plymouth-handoff.patch"
-  sudo git -C /usr/share/omarchy apply --include='default/splash/greeter' --include='default/hypr/looknfeel.lua' "$PWD/patches/omarchy-plymouth-handoff.patch"
-  sudo git -C /usr/bin apply --check -p2 --include='bin/omarchy-launch-shell' "$PWD/patches/omarchy-plymouth-handoff.patch"
-  sudo git -C /usr/bin apply -p2 --include='bin/omarchy-launch-shell' "$PWD/patches/omarchy-plymouth-handoff.patch"
-  sudo git -C /usr/share/uwsm/env.d apply --check -p4 --include='default/uwsm/env.d/10-omarchy' "$PWD/patches/omarchy-plymouth-handoff.patch"
-  sudo git -C /usr/share/uwsm/env.d apply -p4 --include='default/uwsm/env.d/10-omarchy' "$PWD/patches/omarchy-plymouth-handoff.patch"
+  stage=$(mktemp -d)
+  install -Dm755 /usr/bin/omarchy-launch-shell "$stage/bin/omarchy-launch-shell"
+  install -Dm644 /usr/share/uwsm/env.d/10-omarchy "$stage/default/uwsm/env.d/10-omarchy"
+  install -Dm755 /usr/share/omarchy/default/splash/greeter "$stage/default/splash/greeter"
+  install -Dm644 /usr/share/omarchy/default/hypr/looknfeel.lua "$stage/default/hypr/looknfeel.lua"
+  git -C "$stage" apply --check -v \
+    --include='bin/omarchy-launch-shell' \
+    --include='default/uwsm/env.d/10-omarchy' \
+    --include='default/splash/greeter' \
+    --include='default/hypr/looknfeel.lua' \
+    "$PWD/patches/omarchy-plymouth-handoff.patch"
+  git -C "$stage" apply -v \
+    --include='bin/omarchy-launch-shell' \
+    --include='default/uwsm/env.d/10-omarchy' \
+    --include='default/splash/greeter' \
+    --include='default/hypr/looknfeel.lua' \
+    "$PWD/patches/omarchy-plymouth-handoff.patch"
+  sudo install -m755 "$stage/bin/omarchy-launch-shell" /usr/bin/omarchy-launch-shell
+  sudo install -m644 "$stage/default/uwsm/env.d/10-omarchy" /usr/share/uwsm/env.d/10-omarchy
+  sudo install -m755 "$stage/default/splash/greeter" /usr/share/omarchy/default/splash/greeter
+  sudo install -m644 "$stage/default/hypr/looknfeel.lua" /usr/share/omarchy/default/hypr/looknfeel.lua
+  rm -rf "$stage"
   for pam in /etc/pam.d/greetd-greeter /etc/pam.d/omarchy-login; do
     grep -Fxq 'session   optional  pam_exec.so quiet type=close_session /usr/bin/rm -f /run/omarchy-plymouth-handoff' "$pam" ||
       printf '%s\n' 'session   optional  pam_exec.so quiet type=close_session /usr/bin/rm -f /run/omarchy-plymouth-handoff' | sudo tee -a "$pam" >/dev/null
