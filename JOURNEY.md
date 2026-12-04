@@ -2720,6 +2720,11 @@ Task: **OMS-63** (Clocktopus Goal G-20).
   `tools/tests/grub-cmdline-word-test.sh` (17 cases). On a copy of the Mac's `/etc/default/grub`, the Mac's
   own `omarchy-mac-limine-cmdline` gives `… user4k=on rd.luks.name=… mem_sleep_default=s2idle quiet splash …`.
   The derivation has not been run with it yet (it needs macOS).
+- **On the Mac, by hand (2026-12-05):** the same word added to `/etc/default/grub`
+  (backup `/etc/default/grub.oms73-bak`), `sudo omarchy-mac-boot-update`, reboot. The kernel's
+  command line ends `… rd.luks.name=…=root mem_sleep_default=s2idle quiet splash …`, and a 5-minute lid
+  close logs `PM: suspend entry (s2idle)` at 08:42:55 and `PM: suspend exit` at 08:47:49. So the
+  grub-to-Limine path the image relies on carries it to the kernel.
 - **An owner who wants `deep`** (Touch ID on): `echo deep | sudo tee /sys/power/mem_sleep` for one boot,
   or, to keep it, replace `mem_sleep_default=s2idle` with `mem_sleep_default=deep` in `/etc/default/grub`'s
   `GRUB_CMDLINE_LINUX` and run `sudo omarchy-mac-boot-update` (the kernel takes the last value, so adding
