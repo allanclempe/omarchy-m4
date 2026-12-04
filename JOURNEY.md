@@ -2733,6 +2733,8 @@ Task: **OMS-63** (Clocktopus Goal G-20).
 - **Open:**
   - `omarchy-boot-cmdline` and other `limine-entry-tool.d` drop-ins don't reach the kernel on Apple Macs,
     which would also leave `omarchy-hibernation-setup`'s `resume=` off the line. For omarchy-mac-boot.
+  - Upstream: omacom/omarchy-mac-pkgs#261 (OMS-75) makes omarchy-mac-boot's `grub-console.sh` add the same
+    word on a booted `apple,t6041` Mac; once a release ships it, the derivation's step goes.
   - `event-log source 9` and the SD card drop on a `deep` wake (OMS-65).
   - The image's default goes once `deep` needs no Touch ID opt-in (or `apple-sep` loads by default) and
     wakes clean: no `event-log source 9`, a mounted SD card kept.
