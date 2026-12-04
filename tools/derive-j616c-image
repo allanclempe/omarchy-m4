@@ -309,7 +309,7 @@ container() {
   install -D -m 0755 /tools/image/j616c-plymouth-wait-drm \
     "$T/usr/local/lib/omarchy-j616c/plymouth-wait-drm"
   install -D -m 0644 /tools/image/60-j616c-plymouth-wait-drm.conf \
-    "$T/etc/systemd/system/plymouth-start.service.d/60-j616c-plymouth-wait-drm.conf"
+    "$T/usr/local/lib/omarchy-j616c/60-j616c-plymouth-wait-drm.conf"
   install -D -m 0644 /tools/image/j616c-plymouth-wait-drm.initcpio \
     "$T/etc/initcpio/install/j616c-plymouth-wait-drm"
   install -D -m 0644 /tools/image/96-j616c-plymouth-wait-drm.conf \

@@ -22,10 +22,10 @@ index 57e44fa..264c658 100755
      QS_DISABLE_FILE_WATCHER=1 QS_NO_RELOAD_POPUP=1 QS_DISABLE_CRASH_HANDLER=1 \
      systemd-cat -t omarchy-startup-cover -- quickshell -n -p "$OMARCHY_PATH/shell/startup-cover.qml" &
 diff --git a/default/hypr/looknfeel.lua b/default/hypr/looknfeel.lua
-index 09d3dd3..1402181 100644
+index 09d3dd3..5e5e2f2 100644
 --- a/default/hypr/looknfeel.lua
 +++ b/default/hypr/looknfeel.lua
-@@ -97,12 +97,31 @@ hl.animation({ leaf = "workspaces", enabled = false })
+@@ -97,12 +97,35 @@ hl.animation({ leaf = "workspaces", enabled = false })
  hl.animation({ leaf = "monitorAdded", enabled = false })
  
  -- A monitor that took over the boot splash's last frame keeps it on screen
@@ -49,8 +49,12 @@ index 09d3dd3..1402181 100644
 +    if consumed then
 +      consumed:close()
 +    else
++      local provision = io.open("/run/omarchy-provision-owner", "r")
 +      local home = os.getenv("HOME") or ""
-+      local setup = home ~= "" and io.open(home .. "/.local/state/omarchy/setup-cover.png", "r") or nil
++      local setup = provision and home ~= "" and io.open(home .. "/.local/state/omarchy/setup-cover.png", "r") or nil
++      if provision then
++        provision:close()
++      end
 +      if setup then
 +        setup:close()
 +      else
@@ -163,14 +167,23 @@ index d352090..8fdb671 100644
 -Plymouth's progress bar keeps its own pace: 90% in 4 seconds, filling to 100% as it quits. The splash's comes to rest at 65% for the startup cover to go on from ([Progress](#progress)), so the two differ by platform.
 +Plymouth's progress bar keeps its own pace: 90% in 4 seconds, filling to 100% as it quits. On graphical boots, `plymouth-quit.service` runs `default/splash/plymouth-quit`, which calls `plymouth quit --retain-splash` and touches `/run/omarchy-plymouth-handoff`. That lets greetd or the desktop's Hyprland set `AQ_SPLASH_ADOPT=1`, holds Plymouth's last frame until the desktop wallpaper (`background:omarchy-background`) is opaque, and skips `shell/startup-cover.qml` on the first login so a second logo and reset progress bar never flash before the desktop. On console, rescue and first-boot owner setup boots, `plymouth-quit` runs plain `plymouth quit` without leaving a marker.
 diff --git a/etc/pam.d/greetd-greeter b/etc/pam.d/greetd-greeter
-index 197f017..742d520 100644
+index 197f017..e7e8065 100644
 --- a/etc/pam.d/greetd-greeter
 +++ b/etc/pam.d/greetd-greeter
 @@ -6,3 +6,4 @@ auth      include   greetd
  account   include   greetd
  session   include   greetd
  session   optional  pam_exec.so quiet /usr/bin/rm -f /run/omarchy-splash-progress /run/omarchy-splash-scale
-+session   optional  pam_exec.so quiet /usr/bin/bash -c '[ "${PAM_TYPE:-}" = close_session ] && rm -f /run/omarchy-plymouth-handoff || true'
++session   optional  pam_exec.so quiet type=close_session /usr/bin/rm -f /run/omarchy-plymouth-handoff
+diff --git a/etc/pam.d/omarchy-login b/etc/pam.d/omarchy-login
+index 0b3a127..de58923 100644
+--- a/etc/pam.d/omarchy-login
++++ b/etc/pam.d/omarchy-login
+@@ -15,3 +15,4 @@ account   include                     greetd
+ session   required                    pam_env.so conffile=/usr/share/omarchy/default/splash/login-session.env readenv=0
+ session   include                     greetd
+ -session  optional                    pam_gnome_keyring.so auto_start
++session   optional  pam_exec.so quiet type=close_session /usr/bin/rm -f /run/omarchy-plymouth-handoff
 diff --git a/etc/systemd/system/plymouth-quit.service.d/10-omarchy-plymouth-handoff.conf b/etc/systemd/system/plymouth-quit.service.d/10-omarchy-plymouth-handoff.conf
 new file mode 100644
 index 0000000..e2c0433
@@ -185,10 +198,10 @@ index 0000000..e2c0433
 +ExecStart=-/usr/share/omarchy/default/splash/plymouth-quit
 diff --git a/test/shell.d/plymouth-handoff-test.sh b/test/shell.d/plymouth-handoff-test.sh
 new file mode 100755
-index 0000000..c2e69a4
+index 0000000..6657252
 --- /dev/null
 +++ b/test/shell.d/plymouth-handoff-test.sh
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,111 @@
 +#!/bin/bash
 +
 +set -euo pipefail
@@ -284,15 +297,19 @@ index 0000000..c2e69a4
 +  fail "plymouth-quit drop-in runs default/splash/plymouth-quit"
 +pass "plymouth-quit drop-in invokes default/splash/plymouth-quit"
 +
-+# 7. greetd-greeter PAM only removes /run/omarchy-plymouth-handoff on close_session.
-+pam_greeter=$ROOT/etc/pam.d/greetd-greeter
-+grep -Fq 'close_session' "$pam_greeter" && grep -Fq '/run/omarchy-plymouth-handoff' "$pam_greeter" ||
-+  fail "greetd-greeter clears plymouth handoff marker on close_session"
-+pass "greetd-greeter clears plymouth handoff marker on close_session"
++# 7. greetd-greeter and omarchy-login PAM clear /run/omarchy-plymouth-handoff via pam_exec type=close_session (no shell quotes).
++expected_pam_line='session   optional  pam_exec.so quiet type=close_session /usr/bin/rm -f /run/omarchy-plymouth-handoff'
++grep -Fxq "$expected_pam_line" "$ROOT/etc/pam.d/greetd-greeter" ||
++  fail "greetd-greeter clears plymouth handoff marker with pam_exec type=close_session"
++grep -Fxq "$expected_pam_line" "$ROOT/etc/pam.d/omarchy-login" ||
++  fail "omarchy-login clears plymouth handoff marker with pam_exec type=close_session"
++pass "greetd-greeter and omarchy-login clear plymouth handoff marker on close_session"
 +
-+# 8. omarchy-launch-shell skips startup-cover.qml once when plymouth handoff marker exists.
++# 8. omarchy-launch-shell and looknfeel.lua wire one-shot plymouth handoff and gate setup-cover on omarchy-provision-owner.
 +grep -Fq 'omarchy-plymouth-handoff-done' "$ROOT/bin/omarchy-launch-shell" ||
 +  fail "omarchy-launch-shell tracks one-shot plymouth handoff consumption"
 +grep -Fq 'background:omarchy-background' "$ROOT/default/hypr/looknfeel.lua" ||
 +  fail "looknfeel.lua holds background:omarchy-background on plymouth handoff"
++grep -Fq '/run/omarchy-provision-owner' "$ROOT/default/hypr/looknfeel.lua" ||
++  fail "looknfeel.lua gates setup-cover.png on /run/omarchy-provision-owner"
 +pass "omarchy-launch-shell and looknfeel.lua wire one-shot plymouth handoff"

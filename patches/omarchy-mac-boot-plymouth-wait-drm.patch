@@ -17,51 +17,55 @@ index fe6a76e..37f3f0c 100755
  
 diff --git a/omarchy-mac-boot/files/usr/lib/omarchy/initcpio/omarchy-mac-plymouth-wait-drm b/omarchy-mac-boot/files/usr/lib/omarchy/initcpio/omarchy-mac-plymouth-wait-drm
 new file mode 100755
-index 0000000..ab84980
+index 0000000..08b2922
 --- /dev/null
 +++ b/omarchy-mac-boot/files/usr/lib/omarchy/initcpio/omarchy-mac-plymouth-wait-drm
-@@ -0,0 +1,47 @@
-+#!/bin/bash
+@@ -0,0 +1,51 @@
++#!/bin/sh
 +# Wait briefly for Apple's native display driver (apple-drm / appledrmfb) to
 +# replace simpledrm before Plymouth starts, so early boot skips the low-res
 +# simpledrm logo flash and mid-splash DCP modeset blackout. Always exits 0 so
 +# a missing driver or nomodeset boot falls back to simpledrm without stalling.
 +
-+set -uo pipefail
++set -u
 +
 +proc=${OMARCHY_PROC_ROOT:-/proc}
 +sys=${OMARCHY_SYS_ROOT:-/sys}
 +timeout_tenths=${OMARCHY_MAC_PLYMOUTH_WAIT_TENTHS:-30}
 +poll_interval=${OMARCHY_MAC_PLYMOUTH_POLL_INTERVAL:-0.1}
 +
-+# Only wait on Apple Silicon hardware with a display-subsystem DT node.
-+[[ -e $proc/device-tree/soc/display-subsystem ]] || exit 0
++# Only wait on Apple Silicon hardware with a display-subsystem DT node
++# (root-level on M3/M4 trees such as J616c, under /soc on earlier trees).
++if [ ! -e "$proc/device-tree/display-subsystem" ] && [ ! -e "$proc/device-tree/soc/display-subsystem" ]; then
++  exit 0
++fi
 +
 +# Respect nomodeset on the kernel command line.
-+if [[ -r $proc/cmdline ]]; then
-+  read -r cmdline <"$proc/cmdline" || cmdline=""
++if [ -r "$proc/cmdline" ]; then
++  IFS= read -r cmdline <"$proc/cmdline" || cmdline=""
 +  case " $cmdline " in
 +    *" nomodeset "*) exit 0 ;;
 +  esac
 +fi
 +
 +native_display_ready() {
-+  local card driver fb_name
 +  for card in "$sys"/class/drm/card[0-9]*; do
-+    [[ -e $card ]] || continue
-+    [[ ${card##*/} == *-* ]] && continue
++    [ -e "$card" ] || continue
++    case ${card##*/} in
++      *-*) continue ;;
++    esac
 +    driver=$(readlink -f "$card/device/driver" 2>/dev/null) || continue
-+    [[ ${driver##*/} == "apple-drm" ]] && return 0
++    [ "${driver##*/}" = "apple-drm" ] && return 0
 +  done
-+  if [[ -r $sys/class/graphics/fb0/name ]]; then
-+    read -r fb_name <"$sys/class/graphics/fb0/name" || fb_name=""
-+    [[ $fb_name == "appledrmfb" ]] && return 0
++  if [ -r "$sys/class/graphics/fb0/name" ]; then
++    IFS= read -r fb_name <"$sys/class/graphics/fb0/name" || fb_name=""
++    [ "$fb_name" = "appledrmfb" ] && return 0
 +  fi
 +  return 1
 +}
 +
 +elapsed=0
-+while (( elapsed < timeout_tenths )); do
++while [ "$elapsed" -lt "$timeout_tenths" ]; do
 +  native_display_ready && exit 0
 +  sleep "$poll_interval"
 +  elapsed=$((elapsed + 1))
@@ -80,10 +84,10 @@ index 0000000..f677ea3
 +ExecStartPre=-/usr/lib/omarchy/initcpio/omarchy-mac-plymouth-wait-drm
 diff --git a/omarchy-mac-boot/test/mac-plymouth-wait-drm-test.sh b/omarchy-mac-boot/test/mac-plymouth-wait-drm-test.sh
 new file mode 100755
-index 0000000..d16ba06
+index 0000000..b968242
 --- /dev/null
 +++ b/omarchy-mac-boot/test/mac-plymouth-wait-drm-test.sh
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,74 @@
 +#!/bin/bash
 +set -euo pipefail
 +source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
@@ -93,52 +97,62 @@ index 0000000..d16ba06
 +hook=$ROOT/files/usr/lib/initcpio/install/omarchy-mac-encrypt
 +
 +[[ -x $wait_script ]] || fail "omarchy-mac-plymouth-wait-drm is executable"
++[[ $(head -n 1 "$wait_script") == "#!/bin/sh" ]] || fail "omarchy-mac-plymouth-wait-drm uses POSIX #!/bin/sh for initramfs"
++sh -n "$wait_script" || fail "omarchy-mac-plymouth-wait-drm passes POSIX sh -n"
 +[[ -f $wait_dropin ]] || fail "omarchy-mac-plymouth-wait-drm.conf exists"
 +grep -Fq 'ExecStartPre=-/usr/lib/omarchy/initcpio/omarchy-mac-plymouth-wait-drm' "$wait_dropin" ||
 +  fail "drop-in runs omarchy-mac-plymouth-wait-drm with ignore-failure prefix"
 +grep -Fq 'omarchy-mac-plymouth-wait-drm.conf' "$hook" ||
 +  fail "omarchy-mac-encrypt initcpio hook stages the plymouth wait-drm drop-in"
-+pass "plymouth wait-drm helper, drop-in, and initcpio hook wiring are in place"
++pass "plymouth wait-drm helper (POSIX sh), drop-in, and initcpio hook wiring are in place"
 +
 +work=$(mktemp -d)
 +trap 'rm -rf "$work"' EXIT
++
++run_wait() {
++  if [[ -x /usr/lib/initcpio/busybox ]]; then
++    /usr/lib/initcpio/busybox sh "$wait_script"
++  else
++    sh "$wait_script"
++  fi
++}
 +
 +# 1. Non-Apple DT (no display-subsystem) exits immediately without waiting.
 +mkdir -p "$work/non-apple/proc" "$work/non-apple/sys"
 +OMARCHY_PROC_ROOT=$work/non-apple/proc OMARCHY_SYS_ROOT=$work/non-apple/sys \
 +  OMARCHY_MAC_PLYMOUTH_WAIT_TENTHS=50 OMARCHY_MAC_PLYMOUTH_POLL_INTERVAL=1 \
-+  "$wait_script"
++  run_wait
 +pass "exits immediately when display-subsystem DT node is absent"
 +
-+# 2. nomodeset on cmdline skips waiting immediately.
-+mkdir -p "$work/nomodeset/proc/device-tree/soc/display-subsystem" "$work/nomodeset/sys"
++# 2. nomodeset on cmdline skips waiting immediately (both root and /soc DT paths).
++mkdir -p "$work/nomodeset/proc/device-tree/display-subsystem" "$work/nomodeset/sys"
 +echo "quiet splash nomodeset" >"$work/nomodeset/proc/cmdline"
 +OMARCHY_PROC_ROOT=$work/nomodeset/proc OMARCHY_SYS_ROOT=$work/nomodeset/sys \
 +  OMARCHY_MAC_PLYMOUTH_WAIT_TENTHS=50 OMARCHY_MAC_PLYMOUTH_POLL_INTERVAL=1 \
-+  "$wait_script"
++  run_wait
 +pass "exits immediately when nomodeset is on kernel command line"
 +
-+# 3. apple-drm already bound returns immediately.
-+mkdir -p "$work/ready/proc/device-tree/soc/display-subsystem" \
-+  "$work/ready/sys/class/drm/card1/device" "$work/ready/sys/bus/platform/drivers/apple-drm"
-+echo "quiet splash" >"$work/ready/proc/cmdline"
-+ln -sfn "$work/ready/sys/bus/platform/drivers/apple-drm" "$work/ready/sys/class/drm/card1/device/driver"
-+OMARCHY_PROC_ROOT=$work/ready/proc OMARCHY_SYS_ROOT=$work/ready/sys \
++# 3. apple-drm already bound returns immediately (root-level display-subsystem, as on J616c).
++mkdir -p "$work/ready-root/proc/device-tree/display-subsystem" \
++  "$work/ready-root/sys/class/drm/card1/device" "$work/ready-root/sys/bus/platform/drivers/apple-drm"
++echo "quiet splash" >"$work/ready-root/proc/cmdline"
++ln -sfn "$work/ready-root/sys/bus/platform/drivers/apple-drm" "$work/ready-root/sys/class/drm/card1/device/driver"
++OMARCHY_PROC_ROOT=$work/ready-root/proc OMARCHY_SYS_ROOT=$work/ready-root/sys \
 +  OMARCHY_MAC_PLYMOUTH_WAIT_TENTHS=50 OMARCHY_MAC_PLYMOUTH_POLL_INTERVAL=1 \
-+  "$wait_script"
-+pass "returns immediately once apple-drm is bound"
++  run_wait
++pass "returns immediately once apple-drm is bound (root-level display-subsystem)"
 +
-+# 4. appledrmfb on fb0 also satisfies readiness.
++# 4. appledrmfb on fb0 satisfies readiness (/soc/display-subsystem DT layout).
 +mkdir -p "$work/fb0/proc/device-tree/soc/display-subsystem" "$work/fb0/sys/class/graphics/fb0"
 +echo "quiet splash" >"$work/fb0/proc/cmdline"
 +echo "appledrmfb" >"$work/fb0/sys/class/graphics/fb0/name"
 +OMARCHY_PROC_ROOT=$work/fb0/proc OMARCHY_SYS_ROOT=$work/fb0/sys \
 +  OMARCHY_MAC_PLYMOUTH_WAIT_TENTHS=50 OMARCHY_MAC_PLYMOUTH_POLL_INTERVAL=1 \
-+  "$wait_script"
-+pass "returns immediately when fb0 is appledrmfb"
++  run_wait
++pass "returns immediately when fb0 is appledrmfb (/soc/display-subsystem)"
 +
 +# 5. Timeout with only simpledrm present still exits 0 (never blocks boot).
-+mkdir -p "$work/timeout/proc/device-tree/soc/display-subsystem" \
++mkdir -p "$work/timeout/proc/device-tree/display-subsystem" \
 +  "$work/timeout/sys/class/drm/card0/device" "$work/timeout/sys/bus/platform/drivers/simple-framebuffer" \
 +  "$work/timeout/sys/class/graphics/fb0"
 +echo "quiet splash" >"$work/timeout/proc/cmdline"
@@ -146,5 +160,5 @@ index 0000000..d16ba06
 +echo "simpledrmdrmfb" >"$work/timeout/sys/class/graphics/fb0/name"
 +OMARCHY_PROC_ROOT=$work/timeout/proc OMARCHY_SYS_ROOT=$work/timeout/sys \
 +  OMARCHY_MAC_PLYMOUTH_WAIT_TENTHS=2 OMARCHY_MAC_PLYMOUTH_POLL_INTERVAL=0.01 \
-+  "$wait_script"
++  run_wait
 +pass "exits 0 after bounded timeout when only simpledrm is present"
