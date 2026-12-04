@@ -36,7 +36,8 @@ refuses() {  # refuses NAME FILE-CONTENT [WORD]
     echo "FAIL $name: should have refused"; fails=$((fails + 1)); return
   fi
   cmp -s "$tmp/grub" "$tmp/grub.orig" || { echo "FAIL $name: changed the file"; fails=$((fails + 1)); return; }
-  [[ -z $(ls "$tmp" | grep -v '^grub') ]] || { echo "FAIL $name: left a temporary file"; fails=$((fails + 1)); return; }
+  # The tool's temporary file is grub.XXXXXX, so only the two exact names may be there.
+  [[ -z $(ls -A "$tmp" | grep -vxE 'grub(\.orig)?') ]] || { echo "FAIL $name: left a temporary file"; fails=$((fails + 1)); return; }
   echo "ok   $name"
 }
 
@@ -98,6 +99,20 @@ GRUB_CMDLINE_LINUX="a mem_sleep_default=s2idle"' added \
 '#GRUB_CMDLINE_LINUX="mem_sleep_default=deep"
 GRUB_CMDLINE_LINUX="a"
 '
+
+# The blanks are escapes, so no editor trims them.
+check "an owner's deep wins with blanks after the quote" \
+$'GRUB_CMDLINE_LINUX="mem_sleep_default=deep" \t' kept \
+$'GRUB_CMDLINE_LINUX="mem_sleep_default=deep" \t\n'
+
+check "blanks after the quote, nothing set: appends inside the quotes" \
+'GRUB_CMDLINE_LINUX="a mem_sleep_default=s2idle"' added \
+$'GRUB_CMDLINE_LINUX="a"\t\n'
+
+check "no final newline and no GRUB_CMDLINE_LINUX: the last line stays whole" \
+'GRUB_TIMEOUT=0
+GRUB_CMDLINE_LINUX="mem_sleep_default=s2idle"' added \
+'GRUB_TIMEOUT=0'
 
 refuses "single-quoted line" "GRUB_CMDLINE_LINUX='a'
 "

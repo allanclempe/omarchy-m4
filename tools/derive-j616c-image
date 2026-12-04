@@ -54,8 +54,8 @@
 #     GRUB_CMDLINE_LINUX (tools/grub-cmdline-word), the Mac's one command-line
 #     source. A T6041 deep sleep needs apple-sep, which loads only once the owner
 #     turns Touch ID on; without it the kernel refuses deep (aurora-silicon/linux
-#     #3670) and a lid close leaves the Mac awake. deep also drops a mounted SD
-#     card and raises event-log source 9 on every wake, so s2idle stays the
+#     #3670) and a lid close leaves the Mac awake. A deep wake also drops a
+#     mounted SD card and raises event-log source 9, so s2idle stays the
 #     default until those are fixed (JOURNEY 9.121);
 #   - installs omarchy-esp-generator (tools/image), which mounts /boot/efi from
 #     the ESP aura names in the device tree rather than fstab's UUID=4F4D-5801,

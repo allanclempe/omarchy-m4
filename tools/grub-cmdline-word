@@ -26,8 +26,10 @@ file=$1 word=$2
 param_name() { local n=${1%%=*}; printf '%s' "${n//-/_}"; }
 want=$(param_name "$word")
 
+# Trailing blanks go first: the edit below accepts them after the closing quote,
+# and a quote left on the first word would hide an owner's choice.
 grub_value() {
-  sed -n "s/^$1=//p" "$file" | tail -n 1 | sed -E "s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/"
+  sed -n "s/^$1=//p" "$file" | tail -n 1 | sed -E "s/[[:space:]]+$//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/"
 }
 
 for var in GRUB_CMDLINE_LINUX GRUB_CMDLINE_LINUX_DEFAULT; do
@@ -44,7 +46,8 @@ last=$(grep -n '^GRUB_CMDLINE_LINUX=' "$file" | tail -n 1 | cut -d: -f1 || true)
 tmp=$(mktemp "$file.XXXXXX") || fail "no temporary file next to $file"
 trap 'rm -f "$tmp"' EXIT
 if [[ -z $last ]]; then
-  { cat "$file"; printf 'GRUB_CMDLINE_LINUX="%s"\n' "$word"; } >"$tmp"
+  # awk ends every line it prints, so a file without a final newline keeps its last line.
+  awk -v w="$word" '{ print } END { print "GRUB_CMDLINE_LINUX=\"" w "\"" }' "$file" >"$tmp"
 else
   sed -n "${last}p" "$file" | grep -Eq '^GRUB_CMDLINE_LINUX="[^"]*"[[:space:]]*$' ||
     fail "line $last of $file is not GRUB_CMDLINE_LINUX=\"...\""

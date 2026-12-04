@@ -2688,11 +2688,11 @@ Task: **OMS-63** (Clocktopus Goal G-20).
   udisks cleaned up the mount (`FAT-fs: unable to read boot sector to mark fs as dirty`), and 1.1 s later
   the card was found again and remounted with `Volume was not properly unmounted`. A 64 MiB direct read then
   ran at 17.3 MB/s. Bluetooth came back (`hci0: firmware booted again after the sleep`), as it has since
-  `2.1` (9.105). Anything not yet flushed to a mounted card is lost across a `deep` sleep.
+  `2.1` (OMS-65, PR #41). Anything not yet flushed to a mounted card is lost across a `deep` sleep.
 - **`event-log source 9` is `deep`-only:** it fired after the first `deep` wake of the 2026-12-04 boot until
   `apple_soc_edac` masked IRQ 249 after eight retries; later wakes that boot prove nothing. On a fresh boot
   (07:38:29) with `s2idle` set before any sleep, a 7-minute `s2idle` sleep (07:39:43 to 07:47:01) left the
-  count at 0. So it belongs to the `deep` commit and wake path, which fits 9.105's ClkGen mux suspect.
+  count at 0. So it belongs to the `deep` commit and wake path, which fits OMS-65's ClkGen mux suspect (PR #41): `t6041-sleep.c` writes the ClkGen SOC mux words, which `sleep-t6040.h` says the PMGR drops and reports through the event log.
 - **Drain**, from upower's history (energy-based percent; the gauge lags a minute or two after a wake, so
   each wake level is taken from the readings a few minutes later, at the awake rate):
 
@@ -2717,14 +2717,17 @@ Task: **OMS-63** (Clocktopus Goal G-20).
 - **In the build:** `tools/grub-cmdline-word` adds `mem_sleep_default=s2idle` to `GRUB_CMDLINE_LINUX`
   unless either variable already sets it (an owner's choice wins); `derive-j616c-image` runs it before
   any package install rebuilds the UKI, and checks the UKI's command line carries it. Test:
-  `tools/tests/grub-cmdline-word-test.sh` (14 cases). On a copy of the Mac's `/etc/default/grub`, the Mac's
+  `tools/tests/grub-cmdline-word-test.sh` (17 cases). On a copy of the Mac's `/etc/default/grub`, the Mac's
   own `omarchy-mac-limine-cmdline` gives `… user4k=on rd.luks.name=… mem_sleep_default=s2idle quiet splash …`.
   The derivation has not been run with it yet (it needs macOS).
 - **An owner who wants `deep`** (Touch ID on): `echo deep | sudo tee /sys/power/mem_sleep` for one boot,
-  or `mem_sleep_default=deep` in `GRUB_CMDLINE_LINUX` and `sudo omarchy-mac-boot-update` to keep it.
+  or, to keep it, replace `mem_sleep_default=s2idle` with `mem_sleep_default=deep` in `/etc/default/grub`'s
+  `GRUB_CMDLINE_LINUX` and run `sudo omarchy-mac-boot-update` (the kernel takes the last value, so adding
+  `deep` before the image's `s2idle` changes nothing).
   Without Touch ID the kernel refuses `deep` and the Mac stays awake.
 - **Open:**
   - `omarchy-boot-cmdline` and other `limine-entry-tool.d` drop-ins don't reach the kernel on Apple Macs,
     which would also leave `omarchy-hibernation-setup`'s `resume=` off the line. For omarchy-mac-boot.
   - `event-log source 9` and the SD card drop on a `deep` wake (OMS-65).
-  - The image's default goes once `deep` is safe without an opt-in, or `apple-sep` loads by default.
+  - The image's default goes once `deep` needs no Touch ID opt-in (or `apple-sep` loads by default) and
+    wakes clean: no `event-log source 9`, a mounted SD card kept.
