@@ -89,10 +89,10 @@ index 91c5187..a37d356 100755
  
 diff --git a/default/splash/plymouth-quit b/default/splash/plymouth-quit
 new file mode 100755
-index 0000000..c1e8134
+index 0000000..c6e57e1
 --- /dev/null
 +++ b/default/splash/plymouth-quit
-@@ -0,0 +1,91 @@
+@@ -0,0 +1,90 @@
 +#!/bin/bash
 +# Quits Plymouth on boot, retaining its last splash frame when handing off to a
 +# graphical display manager so Hyprland (greetd or the desktop session) can
@@ -144,7 +144,7 @@ index 0000000..c1e8134
 +# scale 1, whereas its DRM renderer uses HiDPI DeviceScale. Detect fb-only
 +# plymouthd before quitting so startup-cover.qml matches its exact pixel size.
 +detect_plymouth_scale() {
-+  local pid fd target has_fb=0 has_drm=0
++  local pid fd target has_fb=0
 +  [[ -r $plymouth_pid_file ]] || return 0
 +  IFS= read -r pid <"$plymouth_pid_file" || return 0
 +  [[ $pid =~ ^[0-9]+$ && -d "$proc_root/$pid/fd" ]] || return 0
@@ -152,11 +152,10 @@ index 0000000..c1e8134
 +    [[ -L $fd ]] || continue
 +    target=$(readlink "$fd" 2>/dev/null) || continue
 +    case $target in
-+      /dev/dri/card*) has_drm=1 ;;
-+      /dev/fb[0-9]*) has_fb=1 ;;
++      /dev/fb[0-9]*) has_fb=1; break ;;
 +    esac
 +  done
-+  if (( has_fb && ! has_drm )); then
++  if (( has_fb )); then
 +    echo "1"
 +  fi
 +}
@@ -353,10 +352,10 @@ index 5d88d2a..c1fc9c3 100644
        }
 diff --git a/test/shell.d/plymouth-handoff-test.sh b/test/shell.d/plymouth-handoff-test.sh
 new file mode 100755
-index 0000000..c178b57
+index 0000000..e571a88
 --- /dev/null
 +++ b/test/shell.d/plymouth-handoff-test.sh
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,132 @@
 +#!/bin/bash
 +
 +set -euo pipefail
@@ -420,19 +419,23 @@ index 0000000..c178b57
 +[[ ! -e $test_tmp/run/scale ]] || fail "no fb0 pid should not write scale override"
 +pass "graphical boot with greetd queued retains splash and writes marker + 0.90 progress"
 +
-+# 2. fb0-only plymouthd writes scale=1; DRM plymouthd writes no scale override.
-+mkdir -p "$test_tmp/proc/4242/fd" "$test_tmp/proc/4243/fd"
++# 2. fb0 fallback (even with a /dev/dri/card* fd still open) writes scale=1; DRM-only writes no scale override.
++mkdir -p "$test_tmp/proc/4242/fd" "$test_tmp/proc/4243/fd" "$test_tmp/proc/4244/fd"
 +ln -sfn /dev/fb0 "$test_tmp/proc/4242/fd/3"
 +ln -sfn /dev/fb0 "$test_tmp/proc/4243/fd/3"
 +ln -sfn /dev/dri/card1 "$test_tmp/proc/4243/fd/4"
++ln -sfn /dev/dri/card1 "$test_tmp/proc/4244/fd/3"
 +echo 4242 >"$test_tmp/run/pid-fb"
-+echo 4243 >"$test_tmp/run/pid-drm"
++echo 4243 >"$test_tmp/run/pid-fb-drm"
++echo 4244 >"$test_tmp/run/pid-drm-only"
 +
 +DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$test_tmp/run/pid-fb run_quit
 +[[ $(cat "$test_tmp/run/scale") == "1" ]] || fail "fb0-only plymouthd should write scale 1"
-+DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$test_tmp/run/pid-drm run_quit
-+[[ ! -e $test_tmp/run/scale ]] || fail "DRM plymouthd should not write scale override"
-+pass "plymouth-quit detects fb0-only scale=1 vs DRM automatic scale"
++DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$test_tmp/run/pid-fb-drm run_quit
++[[ $(cat "$test_tmp/run/scale") == "1" ]] || fail "fb0 fallback with card fd still open should write scale 1"
++DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$test_tmp/run/pid-drm-only run_quit
++[[ ! -e $test_tmp/run/scale ]] || fail "DRM-only plymouthd should not write scale override"
++pass "plymouth-quit detects fb0 fallback scale=1 (with or without card fd) vs DRM-only automatic scale"
 +
 +# 3. Console / rescue boot (no display-manager active or queued) quits normally.
 +DM_STATE=inactive PROV_STATE=inactive SYSTEMCTL_JOBS="" run_quit

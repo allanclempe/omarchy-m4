@@ -88,18 +88,22 @@ DM_STATE=inactive PROV_STATE=inactive SYSTEMCTL_JOBS="17 greetd.service start wa
 [[ $(cat "$work/run/progress") == "0.90" ]] || fail "expected 0.90 splash progress"
 pass "plymouth-quit retains splash and writes marker + 0.90 progress when greetd is queued"
 
-# 2. plymouth-quit: detects fb0-only scale=1 vs DRM automatic scale.
-mkdir -p "$work/proc/5001/fd" "$work/proc/5002/fd"
+# 2. plymouth-quit: detects fb0 fallback (even with a /dev/dri/card* fd open) -> scale=1 vs DRM-only -> auto scale.
+mkdir -p "$work/proc/5001/fd" "$work/proc/5002/fd" "$work/proc/5003/fd"
 ln -sfn /dev/fb0 "$work/proc/5001/fd/3"
 ln -sfn /dev/fb0 "$work/proc/5002/fd/3"
 ln -sfn /dev/dri/card1 "$work/proc/5002/fd/4"
+ln -sfn /dev/dri/card1 "$work/proc/5003/fd/3"
 echo 5001 >"$work/run/pid-fb"
-echo 5002 >"$work/run/pid-drm"
+echo 5002 >"$work/run/pid-fb-drm"
+echo 5003 >"$work/run/pid-drm-only"
 DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$work/run/pid-fb run_quit
 [[ $(cat "$work/run/scale") == "1" ]] || fail "expected scale=1 for fb0-only plymouthd"
-DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$work/run/pid-drm run_quit
-[[ ! -e $work/run/scale ]] || fail "expected no scale override for DRM plymouthd"
-pass "plymouth-quit detects fb0-only scale=1 vs DRM automatic scale"
+DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$work/run/pid-fb-drm run_quit
+[[ $(cat "$work/run/scale") == "1" ]] || fail "expected scale=1 for fb0 fallback with card fd still open"
+DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$work/run/pid-drm-only run_quit
+[[ ! -e $work/run/scale ]] || fail "expected no scale override for DRM-only plymouthd"
+pass "plymouth-quit detects fb0 fallback scale=1 (with or without card fd) vs DRM-only automatic scale"
 
 # 3. plymouth-quit: console boot quits normally without markers.
 DM_STATE=inactive PROV_STATE=inactive SYSTEMCTL_JOBS="" run_quit

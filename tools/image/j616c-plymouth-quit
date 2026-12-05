@@ -45,7 +45,7 @@ should_retain_splash() {
 }
 
 detect_plymouth_scale() {
-  local pid fd target has_fb=0 has_drm=0
+  local pid fd target has_fb=0
   [[ -r $plymouth_pid_file ]] || return 0
   IFS= read -r pid <"$plymouth_pid_file" || return 0
   [[ $pid =~ ^[0-9]+$ && -d "$proc_root/$pid/fd" ]] || return 0
@@ -53,11 +53,10 @@ detect_plymouth_scale() {
     [[ -L $fd ]] || continue
     target=$(readlink "$fd" 2>/dev/null) || continue
     case $target in
-      /dev/dri/card*) has_drm=1 ;;
-      /dev/fb[0-9]*) has_fb=1 ;;
+      /dev/fb[0-9]*) has_fb=1; break ;;
     esac
   done
-  if (( has_fb && ! has_drm )); then
+  if (( has_fb )); then
     echo "1"
   fi
 }
