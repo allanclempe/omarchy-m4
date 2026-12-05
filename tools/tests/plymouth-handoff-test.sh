@@ -31,7 +31,7 @@ pass "syntax (POSIX sh + bash) and drop-in wiring are valid"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-mkdir -p "$work/bin" "$work/run"
+mkdir -p "$work/bin" "$work/run" "$work/proc"
 
 cat >"$work/bin/plymouth" <<'EOF'
 #!/bin/bash
@@ -43,12 +43,9 @@ chmod +x "$work/bin/plymouth"
 cat >"$work/bin/systemctl" <<'EOF'
 #!/bin/bash
 case "$1" in
-  is-active)
-    unit=${@: -1}
-    case " ${SYSTEMCTL_ACTIVE:-} " in
-      *" $unit "*) exit 0 ;;
-      *) exit 3 ;;
-    esac
+  show)
+    printf '%s\n%s\n' "${DM_STATE:-inactive}" "${PROV_STATE:-inactive}"
+    exit 0
     ;;
   list-jobs)
     printf '%s\n' "${SYSTEMCTL_JOBS:-}"
@@ -61,8 +58,14 @@ chmod +x "$work/bin/systemctl"
 
 run_quit() {
   local handoff=$work/run/handoff
-  rm -f "$handoff" "$work/plymouth.log"
+  local scale=$work/run/scale
+  local progress=$work/run/progress
+  rm -f "$handoff" "$scale" "$progress" "$work/plymouth.log"
   OMARCHY_PLYMOUTH_HANDOFF_FILE=$handoff \
+    OMARCHY_PLYMOUTH_SCALE_FILE=$scale \
+    OMARCHY_SPLASH_PROGRESS_FILE=$progress \
+    OMARCHY_PLYMOUTH_PID_FILE=${PLYMOUTH_PID_FILE:-$work/run/no-pid} \
+    OMARCHY_PROC_ROOT=$work/proc \
     OMARCHY_NO_DESKTOP_FILE=$work/run/no-desktop \
     OMARCHY_PLYMOUTH_BIN=$work/bin/plymouth \
     OMARCHY_SYSTEMCTL_BIN=$work/bin/systemctl \
@@ -78,34 +81,42 @@ run_wait() {
   fi
 }
 
-# 1. plymouth-quit: graphical boot (greetd queued) retains splash and creates marker.
-SYSTEMCTL_ACTIVE="" SYSTEMCTL_JOBS="17 greetd.service start waiting" run_quit
+# 1. plymouth-quit: graphical boot (greetd queued) retains splash and writes marker + 0.90 progress.
+DM_STATE=inactive PROV_STATE=inactive SYSTEMCTL_JOBS="17 greetd.service start waiting" run_quit
 [[ $(cat "$work/plymouth.log") == "quit --retain-splash" ]] || fail "expected quit --retain-splash"
 [[ -e $work/run/handoff ]] || fail "expected handoff marker"
-pass "plymouth-quit retains splash and writes marker when greetd is queued"
+[[ $(cat "$work/run/progress") == "0.90" ]] || fail "expected 0.90 splash progress"
+pass "plymouth-quit retains splash and writes marker + 0.90 progress when greetd is queued"
 
-# 2. plymouth-quit: active display-manager.service retains splash and creates marker.
-SYSTEMCTL_ACTIVE="display-manager.service" SYSTEMCTL_JOBS="" run_quit
-[[ $(cat "$work/plymouth.log") == "quit --retain-splash" ]] || fail "expected quit --retain-splash when display-manager active"
-[[ -e $work/run/handoff ]] || fail "expected handoff marker when display-manager active"
-pass "plymouth-quit retains splash when display-manager.service is active"
+# 2. plymouth-quit: detects fb0-only scale=1 vs DRM automatic scale.
+mkdir -p "$work/proc/5001/fd" "$work/proc/5002/fd"
+ln -sfn /dev/fb0 "$work/proc/5001/fd/3"
+ln -sfn /dev/fb0 "$work/proc/5002/fd/3"
+ln -sfn /dev/dri/card1 "$work/proc/5002/fd/4"
+echo 5001 >"$work/run/pid-fb"
+echo 5002 >"$work/run/pid-drm"
+DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$work/run/pid-fb run_quit
+[[ $(cat "$work/run/scale") == "1" ]] || fail "expected scale=1 for fb0-only plymouthd"
+DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$work/run/pid-drm run_quit
+[[ ! -e $work/run/scale ]] || fail "expected no scale override for DRM plymouthd"
+pass "plymouth-quit detects fb0-only scale=1 vs DRM automatic scale"
 
-# 3. plymouth-quit: console boot quits normally without marker.
-SYSTEMCTL_ACTIVE="" SYSTEMCTL_JOBS="" run_quit
+# 3. plymouth-quit: console boot quits normally without markers.
+DM_STATE=inactive PROV_STATE=inactive SYSTEMCTL_JOBS="" run_quit
 [[ $(cat "$work/plymouth.log") == "quit" ]] || fail "expected plain quit"
-[[ ! -e $work/run/handoff ]] || fail "unexpected handoff marker on console boot"
+[[ ! -e $work/run/handoff && ! -e $work/run/progress ]] || fail "unexpected markers on console boot"
 pass "plymouth-quit runs plain quit on console boot"
 
 # 4. plymouth-quit: no-desktop marker forces plain quit.
 touch "$work/run/no-desktop"
-SYSTEMCTL_ACTIVE="" SYSTEMCTL_JOBS="17 greetd.service start waiting" run_quit
+DM_STATE=inactive PROV_STATE=inactive SYSTEMCTL_JOBS="17 greetd.service start waiting" run_quit
 rm -f "$work/run/no-desktop"
 [[ $(cat "$work/plymouth.log") == "quit" ]] || fail "expected plain quit with no-desktop marker"
 [[ ! -e $work/run/handoff ]] || fail "unexpected handoff marker with no-desktop marker"
 pass "plymouth-quit runs plain quit when no-desktop marker exists"
 
 # 5. plymouth-quit: owner provisioning forces plain quit.
-SYSTEMCTL_ACTIVE="omarchy-provision-owner.service" SYSTEMCTL_JOBS="17 greetd.service start waiting" run_quit
+DM_STATE=inactive PROV_STATE=active SYSTEMCTL_JOBS="17 greetd.service start waiting" run_quit
 [[ $(cat "$work/plymouth.log") == "quit" ]] || fail "expected plain quit during owner setup"
 [[ ! -e $work/run/handoff ]] || fail "unexpected handoff marker during owner setup"
 pass "plymouth-quit runs plain quit during owner provisioning"
@@ -155,7 +166,6 @@ pass "plymouth-wait-drm times out cleanly without failing"
 
 # 11. mkinitcpio.conf.d drop-in appends hook once when plymouth is present and hook file exists.
 (
-  # Test the drop-in logic against a synthetic hook file path via sed substitution.
   fake_hook=$work/j616c-plymouth-wait-drm
   touch "$fake_hook"
   conf_copy=$work/96-test.conf
@@ -163,12 +173,10 @@ pass "plymouth-wait-drm times out cleanly without failing"
   HOOKS=(base systemd plymouth filesystems)
   # shellcheck disable=SC1090
   source "$conf_copy"
-  # Sourcing twice must not duplicate.
   # shellcheck disable=SC1090
   source "$conf_copy"
   [[ "${HOOKS[*]}" == "base systemd plymouth filesystems j616c-plymouth-wait-drm" ]] ||
     fail "mkinitcpio drop-in HOOKS mismatch: ${HOOKS[*]}"
-  # Without plymouth, hook is not added.
   HOOKS=(base systemd filesystems)
   # shellcheck disable=SC1090
   source "$conf_copy"

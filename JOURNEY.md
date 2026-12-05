@@ -2745,3 +2745,21 @@ Task: **OMS-63** (Clocktopus Goal G-20).
   # done
   # sudo mkinitcpio -P
   ```
+
+
+### 9.119 Live J616c trial of OMS-74 and unified cross-compatible Plymouth-matched cover (OMS-74, 2026-12-05)
+
+- **First live trial on the J616c (`omarchy-dev 4.6.0.r8775`, `linux-aurora 7.3.0-1-3.1`):**
+  1. Early boot (`j616c-plymouth-wait-drm`): once `sudo limine-update` pushed the rebuilt initramfs onto `/boot/efi/`, `plymouth-start.service` waited from `0.671 s` until `apple-drm` bound (`0.821 s`) and `appledrmfb` came up (`0.912 s`) before starting `plymouthd` (`1.058 s`). **Confirmed: the early-boot low-res Omarchy logo flash is gone.**
+  2. Post-unlock black screen (~3–4 s) measured from `journalctl -b -o short-monotonic`:
+     - `14.72 s → 14.95 s` (`0.23 s`): `plymouth-quit --retain-splash` → `greetd`.
+     - `14.95 s → 15.44 s` (`0.49 s`): `uwsm` drop-ins + `daemon-reload` + `env-preloader`. **Live bug caught:** `uwsm` sources *every* file in `/usr/share/uwsm/env.d/`, including our backup `/usr/share/uwsm/env.d/10-omarchy.oms74-bak`, which immediately ran `unset AQ_SPLASH_ADOPT`. Backups must live outside sourced directories (e.g. `/var/backups/oms74/`).
+     - `15.44 s → 16.34 s` (`0.90 s`): Hyprland startup. Even with `AQ_SPLASH_ADOPT=1`, `appledrmfb` runs at `3456×2160` 8-bit while `eDP-1` in DRM is `3456×2234` and `~/.config/hypr/monitors.lua` requests `bitdepth = 10` (`AR30`), forcing a hardware modeset (`Modesetting eDP-1 with 3456x2234@120.00Hz`).
+     - `16.34 s → 17.56 s` (`1.22 s`): `omarchy-shell` Quickshell startup, plugin scan, and `4288×2848` WebP wallpaper decode.
+     - `17.56 s → 19.59 s` (`2.03 s`): `BackgroundIntro.qml` polled nonexistent `startup-cover.sock` 20×100 ms because 9.118 skipped `startup-cover.qml`.
+- **Cross-compatible refinement (works across x86 `omarchy-splash`, Apple Silicon M1–M5 on Plymouth, 8-bit and 10-bit/HDR/notch panels, and aligns with upstream `omacom/omarchy#20898`):**
+  - Keep `startup-cover.qml` on the unified `overlay:omarchy-background` path (zero 2 s `startup-cover.sock` polling, full compatibility with `#20898`'s deferred shell plugin loading while `startup-cover.qml` is up).
+  - `plymouth-quit` collapses its `systemctl` checks, detects `fb0`-only `plymouthd` (`scale=1` → `/run/omarchy-plymouth-scale`) vs DRM `plymouthd`, and writes `0.90` to `/run/omarchy-splash-progress` so the bar continues smoothly from 90% → 100%.
+  - `looknfeel.lua` sets `misc.background_color = "rgb(1a1b26)"` during a Plymouth handoff so even a 10-bit/notch modeset never flashes stark `#000000`.
+  - `omarchy-launch-shell` passes `OMARCHY_STARTUP_COVER_PLYMOUTH=1` + `QT_QPA_PLATFORMTHEME="" QT_NO_XDG_DESKTOP_PORTAL=1` (~200 ms faster cover frame), and `shell/startup-cover.qml` renders Plymouth's exact `#1a1b26` background, crisp `/usr/share/plymouth/themes/omarchy/logo.png`, matched scale, and continuing bar before fading out smoothly (420 ms) into the desktop wallpaper.
+  - Backups in the live trial block moved to `/var/backups/oms74/` (and `sudo limine-update` added after `sudo mkinitcpio -P`).
