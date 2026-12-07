@@ -46,14 +46,20 @@ SHORTHAND_REF_RE = re.compile(
 )
 STRUCTURED_UPSTREAM_LINE_RE = re.compile(
     r"^\s*(?:[-*]\s+)?(?:\*\*)?"
-    r"(?:upstream(?:\s+prs?)?(?:\s+(?:opened|link|url))?|"
+    r"(?:(?:draft\s+)?upstream(?:\s+draft)?(?:\s+prs?)?(?:\s+(?:opened|link|url))?|"
     r"sent(?:\s+upstream)?\s+as|"
     r"merged\s+upstream\s+as|"
     r"tracked\s+upstream(?:\s+(?:as|at|in))?)"
-    r"(?:\*\*)?\s*[:\-]\s*(.+)$",
+    r"(?:\s*\([^)]*\))?(?:\*\*)?\s*[:\-]\s*(.+)$",
     re.IGNORECASE,
 )
 GREPTILE_FIVE_OF_FIVE_RE = re.compile(r"Confidence Score:\s*5/5\b", re.IGNORECASE)
+GRAPHQL_NOT_FOUND_MARKERS = (
+    "Could not resolve to a Repository",
+    "Could not resolve to an issue or pull request",
+    '"type":"NOT_FOUND"',
+    '"type": "NOT_FOUND"',
+)
 
 NormKey = tuple[str, int]
 
@@ -492,6 +498,10 @@ def search_author_prs(
     return result if isinstance(result, list) else []
 
 
+def is_graphql_not_found(err_text: str) -> bool:
+    return any(marker in err_text for marker in GRAPHQL_NOT_FOUND_MARKERS)
+
+
 def fetch_pr_detail(repo: str, number: int, *, include_threads: bool = True) -> dict[str, Any] | None:
     owner, name = repo.split("/", 1)
     if include_threads:
@@ -616,20 +626,25 @@ query($owner: String!, $name: String!, $number: Int!) {
   }
 }
 """
-    data = run_gh_json(
-        [
-            "api",
-            "graphql",
-            "-f",
-            f"query={query}",
-            "-F",
-            f"owner={owner}",
-            "-F",
-            f"name={name}",
-            "-F",
-            f"number={number}",
-        ]
-    )
+    try:
+        data = run_gh_json(
+            [
+                "api",
+                "graphql",
+                "-f",
+                f"query={query}",
+                "-F",
+                f"owner={owner}",
+                "-F",
+                f"name={name}",
+                "-F",
+                f"number={number}",
+            ]
+        )
+    except GhError as exc:
+        if is_graphql_not_found(str(exc)):
+            return None
+        raise
     node = ((data or {}).get("data", {}).get("repository") or {}).get("issueOrPullRequest")
     if not node or node.get("__typename") != "PullRequest":
         return None
@@ -719,7 +734,12 @@ def is_informational_bot_comment(login: str, author_type: str, body: str) -> boo
             return True
         if "Want your agent to iterate on Greptile's feedback?" in text:
             return True
-    if low_login == "coderabbitai" and "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->" in text:
+    if low_login == "coderabbitai":
+        if "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->" in text:
+            return True
+        if "Actionable comments posted:" in text:
+            return True
+    if low_login == "copilot-pull-request-reviewer" and "## Pull Request Overview" in text:
         return True
     return False
 
@@ -924,6 +944,32 @@ def summarize_open_pr_health(
             }
         )
 
+    # Track inline thread comment timestamps per bot so a bot's COMMENTED review
+    # wrapper body doesn't double-flag when the review already posted inline threads.
+    bot_thread_timestamps: dict[str, list[str]] = {}
+    for thread in (pr.get("reviewThreads") or {}).get("nodes") or []:
+        for tc in (thread.get("comments") or {}).get("nodes") or []:
+            tc_login, tc_type = classify_author(tc.get("author"))
+            tc_ts = tc.get("createdAt") or ""
+            if tc_type == "bot" and tc_ts:
+                bot_thread_timestamps.setdefault(tc_login.lower(), []).append(tc_ts)
+
+    def bot_review_has_inline_threads(login: str, submitted_at: str) -> bool:
+        if not submitted_at:
+            return False
+        try:
+            rev_dt = dt.datetime.fromisoformat(submitted_at.replace("Z", "+00:00"))
+        except ValueError:
+            return False
+        for tc_ts in bot_thread_timestamps.get(login.lower(), []):
+            try:
+                tc_dt = dt.datetime.fromisoformat(tc_ts.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if abs((rev_dt - tc_dt).total_seconds()) <= 120:
+                return True
+        return False
+
     # Latest decisive review state per reviewer + non-empty COMMENTED review bodies.
     latest_review_by_user: dict[str, dict[str, Any]] = {}
     unanswered_review_comments: list[dict[str, Any]] = []
@@ -948,7 +994,9 @@ def summarize_open_pr_health(
             if last_author_activity_at and ts <= last_author_activity_at:
                 continue
             after_head = bool(head_committed_at and ts > head_committed_at)
-            info_bot = is_informational_bot_comment(login, atype, body_text)
+            info_bot = is_informational_bot_comment(login, atype, body_text) or (
+                atype == "bot" and bot_review_has_inline_threads(login, ts)
+            )
             if atype == "human" or (after_head and not info_bot):
                 has_unanswered_review_comment = True
             unanswered_review_comments.append(
@@ -1094,6 +1142,7 @@ def plan_mirror_action(
     match_confidence: str,
     ambiguous: bool = False,
     unverified_refs: list[str] | None = None,
+    non_author_upstreams: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     states = [u["state"].upper() for u in matched_upstreams]
     role = topo["stack_role"]
@@ -1114,12 +1163,22 @@ def plan_mirror_action(
     reason = ""
     retarget_prs: list[int] = []
     unverified_list = sorted(unverified_refs or [])
+    non_author_list = list(non_author_upstreams or [])
 
     if unverified_list:
         action = "escalate_unverified_refs"
         reason = (
             "Could not verify linked upstream reference(s) due to GitHub API errors "
             f"({', '.join(unverified_list)}); refusing to auto-merge or auto-close."
+        )
+    elif non_author_list:
+        action = "escalate_non_author_upstream"
+        na_summary = ", ".join(
+            f"{u['key']} [{u['state']}, author={u['author']}]" for u in non_author_list
+        )
+        reason = (
+            f"Structured upstream link(s) reference PR(s) authored by someone else ({na_summary}); "
+            "confirm before mirroring."
         )
     elif ambiguous:
         action = "escalate_ambiguous_match"
@@ -1266,6 +1325,7 @@ def plan_mirror_action(
             for u in matched_upstreams
         ],
         "unverified_refs": unverified_list,
+        "non_author_upstreams": non_author_list,
         "patch_files": patch_files,
         "action": action,
         "retarget_prs": retarget_prs,
@@ -1417,6 +1477,8 @@ def build_inventory(
                 if state not in ("OPEN", "MERGED", "CLOSED"):
                     state = "OPEN"
                 nk = norm_key(repo, num)
+                if nk in upstream_index:
+                    continue
                 upstream_index[nk] = {
                     "repo": repo,
                     "number": num,
@@ -1481,11 +1543,16 @@ def build_inventory(
     #   referenced via shorthand aren't silently dropped.
     # - In narrowed runs (--pr / --only-repo), if a local PR touches any narrowed target,
     #   still verify ALL of its sibling refs so multi-upstream PRs never falsely auto-merge!
-    # - On GhError, record in `unverified_refs` (never discard into `verified_non_author`).
+    # - On transient GhError, record in `unverified_refs` (GraphQL NOT_FOUND already returns None).
+    # - Record non-author PullRequests separately so structured `Upstream:` lines pointing to
+    #   a colleague's companion PR escalate instead of silently dropping out of all-merged checks.
     author_low = author.lower()
     verified_non_author: set[NormKey] = set()
+    non_author_prs: dict[NormKey, dict[str, Any]] = {}
     unverified_refs: dict[NormKey, str] = {}
     sibling_only_keys: set[NormKey] = set()
+    initial_searched_repos = set(extra_repos)
+    newly_discovered_repos: set[str] = set()
 
     def ensure_verified(nk: NormKey, raw_repo: str, num: int, *, is_sibling: bool = False) -> None:
         if nk in upstream_index or nk in verified_non_author or nk in unverified_refs:
@@ -1498,13 +1565,22 @@ def build_inventory(
         if not detail:
             verified_non_author.add(nk)
             return
-        pr_author = ((detail.get("author") or {}).get("login") or "").lower()
-        if pr_author != author_low:
-            verified_non_author.add(nk)
-            return
+        pr_author = ((detail.get("author") or {}).get("login") or "").strip()
         canon_url = detail.get("url") or f"https://github.com/{raw_repo}/pull/{num}"
         url_match = PR_URL_RE.match(canon_url)
         canon_repo = f"{url_match.group(1)}/{url_match.group(2)}" if url_match else raw_repo
+        if pr_author.lower() != author_low:
+            verified_non_author.add(nk)
+            non_author_prs[nk] = {
+                "repo": canon_repo,
+                "number": num,
+                "key": f"{canon_repo}#{num}",
+                "state": (detail.get("state") or "OPEN").upper(),
+                "url": canon_url,
+                "title": detail.get("title") or "",
+                "author": pr_author or "unknown",
+            }
+            return
         upstream_index[nk] = {
             "repo": canon_repo,
             "number": num,
@@ -1521,7 +1597,10 @@ def build_inventory(
         if is_sibling and not matches_narrow_filter(nk):
             sibling_only_keys.add(nk)
         elif not narrowed and canon_repo.lower() != local_repo_low:
-            allowed_repos.add(canon_repo.lower())
+            repo_low = canon_repo.lower()
+            allowed_repos.add(repo_low)
+            if repo_low.split("/", 1)[0] not in allowed_owners and repo_low not in initial_searched_repos:
+                newly_discovered_repos.add(repo_low)
 
     for pr in local_prs:
         num = pr["number"]
@@ -1539,6 +1618,26 @@ def build_inventory(
                 continue
         for nk, (raw_repo, ref_num) in sorted(all_refs.items()):
             ensure_verified(nk, raw_repo, ref_num, is_sibling=narrowed)
+
+    # Search any external repos newly discovered via shorthand verification so sibling PRs
+    # authored by `author` in those repos aren't missed (F19).
+    if not narrowed and newly_discovered_repos:
+        new_repos_list = sorted(newly_discovered_repos)
+        ingest_search_results(
+            search_author_prs(author=author, state="open", repos=new_repos_list),
+            check_cutoff=False,
+        )
+        ingest_search_results(
+            search_author_prs(author=author, state="closed", repos=new_repos_list),
+            check_cutoff=True,
+        )
+        for nk, up in upstream_index.items():
+            if nk[0] in newly_discovered_repos:
+                for ref_repo, ref_num in extract_pr_refs(
+                    up.get("body") or "", include_shorthand=True
+                ):
+                    if ref_repo.lower() == local_repo_low:
+                        backlinks.setdefault(ref_num, set()).add(nk)
 
     # Recompute extra_repos in case shorthand verification discovered an external repo.
     extra_repos = sorted(
@@ -1581,6 +1680,7 @@ def build_inventory(
 
         strong_verified: list[NormKey] = []
         strong_unverified: list[str] = []
+        strong_non_author: list[dict[str, Any]] = []
         seen: set[NormKey] = set()
         for nk in sorted(strong_map):
             if nk in upstream_index and nk not in seen:
@@ -1589,6 +1689,8 @@ def build_inventory(
             elif nk in unverified_refs:
                 raw_repo, ref_num = strong_map[nk]
                 strong_unverified.append(f"{raw_repo}#{ref_num}")
+            elif nk in non_author_prs:
+                strong_non_author.append(non_author_prs[nk])
         for nk in back_keys:
             if nk in upstream_index and nk not in seen:
                 seen.add(nk)
@@ -1596,32 +1698,44 @@ def build_inventory(
 
         cited_verified: list[NormKey] = []
         cited_unverified: list[str] = []
-        if not strong_verified and not strong_unverified:
+        if not strong_verified and not strong_unverified and not strong_non_author:
             for nk in sorted(cited_map):
                 if nk in upstream_index and nk not in seen:
                     seen.add(nk)
                     cited_verified.append(nk)
-                elif nk in unverified_refs:
+                elif nk in unverified_refs and is_in_scope_repo(
+                    cited_map[nk][0],
+                    local_repo=local_repo,
+                    allowed_owners=allowed_owners,
+                    allowed_repos=allowed_repos,
+                    only_repos=only_repo_set,
+                ):
                     raw_repo, ref_num = cited_map[nk]
                     cited_unverified.append(f"{raw_repo}#{ref_num}")
 
-        if strong_verified or strong_unverified:
+        if strong_verified or strong_unverified or strong_non_author:
             matched_keys = strong_verified
             pr_unverified = strong_unverified
+            pr_non_author = strong_non_author
             confidence = "explicit"
             ambiguous = False
             inferred_meta: dict[str, Any] | None = None
         elif cited_verified or cited_unverified:
             matched_keys = cited_verified
             pr_unverified = cited_unverified
+            pr_non_author = []
             confidence = "cited"
             ambiguous = False
             inferred_meta = None
         else:
-            # Never fall through to title inference when a local PR already has explicit/cited
-            # upstream links (e.g., outside narrowed scope or pointing to another author's PR).
-            has_other_refs = bool(strong_map or cited_map or back_keys)
-            if has_other_refs:
+            # Block title inference only for refs that weren't resolved as non-author/non-PR
+            # (e.g., refs outside a narrowed --pr/--only-repo scope or transient errors).
+            # Context citations of other authors' PRs (in verified_non_author) do not block inference.
+            all_candidate_keys = set(strong_map) | set(cited_map) | set(back_keys)
+            has_unresolved_other_refs = any(
+                nk not in verified_non_author for nk in all_candidate_keys
+            )
+            if has_unresolved_other_refs:
                 unmatched_local_prs.append(
                     {
                         "local_pr": num,
@@ -1646,10 +1760,19 @@ def build_inventory(
                 continue
             matched_keys = [best_key]
             pr_unverified = []
+            pr_non_author = []
             confidence = "inferred"
             inferred_meta = {"score": score, "shared_tokens": shared}
 
-        if narrowed and not any(matches_narrow_filter(nk) for nk in matched_keys) and not pr_unverified:
+        if (
+            narrowed
+            and not any(matches_narrow_filter(nk) for nk in matched_keys)
+            and not pr_unverified
+            and not any(
+                matches_narrow_filter(norm_key(u["repo"], u["number"]))
+                for u in pr_non_author
+            )
+        ):
             unmatched_local_prs.append(
                 {
                     "local_pr": num,
@@ -1669,6 +1792,7 @@ def build_inventory(
             confidence,
             ambiguous=ambiguous,
             unverified_refs=pr_unverified,
+            non_author_upstreams=pr_non_author,
         )
         if (
             plan["action"] in ("auto_merge", "auto_merge_and_retarget", "verify_then_merge")
@@ -1694,20 +1818,26 @@ def build_inventory(
                         "match_confidence": confidence,
                     }
                 )
-                if confidence != "cited":
-                    matched_p, unmapped_p = select_patches_for_upstream(
-                        plan["patch_files"],
-                        k,
-                        num_matched_upstreams=len(matched_keys),
-                        patch_pr_map=patch_pr_map,
-                        patch_repo_map=patch_repo_map,
-                    )
-                    existing_patches = set(open_upstream_summaries[k]["matched_patch_files"])
-                    existing_patches.update(matched_p)
-                    open_upstream_summaries[k]["matched_patch_files"] = sorted(existing_patches)
-                    existing_unmapped = set(open_upstream_summaries[k]["unmapped_local_patch_files"])
-                    existing_unmapped.update(unmapped_p)
-                    open_upstream_summaries[k]["unmapped_local_patch_files"] = sorted(existing_unmapped)
+                matched_p, unmapped_p = select_patches_for_upstream(
+                    plan["patch_files"],
+                    k,
+                    num_matched_upstreams=len(matched_keys),
+                    patch_pr_map=patch_pr_map,
+                    patch_repo_map=patch_repo_map,
+                )
+                if confidence == "cited":
+                    # For prose-cited links, trust only exact patches/README.md PR hits
+                    # directly; route other patches through unmapped_local_patch_files so
+                    # Step 4 verifies target before regenerating.
+                    exact_p = [p for p in matched_p if k in patch_pr_map.get(p, set())]
+                    verify_p = [p for p in matched_p if p not in exact_p] + unmapped_p
+                    matched_p, unmapped_p = exact_p, verify_p
+                existing_patches = set(open_upstream_summaries[k]["matched_patch_files"])
+                existing_patches.update(matched_p)
+                open_upstream_summaries[k]["matched_patch_files"] = sorted(existing_patches)
+                existing_unmapped = set(open_upstream_summaries[k]["unmapped_local_patch_files"])
+                existing_unmapped.update(unmapped_p)
+                open_upstream_summaries[k]["unmapped_local_patch_files"] = sorted(existing_unmapped)
 
     # Sort mirror actions so actionable mirrors appear first.
     action_order = {
@@ -1719,11 +1849,12 @@ def build_inventory(
         "escalate_draft_local": 5,
         "escalate_local_ci_failing": 6,
         "escalate_unverified_refs": 7,
-        "escalate_stack_bottom_close": 8,
-        "escalate_mid_stack": 9,
-        "escalate_mixed_upstream": 10,
-        "escalate_ambiguous_match": 11,
-        "keep_open": 12,
+        "escalate_non_author_upstream": 8,
+        "escalate_stack_bottom_close": 9,
+        "escalate_mid_stack": 10,
+        "escalate_mixed_upstream": 11,
+        "escalate_ambiguous_match": 12,
+        "keep_open": 13,
     }
     mirror_actions.sort(key=lambda a: (action_order.get(a["action"], 99), a["local_pr"]))
 

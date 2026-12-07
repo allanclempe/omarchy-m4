@@ -59,9 +59,9 @@ Process every entry in `mirror_actions` whose `action` is not `keep_open`:
     the exact same change, follow the matching merge/retarget/close path above;
     if any doubt remains, escalate instead of guessing.
 - **`escalate_*`** (`escalate_draft_local`, `escalate_local_ci_failing`,
-  `escalate_unverified_refs`, `escalate_mid_stack`,
-  `escalate_stack_bottom_close`, `escalate_mixed_upstream`,
-  `escalate_ambiguous_match`):
+  `escalate_unverified_refs`, `escalate_non_author_upstream`,
+  `escalate_mid_stack`, `escalate_stack_bottom_close`,
+  `escalate_mixed_upstream`, `escalate_ambiguous_match`):
   - Leave the `omarchy-m4` PR untouched and add it to **Needs your decision**.
 
 *Done when:* every settled `omarchy-m4` PR is merged, closed, or queued for

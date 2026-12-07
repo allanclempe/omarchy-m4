@@ -101,9 +101,13 @@ assert chained == {
 }, chained
 assert mod.extract_pr_refs("x -owner/repo#1") == set(), mod.extract_pr_refs("x -owner/repo#1")
 assert mod.extract_structured_upstream_refs(
-    "Example e.g. omacom/omarchy-pkgs#3602 and #3603\nUpstream PR opened: https://github.com/aurora-silicon/linux/pull/4070\n- **Upstream:** thirdparty/driver-repo#9"
+    "Example e.g. omacom/omarchy-pkgs#3602 and #3603\n"
+    "Upstream PR opened: https://github.com/aurora-silicon/linux/pull/4070\n"
+    "Upstream draft PR opened (pending J616c boot test): https://github.com/aurora-silicon/linux/pull/4071\n"
+    "- **Upstream:** thirdparty/driver-repo#9"
 ) == {
     ("aurora-silicon/linux", 4070),
+    ("aurora-silicon/linux", 4071),
     ("thirdparty/driver-repo", 9),
 }
 print("ok: extract_pr_refs expands chained shorthand, rejects leading hyphens, and separates structured upstream lines")
@@ -124,8 +128,18 @@ assert not mod.is_informational_bot_comment(
     "bot",
     "<!-- greptile_summary -->\n<h2>Confidence Score: 3/5 · issues found</h2>",
 )
+assert mod.is_informational_bot_comment(
+    "copilot-pull-request-reviewer",
+    "bot",
+    "## Pull Request Overview\nSummary of changes.",
+)
+assert mod.is_informational_bot_comment(
+    "coderabbitai",
+    "bot",
+    "**Actionable comments posted: 1**\nSummary.",
+)
 assert not mod.is_informational_bot_comment("colleague", "human", "Confidence Score: 5/5")
-print("ok: informational bot comments (5/5 summary, promo) do not trigger false attention")
+print("ok: informational bot comments (5/5 summary, promo, Copilot/CodeRabbit summaries) do not trigger false attention")
 
 # 2c. patches/README.md parsing
 fake_repo = tmp_dir / "fake-repo"
@@ -374,6 +388,36 @@ unk_health = mod.summarize_open_pr_health(
     "omacom/omarchy-pkgs", unk_pr, author="allanclempe", resolve_unknown_mergeable=False
 )
 assert unk_health["needs_attention"] == ["mergeability_unknown"], unk_health["needs_attention"]
+# Bot COMMENTED summary review (Copilot or companion-threaded bot) after head must NOT flag unanswered_review_comments (F17).
+bot_rev_pr = dict(
+    sample_pr,
+    mergeable="MERGEABLE",
+    mergeStateStatus="CLEAN",
+    commits={"nodes": [{"commit": {"oid": "abc", "committedDate": "2026-12-06T20:00:00Z", "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}}]},
+    reviewThreads={
+        "nodes": [
+            {
+                "id": "BT1",
+                "isResolved": True,
+                "isOutdated": False,
+                "path": "x.c",
+                "line": 1,
+                "comments": {"nodes": [{"author": {"login": "macroscope-app", "__typename": "Bot"}, "body": "inline", "createdAt": "2026-12-06T21:00:00Z", "url": "https://t/bt1"}]},
+            }
+        ]
+    },
+    comments={"nodes": []},
+    reviews={
+        "nodes": [
+            {"id": "BR1", "author": {"login": "copilot-pull-request-reviewer", "__typename": "Bot"}, "state": "COMMENTED", "body": "## Pull Request Overview\nLooks fine.", "submittedAt": "2026-12-06T21:00:10Z", "url": "https://r/br1"},
+            {"id": "BR2", "author": {"login": "macroscope-app", "__typename": "Bot"}, "state": "COMMENTED", "body": "Reviewed 1 file.", "submittedAt": "2026-12-06T21:00:05Z", "url": "https://r/br2"},
+        ]
+    },
+)
+bot_rev_health = mod.summarize_open_pr_health(
+    "omacom/omarchy-pkgs", bot_rev_pr, author="allanclempe", resolve_unknown_mergeable=False
+)
+assert "unanswered_review_comments" not in bot_rev_health["needs_attention"], bot_rev_health["needs_attention"]
 print("ok: open PR health classifies conflicts, unknown mergeability, multi-workflow CI, rollup backstop, COMMENTED reviews, bot/human threads, and comments")
 PY
 
@@ -463,7 +507,22 @@ if args[:2] == ["search", "prs"]:
             },
         ]))
     elif has_repo:
-        print("[]")
+        repos = [args[i + 1] for i, a in enumerate(args) if a == "--repo" and i + 1 < len(args)]
+        if state == "open" and "thirdparty/driver-repo" in repos:
+            print(json.dumps([
+                {
+                    "number": 10,
+                    "repository": {"name": "driver-repo", "nameWithOwner": "thirdparty/driver-repo"},
+                    "state": "open",
+                    "title": "driver follow-up fix",
+                    "url": "https://github.com/thirdparty/driver-repo/pull/10",
+                    "updatedAt": "2026-12-06T07:00:00Z",
+                    "body": "",
+                    "isDraft": False,
+                },
+            ]))
+        else:
+            print("[]")
     else:
         print("[]")
     sys.exit(0)
@@ -612,6 +671,62 @@ if args[:2] == ["api", "graphql"]:
                                 "comments": {"nodes": []},
                                 "files": {"nodes": []},
                             },
+                            {
+                                "number": 67,
+                                "title": "fix(oms-83): enable AFK name fallback on T6041 internal DCP",
+                                "url": "https://github.com/allanclempe/omarchy-m4/pull/67",
+                                "headRefName": "oms-83",
+                                "baseRefName": "main",
+                                "isDraft": False,
+                                "mergeable": "MERGEABLE",
+                                "mergeStateStatus": "CLEAN",
+                                "updatedAt": "2026-12-07T06:00:00Z",
+                                "body": "Related to aurora-silicon/linux#3768 (other author context).",
+                                "comments": {"nodes": []},
+                                "files": {"nodes": []},
+                            },
+                            {
+                                "number": 68,
+                                "title": "fix(oms-84): cited upstream PR carrying a patch",
+                                "url": "https://github.com/allanclempe/omarchy-m4/pull/68",
+                                "headRefName": "oms-84",
+                                "baseRefName": "main",
+                                "isDraft": False,
+                                "mergeable": "MERGEABLE",
+                                "mergeStateStatus": "CLEAN",
+                                "updatedAt": "2026-12-07T06:00:00Z",
+                                "body": "Tracks omacom/omarchy-pkgs#3854 in prose.",
+                                "comments": {"nodes": []},
+                                "files": {"nodes": [{"path": "patches/hyprland-alpha.patch"}]},
+                            },
+                            {
+                                "number": 69,
+                                "title": "fix(oms-85): structured link includes colleague PR",
+                                "url": "https://github.com/allanclempe/omarchy-m4/pull/69",
+                                "headRefName": "oms-85",
+                                "baseRefName": "main",
+                                "isDraft": False,
+                                "mergeable": "MERGEABLE",
+                                "mergeStateStatus": "CLEAN",
+                                "updatedAt": "2026-12-07T06:00:00Z",
+                                "body": "Upstream PRs: aurora-silicon/linux#4070, aurora-silicon/linux#3768",
+                                "comments": {"nodes": []},
+                                "files": {"nodes": []},
+                            },
+                            {
+                                "number": 70,
+                                "title": "docs: local note mentioning fake example shorthand",
+                                "url": "https://github.com/allanclempe/omarchy-m4/pull/70",
+                                "headRefName": "oms-86",
+                                "baseRefName": "main",
+                                "isDraft": False,
+                                "mergeable": "MERGEABLE",
+                                "mergeStateStatus": "CLEAN",
+                                "updatedAt": "2026-12-07T06:00:00Z",
+                                "body": "Example placeholder: nonexistent-org/example#1",
+                                "comments": {"nodes": []},
+                                "files": {"nodes": []},
+                            },
                         ],
                     },
                 }
@@ -640,6 +755,45 @@ if args[:2] == ["api", "graphql"]:
             }
         }))
         sys.exit(0)
+
+    if owner.lower() == "thirdparty" and name.lower() == "driver-repo" and num == 10:
+        print(json.dumps({
+            "data": {
+                "repository": {
+                    "issueOrPullRequest": {
+                        "__typename": "PullRequest",
+                        "number": 10,
+                        "title": "driver follow-up fix",
+                        "url": "https://github.com/thirdparty/driver-repo/pull/10",
+                        "state": "OPEN",
+                        "isDraft": False,
+                        "mergedAt": None,
+                        "closedAt": None,
+                        "updatedAt": "2026-12-06T07:00:00Z",
+                        "body": "",
+                        "author": {"login": "allanclempe", "__typename": "User"},
+                        "baseRefName": "main",
+                        "headRefName": "fix/driver-followup",
+                        "headRefOid": "999aaa",
+                        "headRepository": {"nameWithOwner": "allanclempe/driver-repo"},
+                        "headRepositoryOwner": {"login": "allanclempe"},
+                        "maintainerCanModify": True,
+                        "mergeable": "MERGEABLE",
+                        "mergeStateStatus": "CLEAN",
+                        "reviewDecision": None,
+                        "commits": {"nodes": [{"commit": {"oid": "999aaa", "committedDate": "2026-12-06T07:00:00Z", "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}}]},
+                        "reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": []},
+                        "comments": {"nodes": []},
+                        "reviews": {"nodes": []},
+                    }
+                }
+            }
+        }))
+        sys.exit(0)
+
+    if owner.lower() == "nonexistent-org" and name.lower() == "example" and num == 1:
+        print('gh: Could not resolve to a Repository with the name \'nonexistent-org/example\'.', file=sys.stderr)
+        sys.exit(1)
 
     if owner.lower() == "omacom" and name.lower() == "omarchy-pkgs" and num == 9999:
         print("simulated transient GitHub API 502 error", file=sys.stderr)
@@ -778,13 +932,18 @@ import json
 import sys
 
 inv = json.load(open(sys.argv[1], encoding="utf-8"))
-assert inv["counts"]["open_upstream_prs"] == 2
+# 3 open upstream PRs: #248, #3854, plus thirdparty/driver-repo#10 discovered after shorthand repo search (F19).
+assert inv["counts"]["open_upstream_prs"] == 3, inv["counts"]
 by_key = {u["key"]: u for u in inv["upstream_prs"]}
 assert by_key["omacom/omarchy-mac-pkgs#248"]["needs_attention"] == ["behind"]
 assert by_key["omacom/omarchy-mac-pkgs#248"]["matched_patch_files"] == ["patches/modprobe.patch"]
 # GraphQL returned UNKNOWN/UNKNOWN for #3854; REST fallback must resolve it to CONFLICTING/DIRTY.
 assert by_key["omacom/omarchy-pkgs#3854"]["mergeable"] == "CONFLICTING"
 assert by_key["omacom/omarchy-pkgs#3854"]["needs_attention"] == ["conflicts"]
+# PR #68 cited #3854 in prose and carries a patch -> surfaced in unmapped_local_patch_files so Step 4 doesn't skip (F15).
+assert by_key["omacom/omarchy-pkgs#3854"]["unmapped_local_patch_files"] == ["patches/hyprland-alpha.patch"], by_key["omacom/omarchy-pkgs#3854"]
+# Sibling PR #10 in newly discovered shorthand repo thirdparty/driver-repo must be searched and hydrated (F19).
+assert "thirdparty/driver-repo#10" in by_key
 
 actions = {m["local_pr"]: m for m in inv["mirror_actions"]}
 # PR #40 cited someone else's #3768 + Allan's merged #4070; #3768 must be ignored.
@@ -800,8 +959,9 @@ assert actions[47]["action"] == "keep_open"
 
 # PR #55 has no upstream match -> unmatched_local_prs.
 # PR #63 deletes patches/dcp.patch (mapped to merged #4070 in patches/README.md) with no upstream link -> MUST stay unmatched (F7).
+# PR #70 mentions nonexistent-org/example#1 (GraphQL NOT_FOUND exit 1) -> MUST stay unmatched, NOT escalate_unverified_refs (F18).
 unmatched_nums = sorted(u["local_pr"] for u in inv["unmatched_local_prs"])
-assert unmatched_nums == [55, 63], unmatched_nums
+assert unmatched_nums == [55, 63, 70], unmatched_nums
 
 # PR #62 cites "e.g. aurora-silicon/linux#4070" casually -> must be "cited" + verify_then_merge, NEVER auto_merge (F1).
 assert actions[62]["match_confidence"] == "cited"
@@ -821,7 +981,16 @@ assert [u["key"] for u in actions[65]["upstream_prs"]] == ["thirdparty/driver-re
 # PR #66 has one merged PR + one GhError sibling -> must escalate_unverified_refs, NEVER auto_merge (F6).
 assert actions[66]["action"] == "escalate_unverified_refs"
 assert actions[66]["unverified_refs"] == ["omacom/omarchy-pkgs#9999"]
-print("ok: CLI end-to-end inventory filters citations, handles case normalization, external shorthand, cleanup PRs, and GhError escalation")
+
+# PR #67 cites only another author's PR #3768, but title matches Allan's merged #4070 -> inferred verify_then_merge (F14).
+assert actions[67]["match_confidence"] == "inferred", actions.get(67)
+assert actions[67]["action"] == "verify_then_merge"
+assert [u["key"] for u in actions[67]["upstream_prs"]] == ["aurora-silicon/linux#4070"]
+
+# PR #69 declares colleague's PR #3768 on a structured Upstream line alongside merged #4070 -> escalate_non_author_upstream (F16).
+assert actions[69]["action"] == "escalate_non_author_upstream", actions.get(69)
+assert [u["key"] for u in actions[69]["non_author_upstreams"]] == ["aurora-silicon/linux#3768"]
+print("ok: CLI end-to-end inventory passes all Round 1 and Round 2 regression checks")
 PY
 
 # 3b. Narrowed --pr run must verify siblings of multi-upstream PRs (F6) and not title-infer out-of-scope PRs (F5).
