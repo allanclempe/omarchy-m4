@@ -1,5 +1,5 @@
 diff --git a/drivers/soc/apple/t6041-sleep.c b/drivers/soc/apple/t6041-sleep.c
-index b6d01a70fe..cb29d591e8 100644
+index b6d01a70fe..1fb209ca04 100644
 --- a/drivers/soc/apple/t6041-sleep.c
 +++ b/drivers/soc/apple/t6041-sleep.c
 @@ -54,6 +54,7 @@
@@ -10,21 +10,30 @@ index b6d01a70fe..cb29d591e8 100644
  #define PS_FLAGS		GENMASK(9, 8)
  #define PS_ACTUAL		GENMASK(7, 4)
  #define PS_TARGET		GENMASK(3, 0)
-@@ -723,6 +724,39 @@ static void t6041_ave_off(struct t6041_sleep *s)
+@@ -262,6 +263,7 @@ struct t6041_sleep {
+ 	u32 cpm_off_late;
+ 	unsigned int spmi_late;
+ 	unsigned int ps_late;
++	unsigned int apcie_wake_late;
+ 	unsigned int gp_stop_late;
+ 	unsigned int gp_late;
+ 	/* Saved as the commit starts, put back by t6041_sleep_return(). */
+@@ -723,6 +725,41 @@ static void t6041_ave_off(struct t6041_sleep *s)
  
  static void t6041_save(struct t6041_sleep *s);
  
-+static void t6041_ps_clear_auto(void __iomem *reg)
++static int t6041_ps_clear_auto(void __iomem *reg)
 +{
 +	u32 val = readl(reg);
 +	u32 target = FIELD_GET(PS_TARGET, val);
 +
 +	if (!(val & PS_AUTO_ENABLE))
-+		return;
++		return 0;
 +	val &= ~(PS_AUTO_ENABLE | PS_BUSY | PS_FLAGS);
 +	writel(val, reg);
 +	if (target)
-+		t6041_poll_until_us(reg, val, FIELD_GET(PS_ACTUAL, val) == target, 5000);
++		return t6041_poll_until_us(reg, val, FIELD_GET(PS_ACTUAL, val) == target, 5000);
++	return 0;
 +}
 +
 +/*
@@ -43,14 +52,15 @@ index b6d01a70fe..cb29d591e8 100644
 +
 +		if (FIELD_GET(PS_TARGET, v) != 0xf || !(v & PS_AUTO_ENABLE))
 +			continue;
-+		t6041_ps_clear_auto(s->ps_apcie[i]);
++		if (t6041_ps_clear_auto(s->ps_apcie[i]))
++			s->apcie_wake_late |= BIT(i);
 +	}
 +}
 +
  /*
   * Lower a domain with two writes (AUTO off with target still f, then
   * target 0), only when it is currently on so bit 11 does not latch.
-@@ -1071,6 +1105,7 @@ static void t6041_save(struct t6041_sleep *s)
+@@ -1071,6 +1108,7 @@ static void t6041_save(struct t6041_sleep *s)
  			continue;
  		s->gpio_pre[i] = readl(s->gpio + 4 * i);
  	}
@@ -58,41 +68,77 @@ index b6d01a70fe..cb29d591e8 100644
  	/* Only with the GP PCIe block on: apcie_gp and apcie_sys_gp. */
  	s->gp_saved = s->gp_port[0] && s->gp_port[1] && s->gp_phy[0] && s->gp_phy[1] &&
  		      FIELD_GET(PS_ACTUAL, readl(s->ps_apcie[T6041_APCIE_GP])) == 0xf &&
-@@ -1223,6 +1258,13 @@ static unsigned int t6041_gp_pcie_clk(struct t6041_sleep *s)
+@@ -1223,16 +1261,28 @@ static unsigned int t6041_gp_pcie_clk(struct t6041_sleep *s)
  	unsigned int i, late = 0;
  	u32 v;
  
 +	if (s->gp_saved && s->gp_up) {
-+		if (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_GP])) == 0xf)
-+			t6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_GP]);
-+		if (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_SYS_GP])) == 0xf)
-+			t6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_SYS_GP]);
++		if (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_GP])) == 0xf &&
++		    t6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_GP]))
++			late |= s->gp_up;
++		if (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_SYS_GP])) == 0xf &&
++		    t6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_SYS_GP]))
++			late |= s->gp_up;
 +	}
 +
  	for (i = 0; i < T6041_GP_PORTS; i++) {
  		void __iomem *phy = s->gp_phy[i];
  		void __iomem *port = s->gp_port[i];
+ 		u32 cfg = s->gp_phy_pre[i];
+ 		u32 app = s->gp_app_pre[i];
+ 
+-		if (!s->gp_saved || !(s->gp_up & BIT(i)) ||
+-		    FIELD_GET(PS_ACTUAL, readl(s->ps_apcie[T6041_APCIE_GP])) != 0xf ||
+-		    FIELD_GET(PS_ACTUAL, readl(s->ps_apcie[T6041_APCIE_SYS_GP])) != 0xf)
++		if (!s->gp_saved || !(s->gp_up & BIT(i)))
+ 			continue;
++		if (FIELD_GET(PS_ACTUAL, readl(s->ps_apcie[T6041_APCIE_GP])) != 0xf ||
++		    FIELD_GET(PS_ACTUAL, readl(s->ps_apcie[T6041_APCIE_SYS_GP])) != 0xf) {
++			late |= BIT(i);
++			continue;
++		}
+ 		writel(readl(phy) | BIT(0), phy);
+ 		if (readl_poll_timeout_atomic(phy, v, v & BIT(2), 1, 50000))
+ 			late |= BIT(i);
+@@ -1466,6 +1516,7 @@ static int t6041_sleep_enter(suspend_state_t state)
+ 	s->cpm_off_late = 0;
+ 	s->spmi_late = 0;
+ 	s->ps_late = 0;
++	s->apcie_wake_late = 0;
+ 	s->gp_stop_late = 0;
+ 	s->gp_late = 0;
+ 	/* macOS stops the PMP before its last steps; past this a refusal can't go back. */
+@@ -1514,6 +1565,8 @@ static void t6041_sleep_end(void)
+ 		dev_dbg(s->dev, "%u power domains took more than 3 ms to come back\n", s->ps_late);
+ 	if (s->apcie_ret)
+ 		dev_warn(s->dev, "storage link raise timed out at step %d\n", s->apcie_ret);
++	if (s->apcie_wake_late)
++		dev_warn(s->dev, "APCIe auto-PM wake %#x timed out\n", s->apcie_wake_late);
+ 	if (s->gp_stop_late)
+ 		dev_warn(s->dev, "GP PCIe ports %#x stop timed out\n", s->gp_stop_late);
+ 	if (s->gp_late)
 diff --git a/tools/asahi/run-host-tests.py b/tools/asahi/run-host-tests.py
-index f80263e2bf..6b5fcdb249 100644
+index f80263e2bf..d2f46682f4 100644
 --- a/tools/asahi/run-host-tests.py
 +++ b/tools/asahi/run-host-tests.py
-@@ -977,6 +977,10 @@ ASAHI_TESTS = {
+@@ -977,6 +977,11 @@ ASAHI_TESTS = {
      't6030-wiring-tests.py': [(out(), PASS), (out() + ['--old-classifier', 'tb'], PASS),
                                (out() + ['--old-classifier', 'dcp'], PASS)],
      't6040-calibration-tests.py': [([], PASS)],
 +    # 403bd959de38 skips GP PCIe save/stop/restore when apcie_sys_gp is auto-clock-gated (ACTUAL 4).
 +    't6041-sleep-apcie-auto-tests.py': [([], PASS),
 +                                        (['--ref', '403bd959de3818734301c445d1b524a853caa348'], KILL)]
-+        + mutations('--mutation', ('no-save-wake', 'no-clk-wake', 'wrong-order'), []),
++        + mutations('--mutation', ('no-save-wake', 'no-clk-wake', 'no-clear-poll',
++                                   'wrong-order', 'wake-gp-order'), []),
      't604x-cpu-order-tests.py': [(out('--output') + ['--dtc', '{dtc}'], PASS)],
      't6050-dp-tunnel-dt-tests.py': [(out('--output') + ['--dtc', '{dtc}'], PASS)],
      't6050-combo-join-tests.py': [([], PASS)],
 diff --git a/tools/asahi/t6041-sleep-apcie-auto-tests.c b/tools/asahi/t6041-sleep-apcie-auto-tests.c
 new file mode 100644
-index 0000000000..9da4133297
+index 0000000000..0aed4515b4
 --- /dev/null
 +++ b/tools/asahi/t6041-sleep-apcie-auto-tests.c
-@@ -0,0 +1,482 @@
+@@ -0,0 +1,542 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/* Host regression test for T6041 sleep APCIe auto-PM wake before GP PCIe save/stop/restore. */
 +#include <assert.h>
@@ -198,6 +244,7 @@ index 0000000000..9da4133297
 +	u32 gp_perst_pre[T6041_GP_PORTS];
 +	unsigned int gp_up;
 +	bool gp_saved;
++	unsigned int apcie_wake_late;
 +	unsigned int gp_stop_late;
 +	u64 cntkctl;
 +	u64 siq_cfg;
@@ -217,6 +264,9 @@ index 0000000000..9da4133297
 +
 +static u32 ps_apcie_regs[T6041_APCIE_PS_COUNT];
 +static unsigned int ps_apcie_writes[T6041_APCIE_PS_COUNT];
++static unsigned int ps_apcie_pending[T6041_APCIE_PS_COUNT];
++static u32 ps_apcie_pending_actual[T6041_APCIE_PS_COUNT];
++static bool ps_apcie_stuck[T6041_APCIE_PS_COUNT];
 +static u32 ps_spmi_a0_reg;
 +static u32 gp_phy_regs[2];
 +static u32 gp_port_regs[2][0x900 / 4];
@@ -295,8 +345,16 @@ index 0000000000..9da4133297
 +
 +static u32 readl(const void __iomem *addr)
 +{
++	int idx = find_ps_apcie_idx(addr);
 +	int p;
 +	bool is_phy;
++
++	if (idx >= 0 && ps_apcie_pending[idx] > 0) {
++		ps_apcie_pending[idx]--;
++		if (ps_apcie_pending[idx] == 0)
++			ps_apcie_regs[idx] = (ps_apcie_regs[idx] & ~PS_ACTUAL) |
++					     FIELD_PREP(PS_ACTUAL, ps_apcie_pending_actual[idx]);
++	}
 +
 +	if (addr_in_gp_block(addr, &p, &is_phy)) {
 +		assert(FIELD_GET(PS_ACTUAL, ps_apcie_regs[T6041_APCIE_GP]) == 0xf);
@@ -316,9 +374,16 @@ index 0000000000..9da4133297
 +		u32 actual = FIELD_GET(PS_ACTUAL, ps_apcie_regs[idx]);
 +
 +		ps_apcie_writes[idx]++;
-+		if (!(val & PS_AUTO_ENABLE)) {
-+			if (target == 0 || (target == 0xf && apcie_parents_active(idx)))
-+				actual = target;
++		ps_apcie_pending[idx] = 0;
++		if (!(val & PS_AUTO_ENABLE) && !ps_apcie_stuck[idx]) {
++			if (target == 0) {
++				actual = 0;
++			} else if (target == 0xf && apcie_parents_active(idx)) {
++				if (actual != target) {
++					ps_apcie_pending[idx] = 2;
++					ps_apcie_pending_actual[idx] = target;
++				}
++			}
 +		}
 +		ps_apcie_regs[idx] = (val & ~PS_ACTUAL) | FIELD_PREP(PS_ACTUAL, actual);
 +		return;
@@ -384,6 +449,9 @@ index 0000000000..9da4133297
 +	memset(s, 0, sizeof(*s));
 +	memset(ps_apcie_regs, 0, sizeof(ps_apcie_regs));
 +	memset(ps_apcie_writes, 0, sizeof(ps_apcie_writes));
++	memset(ps_apcie_pending, 0, sizeof(ps_apcie_pending));
++	memset(ps_apcie_pending_actual, 0, sizeof(ps_apcie_pending_actual));
++	memset(ps_apcie_stuck, 0, sizeof(ps_apcie_stuck));
 +	memset(gp_phy_regs, 0, sizeof(gp_phy_regs));
 +	memset(gp_port_regs, 0, sizeof(gp_port_regs));
 +	memset(gpio_regs, 0, sizeof(gpio_regs));
@@ -466,6 +534,7 @@ index 0000000000..9da4133297
 +	assert(FIELD_GET(PS_ACTUAL, ps_apcie_regs[T6041_APCIE_PHY_SW]) == 0xf);
 +	assert(!(ps_apcie_regs[T6041_APCIE_PHY_SW] & PS_AUTO_ENABLE));
 +
++	assert(s.apcie_wake_late == 0);
 +	assert(s.gp_saved);
 +	assert(s.gp_up == 0x3);
 +	assert(s.gp_app_pre[0] == APCIE_PORT_APPCLK_EN);
@@ -484,8 +553,9 @@ index 0000000000..9da4133297
 +}
 +
 +/*
-+ * Case 2: wake-side t6041_gp_pcie_clk() when apcie_sys_gp is auto-clock-gated
-+ * (e.g. if t6041_ps_restore() restored auto-PM without t6041_apcie_raise()).
++ * Case 2: wake-side t6041_gp_pcie_clk() when both apcie_gp and apcie_sys_gp
++ * are auto-clock-gated (e.g. if t6041_ps_restore() restored auto-PM without
++ * t6041_apcie_raise()), exercising parent-before-child wake on wake.
 + */
 +static void test_wake_clkgated_sys_gp(void)
 +{
@@ -507,12 +577,15 @@ index 0000000000..9da4133297
 +		gp_port_regs[p][APCIE_PORT_STATUS / 4] = 0;
 +	}
 +
-+	ps_apcie_regs[T6041_APCIE_GP] = 0x000002ff;
++	ps_apcie_regs[T6041_APCIE_GP] = 0x1f00024f;
 +	ps_apcie_regs[T6041_APCIE_SYS_GP] = 0x1f00034f;
 +
 +	late = t6041_gp_pcie_clk(&s);
 +	assert(late == 0);
++	assert(FIELD_GET(PS_ACTUAL, ps_apcie_regs[T6041_APCIE_GP]) == 0xf);
++	assert(!(ps_apcie_regs[T6041_APCIE_GP] & PS_AUTO_ENABLE));
 +	assert(FIELD_GET(PS_ACTUAL, ps_apcie_regs[T6041_APCIE_SYS_GP]) == 0xf);
++	assert(!(ps_apcie_regs[T6041_APCIE_SYS_GP] & PS_AUTO_ENABLE));
 +	for (int p = 0; p < 2; p++) {
 +		assert(gp_port_regs[p][APCIE_PORT_APPCLK / 4] & APCIE_PORT_APPCLK_EN);
 +		assert(gp_port_regs[p][APCIE_PORT_PERST / 4] == BIT(0));
@@ -562,8 +635,40 @@ index 0000000000..9da4133297
 +		assert(FIELD_GET(PS_ACTUAL, ps_apcie_regs[i]) == 0xf);
 +		assert(!(ps_apcie_regs[i] & PS_AUTO_ENABLE));
 +	}
++	assert(s.apcie_wake_late == 0);
 +	assert(s.gp_saved);
 +	assert(s.gp_up == 0x3);
++}
++
++/*
++ * Case 5: a domain that fails to reach ACTUAL=f within the poll budget must
++ * report its failure via apcie_wake_late on save and late on wake.
++ */
++static void test_wake_timeout_reported(void)
++{
++	struct t6041_sleep s;
++	unsigned int late;
++
++	init_sleep(&s);
++	setup_live_gp_ports();
++	ps_apcie_regs[T6041_APCIE_GP] = 0x000002ff;
++	ps_apcie_regs[T6041_APCIE_SYS_GP] = 0x1f00034f;
++	ps_apcie_stuck[T6041_APCIE_SYS_GP] = true;
++
++	t6041_save(&s);
++	assert(s.apcie_wake_late == BIT(T6041_APCIE_SYS_GP));
++	assert(!s.gp_saved);
++	assert(s.gp_up == 0);
++
++	init_sleep(&s);
++	s.gp_saved = true;
++	s.gp_up = 0x3;
++	ps_apcie_regs[T6041_APCIE_GP] = 0x000002ff;
++	ps_apcie_regs[T6041_APCIE_SYS_GP] = 0x1f00034f;
++	ps_apcie_stuck[T6041_APCIE_SYS_GP] = true;
++
++	late = t6041_gp_pcie_clk(&s);
++	assert(late == 0x3);
 +}
 +
 +int main(void)
@@ -572,15 +677,16 @@ index 0000000000..9da4133297
 +	test_wake_clkgated_sys_gp();
 +	test_off_domains_untouched();
 +	test_parent_before_child_wake();
-+	printf("PASS: t6041-sleep APCIe auto-PM wake tests (4/4)\n");
++	test_wake_timeout_reported();
++	printf("PASS: t6041-sleep APCIe auto-PM wake tests (5/5)\n");
 +	return 0;
 +}
 diff --git a/tools/asahi/t6041-sleep-apcie-auto-tests.py b/tools/asahi/t6041-sleep-apcie-auto-tests.py
 new file mode 100755
-index 0000000000..e30d6faf2f
+index 0000000000..db23fc350d
 --- /dev/null
 +++ b/tools/asahi/t6041-sleep-apcie-auto-tests.py
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,125 @@
 +#!/usr/bin/env python3
 +# SPDX-License-Identifier: GPL-2.0-only
 +"""Build and run T6041 sleep APCIe auto-PM wake tests against a register model."""
@@ -603,16 +709,37 @@ index 0000000000..e30d6faf2f
 +    ),
 +    "no-clk-wake": (
 +        "\tif (s->gp_saved && s->gp_up) {\n"
-+        "\t\tif (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_GP])) == 0xf)\n"
-+        "\t\t\tt6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_GP]);\n"
-+        "\t\tif (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_SYS_GP])) == 0xf)\n"
-+        "\t\t\tt6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_SYS_GP]);\n"
++        "\t\tif (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_GP])) == 0xf &&\n"
++        "\t\t    t6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_GP]))\n"
++        "\t\t\tlate |= s->gp_up;\n"
++        "\t\tif (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_SYS_GP])) == 0xf &&\n"
++        "\t\t    t6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_SYS_GP]))\n"
++        "\t\t\tlate |= s->gp_up;\n"
 +        "\t}\n",
 +        "",
++    ),
++    "no-clear-poll": (
++        "\tif (target)\n"
++        "\t\treturn t6041_poll_until_us(reg, val, FIELD_GET(PS_ACTUAL, val) == target, 5000);\n",
++        "\t(void)target;\n",
 +    ),
 +    "wrong-order": (
 +        "\tfor (i = 0; i < T6041_APCIE_PS_COUNT; i++) {",
 +        "\tfor (i = T6041_APCIE_PS_COUNT; i-- > 0;) {",
++    ),
++    "wake-gp-order": (
++        "\t\tif (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_GP])) == 0xf &&\n"
++        "\t\t    t6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_GP]))\n"
++        "\t\t\tlate |= s->gp_up;\n"
++        "\t\tif (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_SYS_GP])) == 0xf &&\n"
++        "\t\t    t6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_SYS_GP]))\n"
++        "\t\t\tlate |= s->gp_up;\n",
++        "\t\tif (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_SYS_GP])) == 0xf &&\n"
++        "\t\t    t6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_SYS_GP]))\n"
++        "\t\t\tlate |= s->gp_up;\n"
++        "\t\tif (FIELD_GET(PS_TARGET, readl(s->ps_apcie[T6041_APCIE_GP])) == 0xf &&\n"
++        "\t\t    t6041_ps_clear_auto(s->ps_apcie[T6041_APCIE_GP]))\n"
++        "\t\t\tlate |= s->gp_up;\n",
 +    ),
 +}
 +
