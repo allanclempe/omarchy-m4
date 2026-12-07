@@ -53,13 +53,15 @@ Process every entry in `mirror_actions` whose `action` is not `keep_open`:
 - **`auto_close`:**
   - Leave a one-line comment citing the closed upstream PR URL (no AI
     attribution), then run `gh pr close <n> --repo allanclempe/omarchy-m4`.
-- **`verify_then_merge` / `verify_then_close`** (inferred matches with no
-  explicit link):
+- **`verify_then_merge` / `verify_then_close`** (`cited` body/comment mentions
+  or `inferred` title matches without a structured upstream link):
   - Inspect both PRs' changed files and diffs. If they unambiguously implement
     the exact same change, follow the matching merge/retarget/close path above;
     if any doubt remains, escalate instead of guessing.
-- **`escalate_*`** (`escalate_mid_stack`, `escalate_stack_bottom_close`,
-  `escalate_mixed_upstream`, `escalate_ambiguous_match`):
+- **`escalate_*`** (`escalate_draft_local`, `escalate_local_ci_failing`,
+  `escalate_unverified_refs`, `escalate_mid_stack`,
+  `escalate_stack_bottom_close`, `escalate_mixed_upstream`,
+  `escalate_ambiguous_match`):
   - Leave the `omarchy-m4` PR untouched and add it to **Needs your decision**.
 
 *Done when:* every settled `omarchy-m4` PR is merged, closed, or queued for
@@ -93,8 +95,11 @@ For each PR with non-empty `needs_attention`:
 2. **CI failures (`failing_ci`):** inspect failed job logs
    (`gh run view <run-id> --repo <repo> --log-failed`). Fix real regressions and
    verify locally; note infrastructure flakes without churning commits.
-3. **Review threads, changes requested, and comments:** verify every bot and
-   colleague finding against the actual source code before editing.
+3. **Review threads, changes requested, review bodies, and comments:** check
+   `unresolved_threads`, `changes_requested_reviews`,
+   `unanswered_review_comments` (`COMMENTED` review bodies), and
+   `unanswered_comments`, verifying every bot and colleague finding against the
+   actual source code before editing.
    - **Act autonomously:** clear bugs, CI/lint/style fixes, straightforward
      requested changes, rebases, and concise evidence-backed replies dismissing
      verified false-positive bot findings.
@@ -115,11 +120,14 @@ and verified or added to **Needs your decision**.
 
 ## 4. Sync matching `patches/*.patch` in `allanclempe/omarchy-m4`
 
-For every upstream PR you pushed commits to in Step 3 that lists one or more
+For every upstream PR you pushed commits to in Step 3 that lists
 `matched_patch_files` on an open `omarchy-m4` PR, regenerate each matching
 patch in a clean worktree for that `omarchy-m4` PR branch following
 [`references/repo-rules.md`](references/repo-rules.md), verify `git apply --check`
 and relevant `tools/tests/*`, commit with the branch's `oms-NN` scope, and push.
+If `unmapped_local_patch_files` is non-empty (a multi-upstream local PR with
+patches not yet in `patches/README.md`), inspect each patch's target files
+before regenerating so only the patch for that upstream repository is updated.
 Escalate if the local PR branch conflicts or cannot be updated cleanly.
 
 *Done when:* every modified upstream PR's local `patches/*.patch` counterpart

@@ -61,7 +61,7 @@ carries one or more `patches/*.patch` files:
 1. Check the existing patch format in the `omarchy-m4` PR branch:
    - Starts with `From <40-hex>` → regenerate with `git format-patch --stdout <base>..HEAD`
      (preserving Allan's `Signed-off-by` when present).
-   - Starts with `diff --git` → regenerate with `git diff <base>..HEAD`.
+   - Starts with `diff --git` → regenerate with `git -c diff.mnemonicPrefix=false diff <base>..HEAD`.
 2. In the upstream checkout, verify the regenerated patch applies cleanly to
    `<base>` with `git apply --check`.
 3. In a clean worktree for the `omarchy-m4` PR branch:

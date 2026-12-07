@@ -41,10 +41,25 @@ PR_URL_RE = re.compile(
     r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/pull/(\d+)"
 )
 SHORTHAND_REF_RE = re.compile(
-    r"(?<![A-Za-z0-9_.-/])([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)#(\d+)"
+    r"(?<![A-Za-z0-9_./-])([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+)#(\d+)"
     r"((?:(?:\s*,\s*(?:and\s+|&\s+)?|\s+(?:and|&)\s+)#\d+)*)\b"
 )
+STRUCTURED_UPSTREAM_LINE_RE = re.compile(
+    r"^\s*(?:[-*]\s+)?(?:\*\*)?"
+    r"(?:upstream(?:\s+prs?)?(?:\s+(?:opened|link|url))?|"
+    r"sent(?:\s+upstream)?\s+as|"
+    r"merged\s+upstream\s+as|"
+    r"tracked\s+upstream(?:\s+(?:as|at|in))?)"
+    r"(?:\*\*)?\s*[:\-]\s*(.+)$",
+    re.IGNORECASE,
+)
 GREPTILE_FIVE_OF_FIVE_RE = re.compile(r"Confidence Score:\s*5/5\b", re.IGNORECASE)
+
+NormKey = tuple[str, int]
+
+
+def norm_key(repo: str, number: int) -> NormKey:
+    return (repo.strip().lower(), int(number))
 COMMIT_PREFIX_RE = re.compile(
     r"^(?:(?:fix|feat|chore|docs|refactor|test|ci|build|perf|style)"
     r"(?:\([^)]*\))?:\s*|"
@@ -197,13 +212,16 @@ def detect_author(explicit: str | None) -> str:
     return out
 
 
-def parse_patches_readme(repo_root: Path) -> tuple[dict[str, list[tuple[str, int]]], set[str]]:
-    """Parse patches/README.md for patch->upstream PR mappings and upstream repos."""
+def parse_patches_readme(
+    repo_root: Path,
+) -> tuple[dict[str, set[NormKey]], dict[str, set[str]], set[str]]:
+    """Parse patches/README.md for patch->upstream PR/repo mappings and upstream repos."""
     readme = repo_root / "patches" / "README.md"
-    patch_map: dict[str, list[tuple[str, int]]] = {}
+    patch_pr_map: dict[str, set[NormKey]] = {}
+    patch_repo_map: dict[str, set[str]] = {}
     repos: set[str] = set()
     if not readme.is_file():
-        return patch_map, repos
+        return patch_pr_map, patch_repo_map, repos
 
     text = readme.read_text(encoding="utf-8", errors="replace")
     for line in text.splitlines():
@@ -219,14 +237,37 @@ def parse_patches_readme(repo_root: Path) -> tuple[dict[str, list[tuple[str, int
         row_text = " ".join(cols[1:])
         refs = extract_pr_refs(row_text, include_shorthand=True)
         if refs:
-            patch_map[patch_path] = sorted(refs)
-            for repo, _num in refs:
+            pr_keys = patch_pr_map.setdefault(patch_path, set())
+            repo_set = patch_repo_map.setdefault(patch_path, set())
+            for repo, num in refs:
+                pr_keys.add(norm_key(repo, num))
+                repo_set.add(repo.lower())
                 repos.add(repo)
         # Also pick up explicit owner/repo in the Upstream column.
-        up_match = re.match(r"^([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)\b", cols[1])
+        up_match = re.match(r"^([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+)\b", cols[1])
         if up_match:
-            repos.add(up_match.group(1))
-    return patch_map, repos
+            repo_name = up_match.group(1)
+            patch_repo_map.setdefault(patch_path, set()).add(repo_name.lower())
+            repos.add(repo_name)
+    return patch_pr_map, patch_repo_map, repos
+
+
+def extract_structured_upstream_refs(
+    text: str,
+    *,
+    exclude_repo: str | None = None,
+) -> set[tuple[str, int]]:
+    """Extract PR refs declared on explicit upstream-link lines (e.g. 'Upstream PR opened: ...')."""
+    refs: set[tuple[str, int]] = set()
+    for line in (text or "").splitlines():
+        m = STRUCTURED_UPSTREAM_LINE_RE.match(line)
+        if m:
+            refs |= extract_pr_refs(
+                m.group(1),
+                include_shorthand=True,
+                exclude_repo=exclude_repo,
+            )
+    return refs
 
 
 def extract_pr_refs(
@@ -322,6 +363,13 @@ query($owner: String!, $name: String!, $cursor: String) {
         mergeStateStatus
         updatedAt
         body
+        commits(last: 1) {
+          nodes {
+            commit {
+              statusCheckRollup { state }
+            }
+          }
+        }
         comments(first: 100) {
           nodes {
             body
@@ -482,8 +530,19 @@ query($owner: String!, $name: String!, $number: Int!) {
                 contexts(first: 100) {
                   nodes {
                     __typename
-                    ... on CheckRun { name status conclusion detailsUrl }
-                    ... on StatusContext { context state targetUrl }
+                    ... on CheckRun {
+                      name
+                      status
+                      conclusion
+                      startedAt
+                      completedAt
+                      detailsUrl
+                      checkSuite {
+                        id
+                        workflowRun { workflow { name } }
+                      }
+                    }
+                    ... on StatusContext { context state targetUrl createdAt }
                   }
                 }
               }
@@ -710,32 +769,57 @@ def summarize_open_pr_health(
     head_committed_at = (head_commit or {}).get("committedDate") or ""
 
     rollup = (head_commit or {}).get("statusCheckRollup") or {}
+    rollup_state = (rollup.get("state") or "").upper() or None
     contexts = (rollup.get("contexts") or {}).get("nodes") or []
-    checks_by_name: dict[str, dict[str, Any]] = {}
+    checks_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
     for ctx in contexts:
         typename = ctx.get("__typename")
         if typename == "CheckRun":
             cname = ctx.get("name") or "unnamed-check"
-            checks_by_name[cname] = {
+            suite = ctx.get("checkSuite") or {}
+            wf_name = (
+                ((suite.get("workflowRun") or {}).get("workflow") or {}).get("name")
+                or ""
+            )
+            suite_scope = wf_name or str(suite.get("id") or "")
+            ts = str(ctx.get("completedAt") or ctx.get("startedAt") or "")
+            url = ctx.get("detailsUrl") or ""
+            # Distinguish checks from different workflows; when neither workflow
+            # nor timestamp is available, distinguish by URL so checks don't clobber.
+            scope = suite_scope if suite_scope else ("" if ts else url)
+            ckey = ("CheckRun", scope, cname)
+            entry = {
                 "name": cname,
+                "workflow": wf_name,
                 "kind": "CheckRun",
                 "status": ctx.get("status") or "",
                 "conclusion": ctx.get("conclusion") or "",
-                "url": ctx.get("detailsUrl") or "",
+                "timestamp": ts,
+                "url": url,
             }
+            prev = checks_by_key.get(ckey)
+            if prev is None or ts >= prev["timestamp"]:
+                checks_by_key[ckey] = entry
         elif typename == "StatusContext":
             cname = ctx.get("context") or "unnamed-status"
-            checks_by_name[cname] = {
+            ts = str(ctx.get("createdAt") or "")
+            ckey = ("StatusContext", "", cname)
+            entry = {
                 "name": cname,
+                "workflow": "",
                 "kind": "StatusContext",
                 "status": ctx.get("state") or "",
                 "conclusion": ctx.get("state") or "",
+                "timestamp": ts,
                 "url": ctx.get("targetUrl") or "",
             }
+            prev = checks_by_key.get(ckey)
+            if prev is None or ts >= prev["timestamp"]:
+                checks_by_key[ckey] = entry
 
     failing_checks: list[dict[str, Any]] = []
     pending_checks: list[dict[str, Any]] = []
-    for chk in checks_by_name.values():
+    for chk in checks_by_key.values():
         if chk["kind"] == "CheckRun":
             if chk["status"] in PENDING_CHECK_STATUSES:
                 pending_checks.append(chk)
@@ -791,14 +875,24 @@ def summarize_open_pr_health(
             }
         )
 
-    # Top-level comments since author's latest comment
+    # Track author's latest activity timestamp across top-level comments and non-empty reviews.
     top_comments = (pr.get("comments") or {}).get("nodes") or []
-    last_author_comment_at = ""
+    reviews = (pr.get("reviews") or {}).get("nodes") or []
+    last_author_activity_at = ""
     for c in top_comments:
         login, _atype = classify_author(c.get("author"))
         ts = c.get("createdAt") or ""
-        if login.lower() == author_low and ts > last_author_comment_at:
-            last_author_comment_at = ts
+        if login.lower() == author_low and ts > last_author_activity_at:
+            last_author_activity_at = ts
+    for rev in reviews:
+        login, _atype = classify_author(rev.get("author"))
+        ts = rev.get("submittedAt") or ""
+        if (
+            login.lower() == author_low
+            and (rev.get("body") or "").strip()
+            and ts > last_author_activity_at
+        ):
+            last_author_activity_at = ts
 
     unanswered_comments: list[dict[str, Any]] = []
     has_human_comment = False
@@ -808,7 +902,7 @@ def summarize_open_pr_health(
         ts = c.get("createdAt") or ""
         if login.lower() == author_low:
             continue
-        if last_author_comment_at and ts <= last_author_comment_at:
+        if last_author_activity_at and ts <= last_author_activity_at:
             continue
         after_head = bool(head_committed_at and ts > head_committed_at)
         body_text = c.get("body") or ""
@@ -830,22 +924,45 @@ def summarize_open_pr_health(
             }
         )
 
-    # Latest decisive review state per reviewer
+    # Latest decisive review state per reviewer + non-empty COMMENTED review bodies.
     latest_review_by_user: dict[str, dict[str, Any]] = {}
-    for rev in (pr.get("reviews") or {}).get("nodes") or []:
+    unanswered_review_comments: list[dict[str, Any]] = []
+    has_unanswered_review_comment = False
+    for rev in reviews:
         login, atype = classify_author(rev.get("author"))
         if login.lower() == author_low:
             continue
         rstate = rev.get("state") or ""
+        ts = rev.get("submittedAt") or ""
+        body_text = (rev.get("body") or "").strip()
         if rstate in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
             latest_review_by_user[login.lower()] = {
                 "author": login,
                 "author_type": atype,
                 "state": rstate,
-                "submitted_at": rev.get("submittedAt") or "",
+                "submitted_at": ts,
                 "body": rev.get("body") or "",
                 "url": rev.get("url"),
             }
+        elif rstate == "COMMENTED" and body_text:
+            if last_author_activity_at and ts <= last_author_activity_at:
+                continue
+            after_head = bool(head_committed_at and ts > head_committed_at)
+            info_bot = is_informational_bot_comment(login, atype, body_text)
+            if atype == "human" or (after_head and not info_bot):
+                has_unanswered_review_comment = True
+            unanswered_review_comments.append(
+                {
+                    "id": rev.get("id"),
+                    "author": login,
+                    "author_type": atype,
+                    "is_informational_bot": info_bot,
+                    "submitted_at": ts,
+                    "after_latest_commit": after_head,
+                    "body": body_text,
+                    "url": rev.get("url"),
+                }
+            )
     changes_requested = [
         r for r in latest_review_by_user.values() if r["state"] == "CHANGES_REQUESTED"
     ]
@@ -866,7 +983,7 @@ def summarize_open_pr_health(
         needs_attention.append("mergeability_unknown")
     if merge_state == "BEHIND":
         needs_attention.append("behind")
-    if failing_checks:
+    if failing_checks or rollup_state in ("FAILURE", "ERROR"):
         needs_attention.append("failing_ci")
     if changes_requested:
         needs_attention.append("changes_requested")
@@ -878,6 +995,8 @@ def summarize_open_pr_health(
         needs_attention.append("unanswered_human_comments")
     if has_bot_comment:
         needs_attention.append("unanswered_bot_comments")
+    if has_unanswered_review_comment:
+        needs_attention.append("unanswered_review_comments")
 
     head_repo_info = pr.get("headRepository") or {}
     return {
@@ -898,15 +1017,17 @@ def summarize_open_pr_health(
         "mergeable": mergeable,
         "merge_state_status": merge_state,
         "review_decision": pr.get("reviewDecision"),
-        "rollup_state": rollup.get("state"),
+        "rollup_state": rollup_state,
         "failing_checks": failing_checks,
         "pending_checks": pending_checks,
         "changes_requested_reviews": changes_requested,
         "unresolved_threads": unresolved_threads,
         "unanswered_comments": unanswered_comments,
+        "unanswered_review_comments": unanswered_review_comments,
         "needs_attention": needs_attention,
         "linked_local_prs": [],
         "matched_patch_files": [],
+        "unmapped_local_patch_files": [],
     }
 
 
@@ -972,40 +1093,78 @@ def plan_mirror_action(
     matched_upstreams: list[dict[str, Any]],
     match_confidence: str,
     ambiguous: bool = False,
+    unverified_refs: list[str] | None = None,
 ) -> dict[str, Any]:
     states = [u["state"].upper() for u in matched_upstreams]
     role = topo["stack_role"]
     child_prs = topo["child_prs"]
     parent_pr = topo["parent_pr"]
+    is_draft = bool(local_pr.get("isDraft"))
     conflicts = (
         local_pr.get("mergeable") == "CONFLICTING"
         or local_pr.get("mergeStateStatus") == "DIRTY"
     )
+    local_commits = (local_pr.get("commits") or {}).get("nodes") or []
+    local_head = (local_commits[-1] or {}).get("commit") if local_commits else {}
+    local_rollup_state = (
+        (((local_head or {}).get("statusCheckRollup") or {}).get("state") or "").upper()
+        or None
+    )
 
     reason = ""
     retarget_prs: list[int] = []
+    unverified_list = sorted(unverified_refs or [])
 
-    if ambiguous:
+    if unverified_list:
+        action = "escalate_unverified_refs"
+        reason = (
+            "Could not verify linked upstream reference(s) due to GitHub API errors "
+            f"({', '.join(unverified_list)}); refusing to auto-merge or auto-close."
+        )
+    elif ambiguous:
         action = "escalate_ambiguous_match"
         reason = "Multiple upstream PRs matched by title similarity; confirm which one corresponds."
+    elif any(s == "CLOSED" for s in states) and not all(s == "CLOSED" for s in states):
+        action = "escalate_mixed_upstream"
+        mixed_states = ", ".join(
+            f"{u['key']}={u['state']}" for u in matched_upstreams
+        )
+        reason = (
+            f"Local PR maps to multiple upstream PRs with mixed states ({mixed_states})."
+        )
     elif any(s == "OPEN" for s in states):
         action = "keep_open"
         open_keys = [u["key"] for u in matched_upstreams if u["state"].upper() == "OPEN"]
         reason = f"Waiting on open upstream PR(s): {', '.join(open_keys)}."
     elif all(s == "MERGED" for s in states):
-        if match_confidence != "explicit":
+        if is_draft:
+            action = "escalate_draft_local"
+            reason = (
+                "All linked upstream PR(s) merged, but local PR is still a draft; "
+                "confirm before marking ready and merging."
+            )
+        elif local_rollup_state in ("FAILURE", "ERROR"):
+            action = "escalate_local_ci_failing"
+            reason = (
+                f"All linked upstream PR(s) merged, but local PR checks are {local_rollup_state}."
+            )
+        elif match_confidence != "explicit":
             if role in ("standalone", "stack_bottom"):
                 action = "verify_then_merge"
-                retarget_prs = child_prs if role == "stack_bottom" else []
+                retarget_prs = list(child_prs) if role == "stack_bottom" else []
+                label = (
+                    "body/comment citation (not a structured upstream link)"
+                    if match_confidence == "cited"
+                    else "title similarity (no explicit link)"
+                )
                 reason = (
-                    "Matched by title similarity (no explicit link); inspect diffs to confirm "
-                    "identity before merging."
+                    f"Matched by {label}; inspect diffs to confirm identity before merging."
                 )
             else:
                 action = "escalate_mid_stack"
                 reason = (
-                    f"Inferred upstream merge on {role} PR (base '{local_pr['baseRefName']}', "
-                    f"parent #{parent_pr}); needs decision."
+                    f"Upstream merge ({match_confidence} match) on {role} PR "
+                    f"(base '{local_pr['baseRefName']}', parent #{parent_pr}); needs decision."
                 )
         elif role == "standalone":
             action = "auto_merge"
@@ -1024,18 +1183,28 @@ def plan_mirror_action(
                 f"(base '{local_pr['baseRefName']}', parent #{parent_pr}); do not rewrite stack automatically."
             )
     elif all(s == "CLOSED" for s in states):
-        if match_confidence != "explicit":
+        if is_draft:
+            action = "escalate_draft_local"
+            reason = (
+                "Linked upstream PR(s) closed without merge, but local PR is still a draft; "
+                "confirm whether to close or keep as WIP."
+            )
+        elif match_confidence != "explicit":
             if role == "standalone":
                 action = "verify_then_close"
+                label = (
+                    "body/comment citation (not a structured upstream link)"
+                    if match_confidence == "cited"
+                    else "title similarity (no explicit link)"
+                )
                 reason = (
-                    "Matched by title similarity (no explicit link); inspect diffs to confirm "
-                    "identity before closing."
+                    f"Matched by {label}; inspect diffs to confirm identity before closing."
                 )
             else:
                 action = "escalate_mid_stack"
                 reason = (
-                    f"Inferred upstream close on stacked PR ({role}); needs decision to avoid "
-                    "corrupting child or parent branches."
+                    f"Upstream close ({match_confidence} match) on stacked PR ({role}); "
+                    "needs decision to avoid corrupting child or parent branches."
                 )
         elif role == "standalone":
             action = "auto_close"
@@ -1073,7 +1242,8 @@ def plan_mirror_action(
         "local_title": local_pr.get("title") or "",
         "head_ref": local_pr.get("headRefName") or "",
         "base_ref": local_pr.get("baseRefName") or "",
-        "is_draft": bool(local_pr.get("isDraft")),
+        "is_draft": is_draft,
+        "local_rollup_state": local_rollup_state,
         "stack_role": role,
         "parent_pr": parent_pr,
         "child_prs": child_prs,
@@ -1095,11 +1265,50 @@ def plan_mirror_action(
             }
             for u in matched_upstreams
         ],
+        "unverified_refs": unverified_list,
         "patch_files": patch_files,
         "action": action,
         "retarget_prs": retarget_prs,
         "reason": reason,
     }
+
+
+def select_patches_for_upstream(
+    patch_files: list[str],
+    upstream_key: NormKey,
+    *,
+    num_matched_upstreams: int,
+    patch_pr_map: dict[str, set[NormKey]],
+    patch_repo_map: dict[str, set[str]],
+) -> tuple[list[str], list[str]]:
+    """Return (matched_patches, unmapped_patches) for one upstream PR without cross-contamination."""
+    if not patch_files:
+        return ([], [])
+    repo_low = upstream_key[0]
+    exact = [p for p in patch_files if upstream_key in patch_pr_map.get(p, set())]
+    if exact:
+        return (sorted(exact), [])
+
+    by_repo = [
+        p
+        for p in patch_files
+        if repo_low in patch_repo_map.get(p, set())
+        and not (patch_pr_map.get(p) and upstream_key not in patch_pr_map[p])
+    ]
+    if by_repo:
+        return (sorted(by_repo), [])
+
+    # Unmapped patches (e.g. new patches whose README row isn't on main yet):
+    # filter out patches explicitly owned by another upstream PR or repo.
+    candidates = [
+        p
+        for p in patch_files
+        if not (patch_pr_map.get(p) and upstream_key not in patch_pr_map[p])
+        and not (patch_repo_map.get(p) and repo_low not in patch_repo_map[p])
+    ]
+    if num_matched_upstreams == 1:
+        return (sorted(candidates), [])
+    return ([], sorted(candidates))
 
 
 def build_inventory(
@@ -1112,7 +1321,8 @@ def build_inventory(
     lookback_days: int = 90,
 ) -> dict[str, Any]:
     only_repo_set = {r.lower() for r in (only_repos or [])} if only_repos else None
-    patch_map, readme_repos = parse_patches_readme(repo_root)
+    narrowed = bool(only_repo_set or explicit_prs)
+    patch_pr_map, patch_repo_map, readme_repos = parse_patches_readme(repo_root)
     default_branch, local_prs = fetch_local_open_prs(local_repo)
     topo = compute_stack_topology(local_prs, default_branch)
 
@@ -1123,23 +1333,30 @@ def build_inventory(
         if repo.lower() != local_repo.lower():
             allowed_repos.add(repo.lower())
 
-    local_refs: dict[int, set[tuple[str, int]]] = {}
+    # Separate structured explicit declarations from general body/comment citations.
+    # Note: do NOT inject main's patches/README.md rows as mirror triggers (they can
+    # reference historical already-merged PRs when a local cleanup PR deletes/edits old patches).
+    local_strong_refs: dict[int, dict[NormKey, tuple[str, int]]] = {}
+    local_cited_refs: dict[int, dict[NormKey, tuple[str, int]]] = {}
     for pr in local_prs:
         texts = [pr.get("body") or ""] + [
             c.get("body") or "" for c in (pr.get("comments") or {}).get("nodes") or []
         ]
-        refs: set[tuple[str, int]] = set()
+        strong: dict[NormKey, tuple[str, int]] = {}
+        cited: dict[NormKey, tuple[str, int]] = {}
         for t in texts:
-            refs |= extract_pr_refs(t, include_shorthand=True, exclude_repo=local_repo)
+            for repo, num in extract_structured_upstream_refs(t, exclude_repo=local_repo):
+                strong.setdefault(norm_key(repo, num), (repo, num))
+            for repo, num in extract_pr_refs(
+                t, include_shorthand=True, exclude_repo=local_repo
+            ):
+                k = norm_key(repo, num)
+                if k not in strong:
+                    cited.setdefault(k, (repo, num))
             for repo in extract_pull_url_repos(t, exclude_repo=local_repo):
                 allowed_repos.add(repo.lower())
-        for f in (pr.get("files") or {}).get("nodes") or []:
-            fpath = f.get("path") or ""
-            for pair in patch_map.get(fpath, []):
-                if pair[0].lower() != local_repo.lower():
-                    refs.add(pair)
-                    allowed_repos.add(pair[0].lower())
-        local_refs[pr["number"]] = refs
+        local_strong_refs[pr["number"]] = strong
+        local_cited_refs[pr["number"]] = cited
 
     # Extra individual repos not already covered by allowed_owners.
     extra_repos = sorted(
@@ -1148,15 +1365,22 @@ def build_inventory(
         if r.split("/", 1)[0] not in allowed_owners and r != local_repo.lower()
     )
 
-    # Discover Allan's upstream PRs.
-    upstream_index: dict[tuple[str, int], dict[str, Any]] = {}
-    explicit_pr_keys: set[tuple[str, int]] | None = None
+    # Discover Allan's upstream PRs, keyed strictly by normalized (repo.lower(), number).
+    upstream_index: dict[NormKey, dict[str, Any]] = {}
+    explicit_pr_keys: set[NormKey] | None = None
+    explicit_pr_raw: dict[NormKey, tuple[str, int]] = {}
     if explicit_prs:
-        explicit_pr_keys = {parse_pr_spec(s) for s in explicit_prs}
-        for repo, num in sorted(explicit_pr_keys):
+        explicit_pr_keys = set()
+        for spec in explicit_prs:
+            repo, num = parse_pr_spec(spec)
+            nk = norm_key(repo, num)
+            explicit_pr_keys.add(nk)
+            explicit_pr_raw[nk] = (repo, num)
+        for nk in sorted(explicit_pr_keys):
+            repo, num = explicit_pr_raw[nk]
             detail = fetch_pr_detail(repo, num, include_threads=True)
             if detail:
-                upstream_index[(repo, num)] = {
+                upstream_index[nk] = {
                     "repo": repo,
                     "number": num,
                     "key": f"{repo}#{num}",
@@ -1192,7 +1416,8 @@ def build_inventory(
                 state = (item.get("state") or "").upper()
                 if state not in ("OPEN", "MERGED", "CLOSED"):
                     state = "OPEN"
-                upstream_index[(repo, num)] = {
+                nk = norm_key(repo, num)
+                upstream_index[nk] = {
                     "repo": repo,
                     "number": num,
                     "key": f"{repo}#{num}",
@@ -1236,68 +1461,100 @@ def build_inventory(
                     check_cutoff=True,
                 )
 
-    # Verify any candidate reference from open local PRs that isn't already in upstream_index,
-    # keeping ONLY PullRequests authored by `author` (filters out issues & context citations).
-    author_low = author.lower()
-    verified_non_author: set[tuple[str, int]] = set()
-    for _local_num, refs in local_refs.items():
-        for repo, num in sorted(refs):
-            key = (repo, num)
-            if key in upstream_index or key in verified_non_author:
-                continue
-            if explicit_pr_keys is not None and key not in explicit_pr_keys:
-                continue
-            if not is_in_scope_repo(
-                repo,
-                local_repo=local_repo,
-                allowed_owners=allowed_owners,
-                allowed_repos=allowed_repos,
-                only_repos=only_repo_set,
-            ):
-                continue
-            try:
-                detail = fetch_pr_detail(repo, num, include_threads=False)
-            except GhError:
-                verified_non_author.add(key)
-                continue
-            if not detail:
-                verified_non_author.add(key)
-                continue
-            pr_author = ((detail.get("author") or {}).get("login") or "").lower()
-            if pr_author != author_low:
-                verified_non_author.add(key)
-                continue
-            upstream_index[key] = {
-                "repo": repo,
-                "number": num,
-                "key": f"{repo}#{num}",
-                "state": (detail.get("state") or "OPEN").upper(),
-                "title": detail.get("title") or "",
-                "url": detail.get("url") or f"https://github.com/{repo}/pull/{num}",
-                "body": detail.get("body") or "",
-                "is_draft": bool(detail.get("isDraft")),
-                "updated_at": detail.get("updatedAt") or "",
-                "author": author,
-                "detail": None,
-            }
+    def matches_narrow_filter(nk: NormKey) -> bool:
+        if explicit_pr_keys is not None:
+            return nk in explicit_pr_keys
+        if only_repo_set is not None:
+            return nk[0] in only_repo_set
+        return True
 
-    # Case-insensitive key lookup for upstream_index.
-    upstream_by_low: dict[tuple[str, int], tuple[str, int]] = {
-        (repo.lower(), num): (repo, num) for repo, num in upstream_index
-    }
-
-    # Build upstream -> local backlink map from upstream PR bodies.
-    backlinks: dict[int, set[tuple[str, int]]] = {}
+    # Build upstream -> local backlink map from upstream PR bodies already in upstream_index.
+    backlinks: dict[int, set[NormKey]] = {}
     local_repo_low = local_repo.lower()
-    for key, up in upstream_index.items():
+    for nk, up in upstream_index.items():
         for ref_repo, ref_num in extract_pr_refs(up.get("body") or "", include_shorthand=True):
             if ref_repo.lower() == local_repo_low:
-                backlinks.setdefault(ref_num, set()).add(key)
+                backlinks.setdefault(ref_num, set()).add(nk)
+
+    # Verify candidate refs from open local PRs:
+    # - In full runs, verify every external ref (full URL or shorthand) so external repos
+    #   referenced via shorthand aren't silently dropped.
+    # - In narrowed runs (--pr / --only-repo), if a local PR touches any narrowed target,
+    #   still verify ALL of its sibling refs so multi-upstream PRs never falsely auto-merge!
+    # - On GhError, record in `unverified_refs` (never discard into `verified_non_author`).
+    author_low = author.lower()
+    verified_non_author: set[NormKey] = set()
+    unverified_refs: dict[NormKey, str] = {}
+    sibling_only_keys: set[NormKey] = set()
+
+    def ensure_verified(nk: NormKey, raw_repo: str, num: int, *, is_sibling: bool = False) -> None:
+        if nk in upstream_index or nk in verified_non_author or nk in unverified_refs:
+            return
+        try:
+            detail = fetch_pr_detail(raw_repo, num, include_threads=False)
+        except GhError as exc:
+            unverified_refs[nk] = str(exc)
+            return
+        if not detail:
+            verified_non_author.add(nk)
+            return
+        pr_author = ((detail.get("author") or {}).get("login") or "").lower()
+        if pr_author != author_low:
+            verified_non_author.add(nk)
+            return
+        canon_url = detail.get("url") or f"https://github.com/{raw_repo}/pull/{num}"
+        url_match = PR_URL_RE.match(canon_url)
+        canon_repo = f"{url_match.group(1)}/{url_match.group(2)}" if url_match else raw_repo
+        upstream_index[nk] = {
+            "repo": canon_repo,
+            "number": num,
+            "key": f"{canon_repo}#{num}",
+            "state": (detail.get("state") or "OPEN").upper(),
+            "title": detail.get("title") or "",
+            "url": canon_url,
+            "body": detail.get("body") or "",
+            "is_draft": bool(detail.get("isDraft")),
+            "updated_at": detail.get("updatedAt") or "",
+            "author": author,
+            "detail": None,
+        }
+        if is_sibling and not matches_narrow_filter(nk):
+            sibling_only_keys.add(nk)
+        elif not narrowed and canon_repo.lower() != local_repo_low:
+            allowed_repos.add(canon_repo.lower())
+
+    for pr in local_prs:
+        num = pr["number"]
+        strong_map = local_strong_refs.get(num, {})
+        cited_map = local_cited_refs.get(num, {})
+        all_refs = dict(cited_map)
+        all_refs.update(strong_map)
+        if not all_refs:
+            continue
+        if narrowed:
+            touches_target = any(matches_narrow_filter(nk) for nk in all_refs) or any(
+                matches_narrow_filter(nk) for nk in backlinks.get(num, set())
+            )
+            if not touches_target:
+                continue
+        for nk, (raw_repo, ref_num) in sorted(all_refs.items()):
+            ensure_verified(nk, raw_repo, ref_num, is_sibling=narrowed)
+
+    # Recompute extra_repos in case shorthand verification discovered an external repo.
+    extra_repos = sorted(
+        r
+        for r in allowed_repos
+        if r.split("/", 1)[0] not in allowed_owners and r != local_repo_low
+    )
 
     # Hydrate all OPEN in-scope upstream PRs with full health details.
-    open_upstream_summaries: dict[tuple[str, int], dict[str, Any]] = {}
-    for key, up in sorted(upstream_index.items(), key=lambda kv: (kv[0][0].lower(), kv[0][1])):
+    open_upstream_summaries: dict[NormKey, dict[str, Any]] = {}
+    for nk, up in sorted(upstream_index.items()):
         if up["state"] != "OPEN":
+            continue
+        if nk in sibling_only_keys:
+            continue
+        if narrowed and not matches_narrow_filter(nk):
             continue
         detail = up.get("detail")
         if detail is None or "reviewThreads" not in detail:
@@ -1305,33 +1562,77 @@ def build_inventory(
         if not detail:
             continue
         summary = summarize_open_pr_health(up["repo"], detail, author=author)
-        open_upstream_summaries[key] = summary
+        open_upstream_summaries[nk] = summary
 
     # Match open local PRs <-> upstream PRs and compute mirror actions.
     mirror_actions: list[dict[str, Any]] = []
     unmatched_local_prs: list[dict[str, Any]] = []
+    infer_pool = {
+        nk: up
+        for nk, up in upstream_index.items()
+        if not narrowed or matches_narrow_filter(nk)
+    }
 
     for pr in local_prs:
         num = pr["number"]
-        explicit_keys: list[tuple[str, int]] = []
-        seen_keys: set[tuple[str, int]] = set()
-        for ref_repo, ref_num in sorted(local_refs.get(num, set())):
-            canon = upstream_by_low.get((ref_repo.lower(), ref_num))
-            if canon and canon not in seen_keys:
-                seen_keys.add(canon)
-                explicit_keys.append(canon)
-        for back_key in sorted(backlinks.get(num, set())):
-            if back_key not in seen_keys:
-                seen_keys.add(back_key)
-                explicit_keys.append(back_key)
+        strong_map = local_strong_refs.get(num, {})
+        cited_map = local_cited_refs.get(num, {})
+        back_keys = sorted(backlinks.get(num, set()))
 
-        if explicit_keys:
-            matched_keys = explicit_keys
+        strong_verified: list[NormKey] = []
+        strong_unverified: list[str] = []
+        seen: set[NormKey] = set()
+        for nk in sorted(strong_map):
+            if nk in upstream_index and nk not in seen:
+                seen.add(nk)
+                strong_verified.append(nk)
+            elif nk in unverified_refs:
+                raw_repo, ref_num = strong_map[nk]
+                strong_unverified.append(f"{raw_repo}#{ref_num}")
+        for nk in back_keys:
+            if nk in upstream_index and nk not in seen:
+                seen.add(nk)
+                strong_verified.append(nk)
+
+        cited_verified: list[NormKey] = []
+        cited_unverified: list[str] = []
+        if not strong_verified and not strong_unverified:
+            for nk in sorted(cited_map):
+                if nk in upstream_index and nk not in seen:
+                    seen.add(nk)
+                    cited_verified.append(nk)
+                elif nk in unverified_refs:
+                    raw_repo, ref_num = cited_map[nk]
+                    cited_unverified.append(f"{raw_repo}#{ref_num}")
+
+        if strong_verified or strong_unverified:
+            matched_keys = strong_verified
+            pr_unverified = strong_unverified
             confidence = "explicit"
             ambiguous = False
             inferred_meta: dict[str, Any] | None = None
+        elif cited_verified or cited_unverified:
+            matched_keys = cited_verified
+            pr_unverified = cited_unverified
+            confidence = "cited"
+            ambiguous = False
+            inferred_meta = None
         else:
-            best_key, score, shared, ambiguous = infer_upstream_match(pr, upstream_index)
+            # Never fall through to title inference when a local PR already has explicit/cited
+            # upstream links (e.g., outside narrowed scope or pointing to another author's PR).
+            has_other_refs = bool(strong_map or cited_map or back_keys)
+            if has_other_refs:
+                unmatched_local_prs.append(
+                    {
+                        "local_pr": num,
+                        "local_url": pr.get("url") or "",
+                        "local_title": pr.get("title") or "",
+                        "base_ref": pr.get("baseRefName") or "",
+                        "stack_role": topo[num]["stack_role"],
+                    }
+                )
+                continue
+            best_key, score, shared, ambiguous = infer_upstream_match(pr, infer_pool)
             if best_key is None:
                 unmatched_local_prs.append(
                     {
@@ -1344,8 +1645,21 @@ def build_inventory(
                 )
                 continue
             matched_keys = [best_key]
+            pr_unverified = []
             confidence = "inferred"
             inferred_meta = {"score": score, "shared_tokens": shared}
+
+        if narrowed and not any(matches_narrow_filter(nk) for nk in matched_keys) and not pr_unverified:
+            unmatched_local_prs.append(
+                {
+                    "local_pr": num,
+                    "local_url": pr.get("url") or "",
+                    "local_title": pr.get("title") or "",
+                    "base_ref": pr.get("baseRefName") or "",
+                    "stack_role": topo[num]["stack_role"],
+                }
+            )
+            continue
 
         matched_upstreams = [upstream_index[k] for k in matched_keys]
         plan = plan_mirror_action(
@@ -1354,6 +1668,7 @@ def build_inventory(
             matched_upstreams,
             confidence,
             ambiguous=ambiguous,
+            unverified_refs=pr_unverified,
         )
         if (
             plan["action"] in ("auto_merge", "auto_merge_and_retarget", "verify_then_merge")
@@ -1366,7 +1681,7 @@ def build_inventory(
             plan["inferred_match"] = inferred_meta
         mirror_actions.append(plan)
 
-        # Attach local PR & patch file references back onto any open upstream summary.
+        # Attach local PR & narrowly-matched patch files onto open upstream summaries.
         for k in matched_keys:
             if k in open_upstream_summaries:
                 open_upstream_summaries[k]["linked_local_prs"].append(
@@ -1379,9 +1694,20 @@ def build_inventory(
                         "match_confidence": confidence,
                     }
                 )
-                existing_patches = set(open_upstream_summaries[k]["matched_patch_files"])
-                existing_patches.update(plan["patch_files"])
-                open_upstream_summaries[k]["matched_patch_files"] = sorted(existing_patches)
+                if confidence != "cited":
+                    matched_p, unmapped_p = select_patches_for_upstream(
+                        plan["patch_files"],
+                        k,
+                        num_matched_upstreams=len(matched_keys),
+                        patch_pr_map=patch_pr_map,
+                        patch_repo_map=patch_repo_map,
+                    )
+                    existing_patches = set(open_upstream_summaries[k]["matched_patch_files"])
+                    existing_patches.update(matched_p)
+                    open_upstream_summaries[k]["matched_patch_files"] = sorted(existing_patches)
+                    existing_unmapped = set(open_upstream_summaries[k]["unmapped_local_patch_files"])
+                    existing_unmapped.update(unmapped_p)
+                    open_upstream_summaries[k]["unmapped_local_patch_files"] = sorted(existing_unmapped)
 
     # Sort mirror actions so actionable mirrors appear first.
     action_order = {
@@ -1390,11 +1716,14 @@ def build_inventory(
         "auto_close": 2,
         "verify_then_merge": 3,
         "verify_then_close": 4,
-        "escalate_stack_bottom_close": 5,
-        "escalate_mid_stack": 6,
-        "escalate_mixed_upstream": 7,
-        "escalate_ambiguous_match": 8,
-        "keep_open": 9,
+        "escalate_draft_local": 5,
+        "escalate_local_ci_failing": 6,
+        "escalate_unverified_refs": 7,
+        "escalate_stack_bottom_close": 8,
+        "escalate_mid_stack": 9,
+        "escalate_mixed_upstream": 10,
+        "escalate_ambiguous_match": 11,
+        "keep_open": 12,
     }
     mirror_actions.sort(key=lambda a: (action_order.get(a["action"], 99), a["local_pr"]))
 
@@ -1412,7 +1741,7 @@ def build_inventory(
             "upstream_owners": sorted(allowed_owners),
             "upstream_extra_repos": extra_repos,
             "only_repos": sorted(only_repo_set) if only_repo_set else None,
-            "explicit_prs": sorted(f"{r}#{n}" for r, n in explicit_pr_keys)
+            "explicit_prs": sorted(f"{explicit_pr_raw[nk][0]}#{explicit_pr_raw[nk][1]}" for nk in explicit_pr_keys)
             if explicit_pr_keys
             else None,
         },
@@ -1470,6 +1799,10 @@ def format_text(inv: dict[str, Any]) -> str:
         )
         if u["matched_patch_files"]:
             lines.append(f"    patches: {', '.join(u['matched_patch_files'])}")
+        if u.get("unmapped_local_patch_files"):
+            lines.append(
+                f"    unmapped local patches (verify target): {', '.join(u['unmapped_local_patch_files'])}"
+            )
     return "\n".join(lines)
 
 
