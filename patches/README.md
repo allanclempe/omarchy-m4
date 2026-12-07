@@ -142,3 +142,24 @@ git apply /path/to/omarchy-m4/patches/omarchy-mlx-vulkan-gpu-cores.patch
 ```
 
 To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff db7a2c75f17011dfced2eef06f0cf24d62dc34c5 HEAD > patches/omarchy-mlx-vulkan-gpu-cores.patch`.
+
+## linux-t6041-sleep-wake-auto-apcie.patch
+
+On the 32-core M4 Max J616c (`apple,j616c`, T6041, macOS 27.2 `26B123` stub, `aura 1.0.0b18`), deep sleep #1 succeeds, but deep sleep #2 deterministically hangs inside `apple_dart_resume_noirq()` on `410000000.iommu` (`pcie_dart`, GP PCIe port 0 DART). At cold boot, iBoot leaves `ps_apcie_phy_sw` at `0x0f0002ff` (`PS_AUTO_ENABLE = 0`), pinning its parent `ps_apcie_sys_gp` (`0x1f0000ff`, `PS_AUTO_ENABLE = 1`) at `PS_ACTUAL = 0xf` through sleep #1. Wake #1's `t6041_apcie_raise()` enables `PS_AUTO_ENABLE` on `ps_apcie_phy_sw` (`0x1f0002ff`) and `apple_pmgr_ps_resume_noirq()` re-enables `PS_AUTO_ENABLE` on `ps_apcie_sys_gp` (`0x1f0003ff`), allowing hardware auto-PM to clock-gate `ps_apcie_sys_gp` to `PS_ACTUAL = 4` (`0x4f` low byte, `TARGET = 0xf`) before sleep #2's `t6041_save()`. Because `t6041_save()` checked `FIELD_GET(PS_ACTUAL, ps_apcie_sys_gp) == 0xf` without clearing auto-PM on active APCIe domains first, `s->gp_saved` remained false (`s->gp_up = 0`), skipping `t6041_gp_ports_stop()`, `AXI2AF_APCIE` disarm, and wake #2's `t6041_gp_pcie_clk()`, so `410000000.iommu` hit an unclocked port on its first MMIO read in `apple_dart_state_retained()`.
+
+The patch fixes this in `drivers/soc/apple/t6041-sleep.c` and adds a compiled host regression test:
+
+- Adds `PS_BUSY` (`BIT(11)`), `t6041_ps_clear_auto()`, and `t6041_apcie_wake_auto()`, waking active (`TARGET == 0xf`, `PS_AUTO_ENABLE`) APCIe domains in parent-before-child order in `t6041_save()` after snapshotting `s->ps_pre[]` and before checking `s->gp_saved`, stopping GP ports, and disarming `AXI2AF_APCIE`.
+- Defensively wakes `apcie_gp` and `apcie_sys_gp` in `t6041_gp_pcie_clk()` when `s->gp_saved && s->gp_up` and `TARGET == 0xf`.
+- Adds `tools/asahi/t6041-sleep-apcie-auto-tests.{c,py}` and registers it in `tools/asahi/run-host-tests.py` (5/5 passing: control, `--ref 403bd959de3818734301c445d1b524a853caa348`, and 3 mutations `no-save-wake`, `no-clk-wake`, `wrong-order`).
+
+Sent upstream as draft PR `aurora-silicon/linux#5004` (`f6433abb81a6`). Apply and test against `aurora-silicon/linux` (`main`):
+
+```
+git clone https://github.com/aurora-silicon/linux && cd linux
+git checkout 403bd959de3818734301c445d1b524a853caa348
+git apply /path/to/omarchy-m4/patches/linux-t6041-sleep-wake-auto-apcie.patch
+python3 -I tools/asahi/run-host-tests.py --only t6041-sleep-apcie-auto
+```
+
+To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 403bd959de3818734301c445d1b524a853caa348 HEAD > patches/linux-t6041-sleep-wake-auto-apcie.patch`.
