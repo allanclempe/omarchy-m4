@@ -738,7 +738,13 @@ def is_informational_bot_comment(login: str, author_type: str, body: str) -> boo
         if "<!-- This is an auto-generated comment: summarize by coderabbit.ai -->" in text:
             return True
         if "Actionable comments posted:" in text:
-            return True
+            low_text = text.lower()
+            if (
+                "outside diff range comments" not in low_text
+                and "nitpick comments" not in low_text
+            ):
+                return True
+            return False
     if low_login == "copilot-pull-request-reviewer" and "## Pull Request Overview" in text:
         return True
     return False
@@ -1165,36 +1171,39 @@ def plan_mirror_action(
     unverified_list = sorted(unverified_refs or [])
     non_author_list = list(non_author_upstreams or [])
 
+    all_linked = list(matched_upstreams) + non_author_list
+    all_states = [u["state"].upper() for u in all_linked]
+
     if unverified_list:
         action = "escalate_unverified_refs"
         reason = (
             "Could not verify linked upstream reference(s) due to GitHub API errors "
             f"({', '.join(unverified_list)}); refusing to auto-merge or auto-close."
         )
+    elif ambiguous:
+        action = "escalate_ambiguous_match"
+        reason = "Multiple upstream PRs matched by title similarity; confirm which one corresponds."
+    elif any(s == "CLOSED" for s in all_states) and not all(s == "CLOSED" for s in all_states):
+        action = "escalate_mixed_upstream"
+        mixed_states = ", ".join(
+            f"{u['key']}={u['state']}" for u in all_linked
+        )
+        reason = (
+            f"Local PR maps to multiple upstream PRs with mixed states ({mixed_states})."
+        )
+    elif any(s == "OPEN" for s in all_states):
+        action = "keep_open"
+        open_keys = [u["key"] for u in all_linked if u["state"].upper() == "OPEN"]
+        reason = f"Waiting on open upstream PR(s): {', '.join(open_keys)}."
     elif non_author_list:
         action = "escalate_non_author_upstream"
         na_summary = ", ".join(
             f"{u['key']} [{u['state']}, author={u['author']}]" for u in non_author_list
         )
         reason = (
-            f"Structured upstream link(s) reference PR(s) authored by someone else ({na_summary}); "
+            f"All linked upstream PR(s) settled, including PR(s) authored by someone else ({na_summary}); "
             "confirm before mirroring."
         )
-    elif ambiguous:
-        action = "escalate_ambiguous_match"
-        reason = "Multiple upstream PRs matched by title similarity; confirm which one corresponds."
-    elif any(s == "CLOSED" for s in states) and not all(s == "CLOSED" for s in states):
-        action = "escalate_mixed_upstream"
-        mixed_states = ", ".join(
-            f"{u['key']}={u['state']}" for u in matched_upstreams
-        )
-        reason = (
-            f"Local PR maps to multiple upstream PRs with mixed states ({mixed_states})."
-        )
-    elif any(s == "OPEN" for s in states):
-        action = "keep_open"
-        open_keys = [u["key"] for u in matched_upstreams if u["state"].upper() == "OPEN"]
-        reason = f"Waiting on open upstream PR(s): {', '.join(open_keys)}."
     elif all(s == "MERGED" for s in states):
         if is_draft:
             action = "escalate_draft_local"

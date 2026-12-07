@@ -138,8 +138,18 @@ assert mod.is_informational_bot_comment(
     "bot",
     "**Actionable comments posted: 1**\nSummary.",
 )
+assert not mod.is_informational_bot_comment(
+    "coderabbitai",
+    "bot",
+    "**Actionable comments posted: 0**\n### Outside diff range comments (1)\nReal bug on untouched line.",
+)
+assert not mod.is_informational_bot_comment(
+    "coderabbitai",
+    "bot",
+    "**Actionable comments posted: 0**\n### Nitpick comments (1)\nRename variable.",
+)
 assert not mod.is_informational_bot_comment("colleague", "human", "Confidence Score: 5/5")
-print("ok: informational bot comments (5/5 summary, promo, Copilot/CodeRabbit summaries) do not trigger false attention")
+print("ok: informational bot comments filter summaries while keeping CodeRabbit body-only findings")
 
 # 2c. patches/README.md parsing
 fake_repo = tmp_dir / "fake-repo"
@@ -235,7 +245,12 @@ failing_ci_local = dict(local_prs[0], commits={"nodes": [{"commit": {"statusChec
 assert mod.plan_mirror_action(failing_ci_local, topo[10], [up_merged], "explicit")["action"] == "escalate_local_ci_failing"
 
 assert mod.plan_mirror_action(local_prs[0], topo[10], [up_merged], "explicit", unverified_refs=["aurora-silicon/linux#4070"])["action"] == "escalate_unverified_refs"
-print("ok: stack topology and mirror actions handle standalone, stack_bottom, mid-stack, multi-PR, draft, local CI, unverified, cited, and inferred matches")
+na_open = {"key": "omacom/x#99", "repo": "omacom/x", "number": 99, "state": "OPEN", "author": "colleague"}
+na_merged = {"key": "omacom/x#98", "repo": "omacom/x", "number": 98, "state": "MERGED", "author": "colleague"}
+assert mod.plan_mirror_action(local_prs[0], topo[10], [up_open], "explicit", non_author_upstreams=[na_open])["action"] == "keep_open"
+assert mod.plan_mirror_action(local_prs[0], topo[10], [up_merged], "explicit", non_author_upstreams=[na_open])["action"] == "keep_open"
+assert mod.plan_mirror_action(local_prs[0], topo[10], [up_merged], "explicit", non_author_upstreams=[na_merged])["action"] == "escalate_non_author_upstream"
+print("ok: stack topology and mirror actions handle standalone, stack_bottom, mid-stack, multi-PR, draft, local CI, unverified, non-author, cited, and inferred matches")
 
 # 2e. Title similarity matching
 candidates = {
@@ -987,10 +1002,10 @@ assert actions[67]["match_confidence"] == "inferred", actions.get(67)
 assert actions[67]["action"] == "verify_then_merge"
 assert [u["key"] for u in actions[67]["upstream_prs"]] == ["aurora-silicon/linux#4070"]
 
-# PR #69 declares colleague's PR #3768 on a structured Upstream line alongside merged #4070 -> escalate_non_author_upstream (F16).
-assert actions[69]["action"] == "escalate_non_author_upstream", actions.get(69)
+# PR #69 declares colleague's OPEN PR #3768 on a structured Upstream line alongside merged #4070 -> keep_open (F16 + F20).
+assert actions[69]["action"] == "keep_open", actions.get(69)
 assert [u["key"] for u in actions[69]["non_author_upstreams"]] == ["aurora-silicon/linux#3768"]
-print("ok: CLI end-to-end inventory passes all Round 1 and Round 2 regression checks")
+print("ok: CLI end-to-end inventory passes all Round 1, Round 2, and Round 3 regression checks")
 PY
 
 # 3b. Narrowed --pr run must verify siblings of multi-upstream PRs (F6) and not title-infer out-of-scope PRs (F5).
