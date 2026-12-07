@@ -1183,10 +1183,10 @@ def plan_mirror_action(
     elif ambiguous:
         action = "escalate_ambiguous_match"
         reason = "Multiple upstream PRs matched by title similarity; confirm which one corresponds."
-    elif any(s == "CLOSED" for s in all_states) and not all(s == "CLOSED" for s in all_states):
+    elif any(s == "CLOSED" for s in states) and not all(s == "CLOSED" for s in states):
         action = "escalate_mixed_upstream"
         mixed_states = ", ".join(
-            f"{u['key']}={u['state']}" for u in all_linked
+            f"{u['key']}={u['state']}" for u in matched_upstreams
         )
         reason = (
             f"Local PR maps to multiple upstream PRs with mixed states ({mixed_states})."

@@ -247,9 +247,12 @@ assert mod.plan_mirror_action(failing_ci_local, topo[10], [up_merged], "explicit
 assert mod.plan_mirror_action(local_prs[0], topo[10], [up_merged], "explicit", unverified_refs=["aurora-silicon/linux#4070"])["action"] == "escalate_unverified_refs"
 na_open = {"key": "omacom/x#99", "repo": "omacom/x", "number": 99, "state": "OPEN", "author": "colleague"}
 na_merged = {"key": "omacom/x#98", "repo": "omacom/x", "number": 98, "state": "MERGED", "author": "colleague"}
+na_closed = {"key": "omacom/x#97", "repo": "omacom/x", "number": 97, "state": "CLOSED", "author": "colleague"}
 assert mod.plan_mirror_action(local_prs[0], topo[10], [up_open], "explicit", non_author_upstreams=[na_open])["action"] == "keep_open"
+assert mod.plan_mirror_action(local_prs[0], topo[10], [up_open], "explicit", non_author_upstreams=[na_closed])["action"] == "keep_open"
 assert mod.plan_mirror_action(local_prs[0], topo[10], [up_merged], "explicit", non_author_upstreams=[na_open])["action"] == "keep_open"
 assert mod.plan_mirror_action(local_prs[0], topo[10], [up_merged], "explicit", non_author_upstreams=[na_merged])["action"] == "escalate_non_author_upstream"
+assert mod.plan_mirror_action(local_prs[0], topo[10], [up_merged], "explicit", non_author_upstreams=[na_closed])["action"] == "escalate_non_author_upstream"
 print("ok: stack topology and mirror actions handle standalone, stack_bottom, mid-stack, multi-PR, draft, local CI, unverified, non-author, cited, and inferred matches")
 
 # 2e. Title similarity matching
