@@ -182,7 +182,10 @@ Known-good values: ESP `nvme0n1p4`, PARTUUID `e137146e-a21b-4886-9c40-b3b147beb2
   any repository, read what that repository says about AI and follow it over any tool default:
   for example its `AGENTS.md`, `CONTRIBUTING.md`, PR template, or the guidelines it links. This one:
   no Claude Code or AI credit lines anywhere, not in files, code comments, commit messages (no
-  `Co-Authored-By` trailer), PR descriptions or reviews. aurora-silicon: no AI attribution anywhere
+  `Co-Authored-By` trailer), PR descriptions or reviews. Write plain PR and issue comments with
+  no callout banner, model name, or tool attribution; only when a repository or platform
+  explicitly requires disclosing agent authorship, prefix the comment with `[Allan's agent]`.
+  aurora-silicon: no AI attribution anywhere
   (aurora-silicon/agent-guidelines' pre-PR checklist and `policy/pr-structure.md`): human author and
   human `Signed-off-by` only, checked in CI. Its IP policy (`policy/ip-and-tainted-data.md`) also
   keeps Apple's material out of public text: no disassembly, no Apple symbol names beyond what is

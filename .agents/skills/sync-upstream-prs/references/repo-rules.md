@@ -36,11 +36,12 @@ writing a commit, PR description, or PR comment.
     or block on it.
   - Greptile reviews can be re-requested after a fix push if the repo uses
     `@greptileai`.
-- **PR comment format:** when the repo does not forbid AI attribution, follow
-  the `leaving-pr-comments` note callout format (verified model name on behalf
-  of Allan, direct conclusion first, citing code/check evidence). Resolve a
-  review thread only after the reply succeeds, and let human colleagues resolve
-  their own substantive threads unless they asked you to.
+- **PR comment format:** write plain, direct comments (conclusion first,
+  citing code/check evidence) with no callout banner, model name, or tool
+  attribution; only when a repo explicitly requires disclosing agent
+  authorship, prefix the comment with `[Allan's agent]`. Resolve a review
+  thread only after the reply succeeds, and let human colleagues resolve their
+  own substantive threads unless they asked you to.
 
 ### `allanclempe/omarchy-m4` (this repository)
 
