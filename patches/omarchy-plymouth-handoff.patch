@@ -1,0 +1,490 @@
+diff --git a/bin/omarchy-launch-shell b/bin/omarchy-launch-shell
+index 57e44fa..26410f5 100755
+--- a/bin/omarchy-launch-shell
++++ b/bin/omarchy-launch-shell
+@@ -93,8 +93,20 @@ if [[ -f $setup_cover && -d /run/omarchy-provision-owner ]]; then
+   mv -f "$setup_cover" "$XDG_RUNTIME_DIR/omarchy-setup-cover.png" && setup_picture=$XDG_RUNTIME_DIR/omarchy-setup-cover.png
+ fi
+ rm -f "$setup_cover"
++# On a Plymouth-booted machine (such as Apple Silicon), Plymouth already showed
++# its logo.png on #1a1b26 and filled its bar; tell startup-cover.qml to match
++# Plymouth's look once per boot so the handoff continues seamlessly without
++# flashing the 5-band pixel-art wordmark or resetting the progress bar.
++plymouth_handoff_consumed=${XDG_RUNTIME_DIR:+$XDG_RUNTIME_DIR/omarchy-plymouth-handoff-done}
++plymouth_cover=0
++if [[ -z $setup_picture && -e ${OMARCHY_PLYMOUTH_HANDOFF_FILE:-/run/omarchy-plymouth-handoff} && -n $plymouth_handoff_consumed && ! -e $plymouth_handoff_consumed ]]; then
++  : >"$plymouth_handoff_consumed" 2>/dev/null || true
++  plymouth_cover=1
++fi
+ if [[ ! -f $session_marker || $(<"$session_marker") != "${OMARCHY_SESSION_ID:-$HYPRLAND_INSTANCE_SIGNATURE}" ]]; then
+   OMARCHY_STARTUP_COVER_IMAGE="$setup_picture" \
++    OMARCHY_STARTUP_COVER_PLYMOUTH="$plymouth_cover" \
++    QT_QPA_PLATFORMTHEME="" QT_NO_XDG_DESKTOP_PORTAL=1 \
+     QS_DISABLE_FILE_WATCHER=1 QS_NO_RELOAD_POPUP=1 QS_DISABLE_CRASH_HANDLER=1 \
+     systemd-cat -t omarchy-startup-cover -- quickshell -n -p "$OMARCHY_PATH/shell/startup-cover.qml" &
+ fi
+diff --git a/default/hypr/looknfeel.lua b/default/hypr/looknfeel.lua
+index 09d3dd3..a057c40 100644
+--- a/default/hypr/looknfeel.lua
++++ b/default/hypr/looknfeel.lua
+@@ -105,6 +105,34 @@ if hl.get_config("misc.startup_hold_layer") ~= nil then
+   hl.config({ misc = { startup_hold_layer = "overlay:omarchy-background" } })
+ end
+ 
++-- On a Plymouth boot handoff, match Hyprland's compositor background to
++-- Plymouth's own #1a1b26 so a hardware modeset (e.g. 10-bit or notch panel)
++-- never flashes stark black before startup-cover.qml maps its first frame.
++local startup_background_color = "rgb(000000)"
++do
++  local handoff = io.open("/run/omarchy-plymouth-handoff", "r")
++  if handoff then
++    handoff:close()
++    local runtime = os.getenv("XDG_RUNTIME_DIR") or ""
++    local consumed = runtime ~= "" and io.open(runtime .. "/omarchy-plymouth-handoff-done", "r") or nil
++    if consumed then
++      consumed:close()
++    else
++      local provision = io.open("/run/omarchy-provision-owner", "r")
++      local home = os.getenv("HOME") or ""
++      local setup = provision and home ~= "" and io.open(home .. "/.local/state/omarchy/setup-cover.png", "r") or nil
++      if provision then
++        provision:close()
++      end
++      if setup then
++        setup:close()
++      else
++        startup_background_color = "rgb(1a1b26)"
++      end
++    end
++  end
++end
++
+ -- Nor does Hyprland's own cursor show over that frame or the cover: none until
+ -- the client under the pointer sets one or the pointer moves.
+ if hl.get_config("cursor.hide_at_startup") ~= nil then
+@@ -128,7 +156,7 @@ hl.config({
+   misc = {
+     disable_hyprland_logo = true,
+     disable_splash_rendering = true,
+-    background_color = "rgb(000000)",
++    background_color = startup_background_color,
+     disable_scale_notification = true,
+     focus_on_activate = true,
+     anr_missed_pings = 3,
+diff --git a/default/splash/greeter b/default/splash/greeter
+index 91c5187..a37d356 100755
+--- a/default/splash/greeter
++++ b/default/splash/greeter
+@@ -23,8 +23,9 @@ done < <(/usr/share/omarchy/default/splash/layouts /etc/vconsole.conf)
+ export XDG_CACHE_HOME=$XDG_RUNTIME_DIR/cache XDG_STATE_HOME=$XDG_RUNTIME_DIR/state XDG_DATA_HOME=$XDG_RUNTIME_DIR/data
+ 
+ # aquamarine keeps whatever a display shows rather than set its mode, which is
+-# the boot splash's picture only while omarchy-splash-hold.service says so.
+-if [[ -e /run/omarchy-splash-hold/adopt ]]; then
++# the boot splash's picture only while omarchy-splash-hold.service or
++# default/splash/plymouth-quit says so.
++if [[ -e /run/omarchy-splash-hold/adopt || -e /run/omarchy-plymouth-handoff ]]; then
+   export AQ_SPLASH_ADOPT=1
+ fi
+ 
+diff --git a/default/splash/plymouth-quit b/default/splash/plymouth-quit
+new file mode 100755
+index 0000000..c6e57e1
+--- /dev/null
++++ b/default/splash/plymouth-quit
+@@ -0,0 +1,90 @@
++#!/bin/bash
++# Quits Plymouth on boot, retaining its last splash frame when handing off to a
++# graphical display manager so Hyprland (greetd or the desktop session) can
++# adopt it without flashing the console, and recording Plymouth's progress and
++# framebuffer scale so shell/startup-cover.qml continues seamlessly into the
++# desktop. Console, rescue, emergency and first-boot owner setup boots quit
++# Plymouth normally and leave no handoff markers.
++
++set -uo pipefail
++
++handoff=${OMARCHY_PLYMOUTH_HANDOFF_FILE:-/run/omarchy-plymouth-handoff}
++scale_file=${OMARCHY_PLYMOUTH_SCALE_FILE:-/run/omarchy-plymouth-scale}
++progress_file=${OMARCHY_SPLASH_PROGRESS_FILE:-/run/omarchy-splash-progress}
++plymouth_pid_file=${OMARCHY_PLYMOUTH_PID_FILE:-/run/plymouth/pid}
++proc_root=${OMARCHY_PROC_ROOT:-/proc}
++no_desktop=${OMARCHY_NO_DESKTOP_FILE:-/run/omarchy-first-boot/no-desktop}
++plymouth_bin=${OMARCHY_PLYMOUTH_BIN:-/usr/bin/plymouth}
++systemctl_bin=${OMARCHY_SYSTEMCTL_BIN:-/usr/bin/systemctl}
++
++should_retain_splash() {
++  [[ ! -e $no_desktop ]] || return 1
++
++  # Check both units in a single systemctl call before falling back to list-jobs.
++  local dm_state="" prov_state="" jobs=""
++  {
++    IFS= read -r dm_state || true
++    IFS= read -r prov_state || true
++  } < <("$systemctl_bin" show -p ActiveState --value display-manager.service omarchy-provision-owner.service 2>/dev/null)
++
++  case $prov_state in
++    active | activating) return 1 ;;
++  esac
++
++  jobs=$("$systemctl_bin" list-jobs --no-legend 2>/dev/null || true)
++  if grep -qw 'omarchy-provision-owner\.service' <<<"$jobs"; then
++    return 1
++  fi
++
++  case $dm_state in
++    active | activating) return 0 ;;
++  esac
++  if grep -qE '\b(display-manager|greetd)\.service\b' <<<"$jobs"; then
++    return 0
++  fi
++  return 1
++}
++
++# Plymouth's frame-buffer renderer (/dev/fb0) has no EDID and always draws at
++# scale 1, whereas its DRM renderer uses HiDPI DeviceScale. Detect fb-only
++# plymouthd before quitting so startup-cover.qml matches its exact pixel size.
++detect_plymouth_scale() {
++  local pid fd target has_fb=0
++  [[ -r $plymouth_pid_file ]] || return 0
++  IFS= read -r pid <"$plymouth_pid_file" || return 0
++  [[ $pid =~ ^[0-9]+$ && -d "$proc_root/$pid/fd" ]] || return 0
++  for fd in "$proc_root/$pid/fd/"*; do
++    [[ -L $fd ]] || continue
++    target=$(readlink "$fd" 2>/dev/null) || continue
++    case $target in
++      /dev/fb[0-9]*) has_fb=1; break ;;
++    esac
++  done
++  if (( has_fb )); then
++    echo "1"
++  fi
++}
++
++if should_retain_splash; then
++  plymouth_scale=$(detect_plymouth_scale)
++  "$plymouth_bin" quit --retain-splash
++  status=$?
++  if (( status == 0 )); then
++    install -d -m 0755 "$(dirname "$handoff")" 2>/dev/null || true
++    install -m 0644 /dev/null "$handoff" 2>/dev/null || true
++    if [[ -n $plymouth_scale ]]; then
++      printf '%s\n' "$plymouth_scale" >"$scale_file" 2>/dev/null && chmod 0644 "$scale_file" 2>/dev/null || true
++    else
++      rm -f "$scale_file"
++    fi
++    # Plymouth's fake progress fills to 0.90 (and 1.00 in quit_callback); hand
++    # off at 0.90 so startup-cover.qml finishes smoothly rather than resetting to 0.
++    if [[ ! -e $progress_file ]]; then
++      printf '0.90\n' >"$progress_file" 2>/dev/null && chmod 0644 "$progress_file" 2>/dev/null || true
++    fi
++  fi
++  exit "$status"
++else
++  rm -f "$handoff" "$scale_file"
++  exec "$plymouth_bin" quit
++fi
+diff --git a/default/uwsm/env.d/10-omarchy b/default/uwsm/env.d/10-omarchy
+index 36264bc..22018a4 100644
+--- a/default/uwsm/env.d/10-omarchy
++++ b/default/uwsm/env.d/10-omarchy
+@@ -22,11 +22,12 @@ export __GL_SHADER_DISK_CACHE_SIZE="${__GL_SHADER_DISK_CACHE_SIZE:-4294967296}"
+ 
+ # aquamarine keeps whatever a display shows rather than set its mode, which is
+ # the boot splash's picture only for the first compositor after it
+-# (default/splash/hold); after the login screen it is the console. The first
+-# login after first-boot setup, in the boot that ran it, keeps the picture setup
+-# painted the same way, until its first shell takes it (omarchy-provision-owner,
+-# omarchy-launch-shell).
++# (default/splash/hold or default/splash/plymouth-quit); after the login screen
++# it is the console. The first login after first-boot setup, in the boot that
++# ran it, keeps the picture setup painted the same way, until its first shell
++# takes it (omarchy-provision-owner, omarchy-launch-shell).
+ if [ -e /run/omarchy-splash-hold/adopt ] ||
++  { [ -e /run/omarchy-plymouth-handoff ] && [ ! -e "${XDG_RUNTIME_DIR:-}/omarchy-plymouth-handoff-done" ]; } ||
+   { [ -d /run/omarchy-provision-owner ] && [ -e "$HOME/.local/state/omarchy/setup-cover.png" ]; }; then
+   export AQ_SPLASH_ADOPT=1
+ else
+diff --git a/docs/boot-splash.md b/docs/boot-splash.md
+index d352090..84e01ba 100644
+--- a/docs/boot-splash.md
++++ b/docs/boot-splash.md
+@@ -86,4 +86,4 @@ Plymouth draws the shutdown splash, the Omarchy icon on black shaded from the th
+ 
+ A systemd initramfs has no `run_hook`, so the hook cannot run in one: Apple Silicon's baseline keeps Plymouth, in that same look, for the unlock prompt, and no theme changes it. The ISO builds no pre-built UKI for an image with the hook, so a new install shows the splash from its first boot.
+ 
+-Plymouth's progress bar keeps its own pace: 90% in 4 seconds, filling to 100% as it quits. The splash's comes to rest at 65% for the startup cover to go on from ([Progress](#progress)), so the two differ by platform.
++Plymouth's progress bar keeps its own pace: 90% in 4 seconds, filling to 100% as it quits. On graphical boots, `plymouth-quit.service` runs `default/splash/plymouth-quit`, which calls `plymouth quit --retain-splash`, touches `/run/omarchy-plymouth-handoff`, records `/run/omarchy-plymouth-scale` (`1`) when `plymouthd` used the framebuffer renderer instead of DRM, and writes `0.90` to `/run/omarchy-splash-progress`. That lets greetd or the desktop's Hyprland set `AQ_SPLASH_ADOPT=1`, sets Hyprland's compositor background to Plymouth's `#1a1b26` so even a 10-bit or notch modeset never flashes stark black, and has `shell/startup-cover.qml` continue with Plymouth's crisp `logo.png` and bar at the same size before fading smoothly into the desktop once `omarchy-shell` is ready. On console, rescue and first-boot owner setup boots, `plymouth-quit` runs plain `plymouth quit` without leaving handoff markers.
+diff --git a/etc/pam.d/greetd-greeter b/etc/pam.d/greetd-greeter
+index 197f017..9c960ae 100644
+--- a/etc/pam.d/greetd-greeter
++++ b/etc/pam.d/greetd-greeter
+@@ -6,3 +6,4 @@ auth      include   greetd
+ account   include   greetd
+ session   include   greetd
+ session   optional  pam_exec.so quiet /usr/bin/rm -f /run/omarchy-splash-progress /run/omarchy-splash-scale
++session   optional  pam_exec.so quiet type=close_session /usr/bin/rm -f /run/omarchy-plymouth-handoff /run/omarchy-plymouth-scale
+diff --git a/etc/pam.d/omarchy-login b/etc/pam.d/omarchy-login
+index 0b3a127..5b8a999 100644
+--- a/etc/pam.d/omarchy-login
++++ b/etc/pam.d/omarchy-login
+@@ -15,3 +15,4 @@ account   include                     greetd
+ session   required                    pam_env.so conffile=/usr/share/omarchy/default/splash/login-session.env readenv=0
+ session   include                     greetd
+ -session  optional                    pam_gnome_keyring.so auto_start
++session   optional  pam_exec.so quiet type=close_session /usr/bin/rm -f /run/omarchy-plymouth-handoff /run/omarchy-plymouth-scale /run/omarchy-splash-progress
+diff --git a/etc/systemd/system/plymouth-quit.service.d/10-omarchy-plymouth-handoff.conf b/etc/systemd/system/plymouth-quit.service.d/10-omarchy-plymouth-handoff.conf
+new file mode 100644
+index 0000000..e2c0433
+--- /dev/null
++++ b/etc/systemd/system/plymouth-quit.service.d/10-omarchy-plymouth-handoff.conf
+@@ -0,0 +1,6 @@
++# Retain Plymouth's last boot splash frame when handing off to a graphical
++# display manager (default/splash/plymouth-quit), so Plymouth-booted platforms
++# such as Apple Silicon do not flash the console or play a second startup cover.
++[Service]
++ExecStart=
++ExecStart=-/usr/share/omarchy/default/splash/plymouth-quit
+diff --git a/shell/startup-cover.qml b/shell/startup-cover.qml
+index 5d88d2a..c1fc9c3 100644
+--- a/shell/startup-cover.qml
++++ b/shell/startup-cover.qml
+@@ -28,6 +28,16 @@ ShellRoot {
+   // from the splash: the picture setup painted as it finished, which this shows
+   // in place of the logo and bar (omarchy-provision-owner, omarchy-launch-shell).
+   readonly property string setupPicture: Quickshell.env("OMARCHY_STARTUP_COVER_IMAGE") || ""
++  // On Plymouth-booted systems (such as Apple Silicon), match Plymouth's
++  // #1a1b26 background, crisp logo.png, and bar position/scale so the handoff
++  // continues as one splash instead of flashing a mismatched logo.
++  readonly property bool plymouthHandoff: !setupPicture && Quickshell.env("OMARCHY_STARTUP_COVER_PLYMOUTH") === "1"
++  readonly property color coverBackground: plymouthHandoff ? "#1a1b26" : Commons.Color.splashBackground
++  readonly property color coverForeground: plymouthHandoff ? "#c0caf5" : Commons.Color.splashForeground
++  readonly property int plymouthScale: {
++    const s = Number(String(plymouthScaleFile.text() || "").trim())
++    return (s === 1 || s === 2) ? s : 0
++  }
+   readonly property real startProgress: Math.min(Math.max(Number(splashBar) || 0, 0), 0.95)
+   // Fake progress, as nothing reports how far startup has got: from rest at
+   // startProgress it picks up within half a second, then slows as it nears
+@@ -60,6 +70,9 @@ ShellRoot {
+   // (compute_default_scale, sway/config/output.c): 2 for a mode at least
+   // 1200 px tall at over 192 DPI both ways, else 1.
+   function splashScale(monitor) {
++    if (plymouthHandoff && plymouthScale > 0) {
++      return plymouthScale
++    }
+     const info = monitor.lastIpcObject
+     if (firmwareSplash && info.width === firmwareSplash.width && info.height === firmwareSplash.height) {
+       return firmwareSplash.scale
+@@ -96,6 +109,14 @@ ShellRoot {
+     printErrors: false
+   }
+ 
++  FileView {
++    id: plymouthScaleFile
++    path: "/run/omarchy-plymouth-scale"
++    blockLoading: true
++    watchChanges: false
++    printErrors: false
++  }
++
+   FrameAnimation {
+     id: clock
+     running: !Style.reduceMotion
+@@ -170,7 +191,7 @@ ShellRoot {
+ 
+       Rectangle {
+         anchors.fill: parent
+-        color: Commons.Color.splashBackground
++        color: root.coverBackground
+         opacity: root.coverOpacity
+ 
+         // The console's size, which is this monitor's mode wherever setup
+@@ -184,14 +205,29 @@ ShellRoot {
+           cache: false
+         }
+ 
+-        Loader {
++        Item {
+           id: logo
+-          active: !root.setupPicture
+           anchors.centerIn: parent
+-          width: Math.min(810, Math.max(0, parent.width / cover.splashUnit - 80)) * cover.splashUnit
+-          height: width * 19 / 81
+-          source: Util.fileUrl(Quickshell.env("OMARCHY_PATH") + "/default/splash/ui/Logo.qml")
+-          onLoaded: item.color = Qt.binding(() => Commons.Color.splashAccent)
++          readonly property real baseWidth: root.plymouthHandoff ? 800 : 810
++          readonly property real aspectRatio: root.plymouthHandoff ? (188 / 800) : (19 / 81)
++          width: Math.min(baseWidth, Math.max(0, parent.width / cover.splashUnit - 80)) * cover.splashUnit
++          height: width * aspectRatio
++
++          Image {
++            id: plymouthLogo
++            anchors.fill: parent
++            visible: root.plymouthHandoff && status !== Image.Error
++            source: root.plymouthHandoff ? Util.fileUrl("/usr/share/plymouth/themes/omarchy/logo.png") : ""
++            fillMode: Image.PreserveAspectFit
++            smooth: cover.splashUnit !== 1
++          }
++
++          Loader {
++            anchors.fill: parent
++            active: !root.setupPicture && (!root.plymouthHandoff || plymouthLogo.status === Image.Error)
++            source: Util.fileUrl(Quickshell.env("OMARCHY_PATH") + "/default/splash/ui/Logo.qml")
++            onLoaded: item.color = Qt.binding(() => Commons.Color.splashAccent)
++          }
+         }
+ 
+         Rectangle {
+@@ -200,12 +236,12 @@ ShellRoot {
+           height: 10 * cover.splashUnit
+           x: (parent.width - width) / 2
+           y: logo.y + logo.height + (40 + (48 - 10) / 2) * cover.splashUnit
+-          color: Qt.tint(Commons.Color.splashBackground, Qt.alpha(Commons.Color.splashForeground, 0.1))
++          color: Qt.tint(root.coverBackground, Qt.alpha(root.coverForeground, 0.1))
+ 
+           Rectangle {
+             width: Math.max(1, Math.round(300 * root.progress)) * cover.splashUnit
+             height: parent.height
+-            color: Commons.Color.splashForeground
++            color: root.coverForeground
+           }
+         }
+       }
+diff --git a/test/shell.d/plymouth-handoff-test.sh b/test/shell.d/plymouth-handoff-test.sh
+new file mode 100755
+index 0000000..e571a88
+--- /dev/null
++++ b/test/shell.d/plymouth-handoff-test.sh
+@@ -0,0 +1,132 @@
++#!/bin/bash
++
++set -euo pipefail
++
++source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/base-test.sh"
++
++test_tmp=$(mktemp -d)
++trap 'rm -rf "$test_tmp"' EXIT
++
++plymouth_quit=$ROOT/default/splash/plymouth-quit
++[[ -x $plymouth_quit ]] || fail "default/splash/plymouth-quit is executable"
++
++mkdir -p "$test_tmp/bin" "$test_tmp/run" "$test_tmp/proc"
++
++cat >"$test_tmp/bin/plymouth" <<'EOF'
++#!/bin/bash
++printf '%s\n' "$*" >>"$PLYMOUTH_LOG"
++exit "${PLYMOUTH_RC:-0}"
++EOF
++chmod +x "$test_tmp/bin/plymouth"
++
++cat >"$test_tmp/bin/systemctl" <<'EOF'
++#!/bin/bash
++case "$1" in
++  show)
++    printf '%s\n%s\n' "${DM_STATE:-inactive}" "${PROV_STATE:-inactive}"
++    exit 0
++    ;;
++  list-jobs)
++    printf '%s\n' "${SYSTEMCTL_JOBS:-}"
++    exit 0
++    ;;
++esac
++exit 1
++EOF
++chmod +x "$test_tmp/bin/systemctl"
++
++run_quit() {
++  local handoff=$test_tmp/run/handoff
++  local scale=$test_tmp/run/scale
++  local progress=$test_tmp/run/progress
++  rm -f "$handoff" "$scale" "$progress" "$test_tmp/plymouth.log"
++  OMARCHY_PLYMOUTH_HANDOFF_FILE=$handoff \
++    OMARCHY_PLYMOUTH_SCALE_FILE=$scale \
++    OMARCHY_SPLASH_PROGRESS_FILE=$progress \
++    OMARCHY_PLYMOUTH_PID_FILE=${PLYMOUTH_PID_FILE:-$test_tmp/run/no-pid} \
++    OMARCHY_PROC_ROOT=$test_tmp/proc \
++    OMARCHY_NO_DESKTOP_FILE=${NO_DESKTOP_FILE:-$test_tmp/run/no-desktop} \
++    OMARCHY_PLYMOUTH_BIN=$test_tmp/bin/plymouth \
++    OMARCHY_SYSTEMCTL_BIN=$test_tmp/bin/systemctl \
++    PLYMOUTH_LOG=$test_tmp/plymouth.log \
++    "$plymouth_quit"
++}
++
++# 1. Graphical boot with greetd queued retains splash, writes marker + 0.90 progress.
++DM_STATE=inactive PROV_STATE=inactive SYSTEMCTL_JOBS="42 greetd.service start waiting" run_quit
++[[ $(cat "$test_tmp/plymouth.log") == "quit --retain-splash" ]] ||
++  fail "graphical boot retains splash" "$(cat "$test_tmp/plymouth.log")"
++[[ -e $test_tmp/run/handoff ]] || fail "graphical boot writes handoff marker"
++[[ $(cat "$test_tmp/run/progress") == "0.90" ]] || fail "graphical boot writes 0.90 splash progress"
++[[ ! -e $test_tmp/run/scale ]] || fail "no fb0 pid should not write scale override"
++pass "graphical boot with greetd queued retains splash and writes marker + 0.90 progress"
++
++# 2. fb0 fallback (even with a /dev/dri/card* fd still open) writes scale=1; DRM-only writes no scale override.
++mkdir -p "$test_tmp/proc/4242/fd" "$test_tmp/proc/4243/fd" "$test_tmp/proc/4244/fd"
++ln -sfn /dev/fb0 "$test_tmp/proc/4242/fd/3"
++ln -sfn /dev/fb0 "$test_tmp/proc/4243/fd/3"
++ln -sfn /dev/dri/card1 "$test_tmp/proc/4243/fd/4"
++ln -sfn /dev/dri/card1 "$test_tmp/proc/4244/fd/3"
++echo 4242 >"$test_tmp/run/pid-fb"
++echo 4243 >"$test_tmp/run/pid-fb-drm"
++echo 4244 >"$test_tmp/run/pid-drm-only"
++
++DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$test_tmp/run/pid-fb run_quit
++[[ $(cat "$test_tmp/run/scale") == "1" ]] || fail "fb0-only plymouthd should write scale 1"
++DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$test_tmp/run/pid-fb-drm run_quit
++[[ $(cat "$test_tmp/run/scale") == "1" ]] || fail "fb0 fallback with card fd still open should write scale 1"
++DM_STATE=active PROV_STATE=inactive SYSTEMCTL_JOBS="" PLYMOUTH_PID_FILE=$test_tmp/run/pid-drm-only run_quit
++[[ ! -e $test_tmp/run/scale ]] || fail "DRM-only plymouthd should not write scale override"
++pass "plymouth-quit detects fb0 fallback scale=1 (with or without card fd) vs DRM-only automatic scale"
++
++# 3. Console / rescue boot (no display-manager active or queued) quits normally.
++DM_STATE=inactive PROV_STATE=inactive SYSTEMCTL_JOBS="" run_quit
++[[ $(cat "$test_tmp/plymouth.log") == "quit" ]] ||
++  fail "console boot runs plain plymouth quit" "$(cat "$test_tmp/plymouth.log")"
++[[ ! -e $test_tmp/run/handoff && ! -e $test_tmp/run/progress ]] || fail "console boot leaves no markers"
++pass "console boot runs plain plymouth quit with no markers"
++
++# 4. no-desktop marker forces plain plymouth quit even if display-manager is queued.
++touch "$test_tmp/run/no-desktop"
++DM_STATE=inactive PROV_STATE=inactive SYSTEMCTL_JOBS="42 greetd.service start waiting" run_quit
++rm -f "$test_tmp/run/no-desktop"
++[[ $(cat "$test_tmp/plymouth.log") == "quit" ]] ||
++  fail "no-desktop boot runs plain plymouth quit" "$(cat "$test_tmp/plymouth.log")"
++[[ ! -e $test_tmp/run/handoff ]] || fail "no-desktop boot leaves no handoff marker"
++pass "no-desktop boot runs plain plymouth quit with no marker"
++
++# 5. First-boot owner provisioning forces plain plymouth quit.
++DM_STATE=inactive PROV_STATE=active SYSTEMCTL_JOBS="42 greetd.service start waiting" run_quit
++[[ $(cat "$test_tmp/plymouth.log") == "quit" ]] ||
++  fail "owner provisioning runs plain plymouth quit" "$(cat "$test_tmp/plymouth.log")"
++[[ ! -e $test_tmp/run/handoff ]] || fail "owner provisioning leaves no handoff marker"
++pass "first-boot owner provisioning runs plain plymouth quit with no marker"
++
++# 6. Drop-in unit wires default/splash/plymouth-quit into plymouth-quit.service.
++dropin=$ROOT/etc/systemd/system/plymouth-quit.service.d/10-omarchy-plymouth-handoff.conf
++[[ -f $dropin ]] || fail "plymouth-quit drop-in exists"
++grep -Fq 'ExecStart=-/usr/share/omarchy/default/splash/plymouth-quit' "$dropin" ||
++  fail "plymouth-quit drop-in runs default/splash/plymouth-quit"
++pass "plymouth-quit drop-in invokes default/splash/plymouth-quit"
++
++# 7. greetd-greeter and omarchy-login PAM clear markers via pam_exec type=close_session.
++grep -Fxq 'session   optional  pam_exec.so quiet type=close_session /usr/bin/rm -f /run/omarchy-plymouth-handoff /run/omarchy-plymouth-scale' "$ROOT/etc/pam.d/greetd-greeter" ||
++  fail "greetd-greeter clears plymouth handoff markers with pam_exec type=close_session"
++grep -Fxq 'session   optional  pam_exec.so quiet type=close_session /usr/bin/rm -f /run/omarchy-plymouth-handoff /run/omarchy-plymouth-scale /run/omarchy-splash-progress' "$ROOT/etc/pam.d/omarchy-login" ||
++  fail "omarchy-login clears plymouth handoff markers with pam_exec type=close_session"
++pass "greetd-greeter and omarchy-login clear plymouth handoff markers on close_session"
++
++# 8. omarchy-launch-shell, looknfeel.lua, and startup-cover.qml wire unified Plymouth-matched cover.
++grep -Fq 'OMARCHY_STARTUP_COVER_PLYMOUTH=' "$ROOT/bin/omarchy-launch-shell" ||
++  fail "omarchy-launch-shell passes OMARCHY_STARTUP_COVER_PLYMOUTH to startup-cover.qml"
++grep -Fq 'QT_NO_XDG_DESKTOP_PORTAL=1' "$ROOT/bin/omarchy-launch-shell" ||
++  fail "omarchy-launch-shell disables portal stall on startup-cover.qml"
++grep -Fq 'rgb(1a1b26)' "$ROOT/default/hypr/looknfeel.lua" ||
++  fail "looknfeel.lua matches Plymouth #1a1b26 background during handoff"
++grep -Fq '/run/omarchy-provision-owner' "$ROOT/default/hypr/looknfeel.lua" ||
++  fail "looknfeel.lua gates setup-cover.png on /run/omarchy-provision-owner"
++grep -Fq '/usr/share/plymouth/themes/omarchy/logo.png' "$ROOT/shell/startup-cover.qml" ||
++  fail "startup-cover.qml draws Plymouth logo.png in Plymouth handoff mode"
++grep -Fq '/run/omarchy-plymouth-scale' "$ROOT/shell/startup-cover.qml" ||
++  fail "startup-cover.qml reads /run/omarchy-plymouth-scale in Plymouth handoff mode"
++pass "omarchy-launch-shell, looknfeel.lua, and startup-cover.qml wire unified Plymouth-matched handoff"

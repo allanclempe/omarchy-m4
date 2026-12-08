@@ -1,0 +1,84 @@
+#!/bin/bash
+# Quits Plymouth on boot, retaining its last splash frame when handing off to a
+# graphical display manager so Hyprland (greetd or the desktop session) can
+# adopt it without flashing the console, and recording Plymouth's progress and
+# framebuffer scale so shell/startup-cover.qml continues seamlessly into the
+# desktop. Console, rescue, emergency and first-boot owner setup boots quit
+# Plymouth normally and leave no handoff markers.
+
+set -uo pipefail
+
+handoff=${OMARCHY_PLYMOUTH_HANDOFF_FILE:-/run/omarchy-plymouth-handoff}
+scale_file=${OMARCHY_PLYMOUTH_SCALE_FILE:-/run/omarchy-plymouth-scale}
+progress_file=${OMARCHY_SPLASH_PROGRESS_FILE:-/run/omarchy-splash-progress}
+plymouth_pid_file=${OMARCHY_PLYMOUTH_PID_FILE:-/run/plymouth/pid}
+proc_root=${OMARCHY_PROC_ROOT:-/proc}
+no_desktop=${OMARCHY_NO_DESKTOP_FILE:-/run/omarchy-first-boot/no-desktop}
+plymouth_bin=${OMARCHY_PLYMOUTH_BIN:-/usr/bin/plymouth}
+systemctl_bin=${OMARCHY_SYSTEMCTL_BIN:-/usr/bin/systemctl}
+
+should_retain_splash() {
+  [[ ! -e $no_desktop ]] || return 1
+
+  local dm_state="" prov_state="" jobs=""
+  {
+    IFS= read -r dm_state || true
+    IFS= read -r prov_state || true
+  } < <("$systemctl_bin" show -p ActiveState --value display-manager.service omarchy-provision-owner.service 2>/dev/null)
+
+  case $prov_state in
+    active | activating) return 1 ;;
+  esac
+
+  jobs=$("$systemctl_bin" list-jobs --no-legend 2>/dev/null || true)
+  if grep -qw 'omarchy-provision-owner\.service' <<<"$jobs"; then
+    return 1
+  fi
+
+  case $dm_state in
+    active | activating) return 0 ;;
+  esac
+  if grep -qE '\b(display-manager|greetd)\.service\b' <<<"$jobs"; then
+    return 0
+  fi
+  return 1
+}
+
+detect_plymouth_scale() {
+  local pid fd target has_fb=0
+  [[ -r $plymouth_pid_file ]] || return 0
+  IFS= read -r pid <"$plymouth_pid_file" || return 0
+  [[ $pid =~ ^[0-9]+$ && -d "$proc_root/$pid/fd" ]] || return 0
+  for fd in "$proc_root/$pid/fd/"*; do
+    [[ -L $fd ]] || continue
+    target=$(readlink "$fd" 2>/dev/null) || continue
+    case $target in
+      /dev/fb[0-9]*) has_fb=1; break ;;
+    esac
+  done
+  if (( has_fb )); then
+    echo "1"
+  fi
+}
+
+if should_retain_splash; then
+  plymouth_scale=$(detect_plymouth_scale)
+  "$plymouth_bin" quit --retain-splash
+  status=$?
+  if (( status == 0 )); then
+    install -d -m 0755 "$(dirname "$handoff")" 2>/dev/null || true
+    install -m 0644 /dev/null "$handoff" 2>/dev/null || true
+    if [[ -n $plymouth_scale ]]; then
+      printf '%s\n' "$plymouth_scale" >"$scale_file" 2>/dev/null && chmod 0644 "$scale_file" 2>/dev/null || true
+    else
+      rm -f "$scale_file"
+    fi
+    if [[ ! -e $progress_file ]]; then
+      printf '0.90\n' >"$progress_file" 2>/dev/null && chmod 0644 "$progress_file" 2>/dev/null || true
+    fi
+  fi
+  exit "$status"
+else
+  rm -f "$handoff" "$scale_file"
+  exec "$plymouth_bin" quit
+fi
