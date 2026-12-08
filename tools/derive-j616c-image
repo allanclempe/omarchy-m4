@@ -50,6 +50,13 @@
 #     omarchy-mac-boot's omarchy-mac-boot-ctxr hook, m1n1/boot-ctxr.bin with it.
 #     omarchy-mac-boot's boot check accepts only a package-owned Stage 2, so the
 #     image ships /etc/omarchy-mac-boot/owner-boot-chain while the pin stands;
+#   - sleeps in s2idle by default (OMS-73): adds mem_sleep_default=s2idle to
+#     GRUB_CMDLINE_LINUX (tools/grub-cmdline-word), the Mac's one command-line
+#     source. A T6041 deep sleep needs apple-sep, which loads only once the owner
+#     turns Touch ID on; without it the kernel refuses deep (aurora-silicon/linux
+#     #3670) and a lid close leaves the Mac awake. A deep wake also drops a
+#     mounted SD card and raises event-log source 9, so s2idle stays the
+#     default until those are fixed (JOURNEY 9.121);
 #   - installs omarchy-esp-generator (tools/image), which mounts /boot/efi from
 #     the ESP aura names in the device tree rather than fstab's UUID=4F4D-5801,
 #     which every Omarchy ESP shares (OMS-12), and /boot from the partition
@@ -291,6 +298,13 @@ container() {
   [[ $first == "[omarchy]" ]] || fail "pacman.conf's first repository is $first, not [omarchy]; build the edge payload with the image-builder that puts [omarchy] first (omarchy-mac-installer#224)"
   ! grep -qx '\[aurora\]' "$T/etc/pacman.conf" || fail "pacman.conf has [aurora]; this image takes its platform from [omarchy] edge"
 
+  # Before any package install: each rebuilds the UKI, whose command line
+  # omarchy-mac-limine-cmdline takes from /etc/default/grub.
+  log "kernel command line: sleep in s2idle (OMS-73)"
+  [[ -f $T/etc/default/grub ]] || fail "the image has no /etc/default/grub, the Mac's command-line source"
+  bash /tools/grub-cmdline-word "$T/etc/default/grub" mem_sleep_default=s2idle ||
+    fail "could not add mem_sleep_default=s2idle to /etc/default/grub"
+
   log "installing the pinned edge builds"
   in_chroot pacman -Sy --noconfirm >"$W/pacman.log" 2>&1 || fail "pacman -Sy failed (pacman.log)"
   # Before installing anything: the repo must still offer exactly the pinned builds.
@@ -451,6 +465,11 @@ container() {
 import sys
 data = open(sys.argv[1], "rb").read()
 raise SystemExit(0 if sys.argv[2].encode() in data else 1)
+PY
+  python3 - "$uki" <<'PY' || fail "the UKI's command line lacks mem_sleep_default=s2idle (OMS-73)"
+import sys
+data = open(sys.argv[1], "rb").read()
+raise SystemExit(0 if b"mem_sleep_default=s2idle" in data else 1)
 PY
 
   log "Stage 2 from aura $STAGE1_COMMIT, kept for every later update-m1n1"
