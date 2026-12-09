@@ -3080,3 +3080,27 @@ Tested the upstream deep-sleep, external-display, and USB-C stack on the 16-inch
     - 2/2 consecutive deep sleeps with active fixed HDMI (`3a2e00000.dcp`, `dcp_fixed_hdmi_reconnect: DP2HDMI HPD connected:1` back cleanly after both wakes).
     - `systemctl --failed`: 0 failed units.
   - Opened standalone PR `aurora-silicon/linux#5004` (`e80cc2dc2c71` on `main` `403bd959de38`, adding `apcie_wake_late`/`gp_late` wake-timeout reporting on top of `f6433abb81a6`) with a compiled host regression test (`tools/asahi/t6041-sleep-apcie-auto-tests.{c,py}`, registered in `tools/asahi/run-host-tests.py`: 7/7 passing including `--ref 403bd959de38` and 5 mutations `no-save-wake`, `no-clk-wake`, `no-clear-poll`, `wrong-order`, `wake-gp-order`; 0 `checkpatch.pl --strict` errors/warnings), mirrored as `patches/linux-t6041-sleep-wake-auto-apcie.patch`. Open PR `aurora-silicon/linux#4741` (`d91a8dd583`) also adds a save-side `t6041_ps_clear_auto()` call on `ps_apcie_sys_gp`/`ps_apcie_phy_sw` and a wake-side call on `ps_apcie_sys_gp` alongside its broader T6041 auto-PM/idle-power DT changes (defining `t6041_ps_clear_auto()` as `void` vs `#5004`'s `int`), so whichever PR lands second will rebase onto the other. Exact-head `e80cc2dc2c71` boot and consecutive deep-sleep hardware row on J616c is still pending.
+
+### 9.122 A keystore-only SEP attach is enough for T6041 deep sleep, with no xART writes (OMS-53, 2026-12-09)
+- **Question:** T6041 `deep` sleep needs `apple-sep` bound (9.98, 9.99), and on 7.3 a normal attach always opens xART writable (aurora-silicon/linux#2591). Can a sleep-only attach, with no keybag and no xART writes, answer the enclave's sleep handshake? The candidate is the driver's own `keystore_only=1` initrd mode.
+- **From the source** (aurora-silicon/linux `main` `53264f63c34e`; the same paths in `5a5a613b`, the running kernel's base):
+  - With `keystore_only=1`, `sep.rs` opens xART read-only (`attach::initrd_xart_writes`) and opens no host-state store. Keybag provisioning waits for `complete_attach`.
+  - `run_keystore_bringup()` ends in `ready::publish()`, so the enclave reaches `PHASE_READY`.
+  - `sleep_enter_at_suspend()` (the T6041 path) needs only `PHASE_READY`, the control endpoint, a mailbox that drains and no request in flight.
+  - The biometric devices are published only at `complete_attach`, so `fprintd` can't open `/dev/sep-bio` in this mode.
+- **The run** (`linux-aurora 4.5`, `d9189590…`; Touch ID turned on, enrolled, with a keybag):
+  - `/etc/omarchy-mac/touchid-on` renamed for one boot, so `omarchy-mac-touchid-load` skipped its `modprobe`. Then `modprobe apple-sep keystore_only=1 xarm_trace=1` at 44 s.
+  - Attach: "xART: … 170 slots, 12 live records … writes disabled", then "ready in 3120 ms: 12 endpoints (cntl sbio scrd sse hdcp xars sks xarm hibe pnon skdl stac), key store open". `diag/xart` `disabled`, `diag/policy` `xart_writes=0 … xart_guard=0`, no `/dev/sep-bio`.
+  - The enclave's xART requests, all 12 at attach: `0x13` (OS UUID), `0x00` (root read) ×2, `0x05` (session read) ×8, `0x07` (session delete) ×1, every one status `0x00`. `Store::delete` returns OK for a missing record before its writability check, so the delete found nothing to delete. `xarm_failures` 0, `xart_guard_refusals` 0.
+  - `echo deep > /sys/power/mem_sleep`, then `rtcwake -d rtc1 -m mem -s 30` three times:
+    - 22:59:46: committed, woke at 23:00:18 on `NUB.SPMI0Sw3IRQ (55)`, "the enclave is back from its sleep request".
+    - 23:00:18, 40 ms after that wake: `PM: suspend entry (deep)`, filesystem sync, `PM: suspend exit` 8 ms later. `suspend_stats`: `last_failed_errno -16`, no failed device or step, so a PM notifier refused it before the freeze. The SEP logged nothing.
+    - 23:02:32: committed, woke at 23:03:05 on the RTC, enclave back.
+  - No xART request during any sleep or wake. After the run: `xart` `disabled`, `keystore` `open`, failures and refusals 0.
+- **Restored:** `touchid-on` moved back and a reboot. `keystore_only` 0, `xart` `enabled`, `xart_guard` 1, `/dev/sep-bio` and `/dev/sep-bio-rearm` present, a finger works.
+- **What it shows:** on a Mac with a keybag, a keystore-only attach is enough for T6041 `deep` sleep, and the enclave asks for no xART writes at attach, sleep or wake. 9.121's 12-04 trace (allanclempe/omarchy-m4#60) on a full writable attach saw no xART ops across two `deep` sleeps either. `keystore_only` is upstream code, so this route needs no read-only carry. `diag/policy` reads `xart_guard=0` in this mode because the guard is only installed on a writable store.
+- **Still open:**
+  - A Mac that never had Touch ID on, with no keybag: whether it still reaches `sks` and ready in this mode.
+  - Whether upstream accepts a whole boot in keystore-only mode as the sleep-only attach (its ABI doc describes an initrd phase), or wants its own mode.
+  - The notifier `-EBUSY` on a sleep right after a wake: which notifier.
+  - The `4.5` build directory's two patches (#4907 on `5a5a613b`, #4741's AMCC/DCS hunks) don't contain 9.118's `t6041_apcie_wake_auto()`. Check how `4.5` got it before relying on 9.118's description of the package.
