@@ -72,7 +72,7 @@ row below. A task whose fix lives only on the Mac isn't done.
   coverage, `hyprland-m5` SONAME/plugin ABI holds, `greetd` two-card DCP display readiness, and
   `pacman -Sup` dry-run resolution, `[omarchy-m5]` repo ordering, and `omarchy-aurora-firmware` file
   overlaps (`--print-fix` emits backup/edit/undo commands). Offline tests:
-  `tools/tests/j714s-upgrade-check-test.sh` (47 cases).
+  `tools/tests/j714s-upgrade-check-test.sh` (50 cases).
 - `j616c-boot-fix.html` is the team write-up: root causes, test log, asks per team.
 - `tools/wifi-reload-timing.sh` times Wi-Fi's rejoin after a `brcmfmac` reload, plain and with the
   radio off first, and reports whether the unload race hit (JOURNEY 9.26). Run it at the Mac with sudo.
@@ -184,21 +184,24 @@ macOS 27.2 stub) and upgraded via the signed `[omarchy-m5]` repo (`JOURNEY-M5.md
 - **Display, `greetd` & Hyprland:** two-card split (`platform-2300000000.gpu-card` +
   `platform-display-subsystem-card`) driven via `aurora-m5-display-env` (`AQ_DRM_DEVICES`,
   `AQ_NO_MODIFIERS=1`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, `ASAHI_M5_BRINGUP=1`) and `hyprland-m5
-  0.57.2-5`. Runs `greetd 0.10.3-2.1` (`omarchy 4.6.0-2`, `omarchy-settings 4.6.0-3`) with
+  0.57.2-6` (rebased onto `omarchy/hyprland 0.57.2-17` against `libhyprgraphics.so=7-64`,
+  `patches/omarchy-m5-hyprland-0.57.2-6.patch`, `omarchy-hyprland-titlebars 0.7.4-6` loaded). Runs
+  `greetd 0.10.3-2.1` (`omarchy 4.6.0-2`, `omarchy-settings 4.6.0-3`) with
   `tools/image/60-aurora-m5-display.sh` (`/etc/profile.d/`) and
   `tools/image/20-aurora-m5-wait-for-display.conf` (`greetd.service.d/`) so both the `greeter`
-  Hyprland login screen and autologin session use the two-card DCP display (`JOURNEY-M5.md` M5.8).
+  Hyprland login screen and autologin session use the two-card DCP display (`JOURNEY-M5.md`
+  M5.8–M5.9).
 - **Upgrade rules:** `[omarchy-m5]` (`/etc/pacman.d/omarchy-m5.conf`) must stay above `[omarchy]`
   in `/etc/pacman.conf` (maintained by `~/.config/omarchy/hooks/pre-refresh-pacman.d/omarchy-m5`;
   retired `[asahi-alarm]` has been dropped by `omarchy-mac-drop-asahi-alarm`). Run
-  `bash tools/j714s-upgrade-check.sh` before `omarchy update`: while `hyprland-m5 0.57.2-5`
-  (`libhyprgraphics.so=6-64`, `betizzel/omarchy-m5#43`) stays installed, hold `hyprgraphics
-  hyprtoolkit hyprland-guiutils xdg-desktop-portal-hyprland omarchy-hyprland-titlebars`.
-- **Status (`JOURNEY-M5.md` M5.6–M5.8):** `omarchy 4.6.0-2`, `omarchy-settings 4.6.0-3`,
-  `omarchy-mac 0.2.13-4` (`aurora-touchid-rearm 20261128-1`), and `omarchy-mac-boot 20261206-1`
-  (OMS-68 `growfs` fix, `97-omarchy-mac-boot-ctxr.hook`) are unheld and current; both `apple-avd`
-  VA-API H.264 decode (`454 fps`) and `apple-ave` H.264 encode (`102 fps`) work live; sleep stays
-  `s2idle` (`aurora-silicon/linux#3419`); `vulkan-aurora 20261208` emits a non-fatal
+  `bash tools/j714s-upgrade-check.sh` before `omarchy update`; all five `hypr*` holds have been
+  dropped after installing `hyprland-m5 0.57.2-6` (`JOURNEY-M5.md` M5.9).
+- **Status (`JOURNEY-M5.md` M5.6–M5.9):** `omarchy 4.6.0-2`, `omarchy-settings 4.6.0-3`,
+  `omarchy-mac 0.2.13-4` (`aurora-touchid-rearm 20261128-1`), `omarchy-mac-boot 20261206-1`
+  (OMS-68 `growfs` fix, `97-omarchy-mac-boot-ctxr.hook`), `hyprland-m5 0.57.2-6`, `hyprgraphics
+  0.8.0-1`, and `omarchy-hyprland-titlebars 0.7.4-6` are installed and verified live; both
+  `apple-avd` VA-API H.264 decode (`454 fps`) and `apple-ave` H.264 encode (`102 fps`) work live;
+  sleep stays `s2idle` (`aurora-silicon/linux#3419`); `vulkan-aurora 20261208` emits a non-fatal
   `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning on `v272-28`.
 
 ## Working rules

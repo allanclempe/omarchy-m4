@@ -339,6 +339,39 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
   `/etc/profile.d/*.sh` exporting `aurora-m5-display-env` / `AQ_DRM_DEVICES` for `greetd` (unless
   `/etc/greetd/config.toml` sets `source_profile = false`).
 
+### M5.9 Rebuilt `hyprland-m5 0.57.2-6` against `hyprgraphics 0.8.0-1` and dropped all five `hypr*` holds (2026-12-09)
+
+- **Root cause (`betizzel/omarchy-m5#43`):** `hyprland-m5 0.57.2-5` was based on `omacom/omarchy-pkgs`
+  `hyprland 0.57.2-7` (`libhyprgraphics.so=6-64`), so ALARM's `hyprgraphics 0.8.0-1`
+  (`libhyprgraphics.so=7-64`) bump blocked `omarchy update` unless `hyprgraphics`, `hyprtoolkit`,
+  `hyprland-guiutils`, `xdg-desktop-portal-hyprland`, and `omarchy-hyprland-titlebars` were all held.
+- **Rebase & native build on `m5pro14` (`hyprland-m5 0.57.2-6`):**
+  - Rebased `betizzel/omarchy-m5`'s `installer/recipes/hyprland-m5` (`65165e10`) onto
+    `omacom/omarchy-pkgs` `hyprland 0.57.2-17` (`f77e2af5`), carrying all 8 Omarchy patches
+    (adding `hypr-monitor-added-zoom`, `hypr-startup-hold`, `hypr-startup-cursor`, and
+    `modeless-monitor-blur-refresh`) plus all 3 M5 DCP patches (`0001` direct-scanout latch with
+    `CMonitor` latch fields kept at class end for plugin ABI compatibility, `0002` alpha-only
+    scanout, `0003` degenerate EDID primaries guard). All 11 patches apply cleanly.
+  - Saved the reproducible upstream patch as
+    [`patches/omarchy-m5-hyprland-0.57.2-6.patch`](patches/omarchy-m5-hyprland-0.57.2-6.patch)
+    (verified with `git apply --check` against `betizzel/omarchy-m5@65165e10`; not yet opened
+    upstream).
+  - Built `hyprland-m5 0.57.2-6` natively on `m5pro14` (`15` cores, `1m29s`), removed all five
+    `hypr*` holds from `/etc/pacman.conf`, installed `hyprland-m5 0.57.2-6` alongside
+    `hyprgraphics 0.8.0-1`, `hyprtoolkit 0.8.0-1`, `hyprland-guiutils 0.2.2-8`,
+    `xdg-desktop-portal-hyprland 1.5.0-3`, and `omarchy-hyprland-titlebars 0.7.4-6`, and removed
+    the temporary build makedepends.
+- **Live verification on `m5pro14`:**
+  - `ldd /usr/bin/Hyprland` links `libhyprgraphics.so.7` and `libaquamarine.so.15`; `hyprctl
+    version` reports `Hyprgraphics: built against 0.8.0, system has 0.8.0`; `pacman -Sup` reports
+    `0` pending packages.
+  - **Greeter (`[default_session]`):** `greeter`'s `Hyprland` drove `eDP-1 3024x1964@120` with
+    `quickshell`'s `omarchy-splash` overlay (`1512x982`, `a: 1`).
+  - **Desktop (`[initial_session]`):** `dev`'s `Hyprland` + `quickshell` started cleanly on
+    `eDP-1 3024x1964@120`, `hyprctl plugin list` confirmed `hyprbars` (`omarchy-hyprland-titlebars
+    0.7.4-6`) loaded without ABI mismatch, and both `misc:startup_hold_layer`
+    (`overlay:omarchy-background`) and `cursor:hide_at_startup` (`true`) are active.
+
 ---
 
 ## 4. Open work for owning the M5 Pro build
@@ -346,21 +379,20 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
 1. **Completed (`2026-12-09`):** enabled `[omarchy-m5]`, upgraded to `linux-aurora v272-28`,
    `m1n1-aurora aurora25` (SLC + GPU OPPs), `omarchy-aurora-firmware j714s16-5`, dropped the 3
    firmware-overlap holds, verified `apple-ave` H.264 encode works live, completed the first
-   `lab test` desktop baseline (`46 pass, 11 fail, 32 skip`), and unheld `omarchy 4.6.0-2`
-   (`greetd`), `omarchy-settings 4.6.0-3`, `omarchy-mac 0.2.13-4` (`aurora-touchid-rearm`,
-   `[asahi-alarm]` retired), and `omarchy-mac-boot 20261206-1` (OMS-68 `growfs` fix) with verified
-   two-card DCP `greeter` and autologin sessions (`M5.6`–`M5.8`).
-2. **Resolve `hyprland-m5` vs `hyprgraphics 0.8.0-1` (`betizzel/omarchy-m5#43`):** rebuild
-   `hyprland-m5` against `libhyprgraphics.so=7-64` (upstream `omacom/omarchy-pkgs` `hyprland 0.57.2-17`
-   still lacks the 3 M5 DCP patches) so all 5 `hypr*` holds can be removed.
-3. **Upstream the two M5 `greetd` drop-ins:** propose `60-aurora-m5-display.sh` for
-   `betizzel/omarchy-m5`'s `omarchy-aurora-firmware` and `/proc/device-tree/display-subsystem` /
-   `platform-display-subsystem-card` support in `omacom/omarchy-mac-pkgs`'s `wait-for-display`.
-4. **Check the `vulkan-aurora 20261208` `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning** against
+   `lab test` desktop baseline (`46 pass, 11 fail, 32 skip`), unheld `omarchy 4.6.0-2` (`greetd`),
+   `omarchy-settings 4.6.0-3`, `omarchy-mac 0.2.13-4`, and `omarchy-mac-boot 20261206-1` with
+   verified two-card DCP `greeter` and autologin sessions, and rebuilt `hyprland-m5 0.57.2-6`
+   against `hyprgraphics 0.8.0-1` so all five `hypr*` holds dropped (`M5.6`–`M5.9`).
+2. **Upstream the two M5 `greetd` drop-ins and `hyprland-m5 0.57.2-6` (`OMS-79`/`OMS-80`):**
+   submit `patches/omarchy-m5-hyprland-0.57.2-6.patch` and `60-aurora-m5-display.sh` to
+   `betizzel/omarchy-m5`, and `/proc/device-tree/display-subsystem` /
+   `platform-display-subsystem-card` support to `omacom/omarchy-mac-pkgs`'s `wait-for-display`
+   (once approved).
+3. **Check the `vulkan-aurora 20261208` `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning** against
    `v272-28` (and whether `v272-29` / `mesa-aurora` resolves it or affects Vulkan benchmarks).
-5. **Investigate the real hardware/feature gaps from `M5.7`:** `camera.image` visual failure on
+4. **Investigate the real hardware/feature gaps from `M5.7`:** `camera.image` visual failure on
    `/dev/video0`, `omarchy-brightness-keyboard-auto`, and optional Touch ID opt-in + PAM re-arm
    verification (`tools/touchid-rearm-check.sh`).
-6. **Bring the J714s image derivation / packaging recipes into this repo** (matching
+5. **Bring the J714s image derivation / packaging recipes into this repo** (matching
    `tools/derive-j616c-image` and `patches/` so a clean reinstall reproduces the M5 Pro with zero
    hand steps).

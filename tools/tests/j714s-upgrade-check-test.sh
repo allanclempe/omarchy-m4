@@ -99,6 +99,9 @@ make_fixture() {
   fi
 
   local kver=${FIX_KERNEL_VER:-7.3.0.aurora17.v272-23}
+  local hm5_ver=${FIX_HYPRLAND_M5_VER:-0.57.2-5}
+  local hm5_hg_so=${FIX_HYPRLAND_M5_HG_SO:-6-64}
+  local tb_ver=${FIX_TITLEBARS_VER:-0.4.0-6}
   local hg_so=${FIX_REPO_HG_SO:-7-64}
   local aq_so=${FIX_REPO_AQ_SO:-15-64}
   local sim_rc=${FIX_SIM_RC:-0}
@@ -123,7 +126,7 @@ case "\$op" in
       m1n1-aurora) echo "m1n1-aurora 1.6.1.aurora24.v272-4" ;;
       uboot-aurora) echo "uboot-aurora 2026.07.aurora6.j714s3-1" ;;
       omarchy-aurora-firmware) echo "omarchy-aurora-firmware 20261014.j714s16-4" ;;
-      hyprland-m5) [[ $no_hm5 == 1 ]] && exit 1; echo "hyprland-m5 0.57.2-5" ;;
+      hyprland-m5) [[ $no_hm5 == 1 ]] && exit 1; echo "hyprland-m5 $hm5_ver" ;;
       aurora-sep) echo "aurora-sep 1.17-1" ;;
       libfprint-aurora) echo "libfprint-aurora 1.94.100-1" ;;
       aurora-speaker-upgrade) echo "aurora-speaker-upgrade 0.1-16" ;;
@@ -135,7 +138,7 @@ case "\$op" in
       hyprland-guiutils) echo "hyprland-guiutils 0.2.2-7" ;;
       xdg-desktop-portal-hyprland) echo "xdg-desktop-portal-hyprland 1.5.0-2" ;;
       aquamarine) echo "aquamarine 0.16.0-1.2" ;;
-      omarchy-hyprland-titlebars) echo "omarchy-hyprland-titlebars 0.4.0-6" ;;
+      omarchy-hyprland-titlebars) echo "omarchy-hyprland-titlebars $tb_ver" ;;
       omarchy) echo "omarchy 4.5.0-3.7141" ;;
       omarchy-settings) echo "omarchy-settings 4.5.0-3.7141" ;;
       omarchy-mac) echo "omarchy-mac 0.2.3-2" ;;
@@ -147,11 +150,11 @@ case "\$op" in
   -Qi)
     case "\$pkg" in
       hyprland-m5)
-        cat <<'INFO'
+        cat <<INFO
 Name            : hyprland-m5
-Version         : 0.57.2-5
+Version         : $hm5_ver
 Depends On      : aquamarine  hyprgraphics  libaquamarine.so=15-64
-                  libhyprgraphics.so=6-64
+                  libhyprgraphics.so=$hm5_hg_so
 INFO
         ;;
       *) exit 1 ;;
@@ -373,6 +376,20 @@ out=$(run_check "$work/m5-repo-below" 2>&1) || rc=$?
 assert_eq "[omarchy-m5] below [omarchy] exits 1" "$rc" "1"
 assert_contains "[omarchy-m5] below reports m5_repo FAIL" "$out" "m5_repo: FAIL"
 assert_contains "[omarchy-m5] below reports ignorepkg_m5 FAIL" "$out" "ignorepkg_m5: FAIL"
+
+# 11b. Rebuilt hyprland-m5 0.57.2-6 against libhyprgraphics.so=7-64 + current titlebars passes with zero hypr* holds
+FIX_M5_REPO="above" \
+FIX_HYPRLAND_M5_VER="0.57.2-6" \
+FIX_HYPRLAND_M5_HG_SO="7-64" \
+FIX_TITLEBARS_VER="0.7.4-5" \
+FIX_WITH_PROFILE_M5=1 \
+FIX_IGNOREPKG="aurora-speaker-upgrade libfprint-aurora omarchy-brightness-auto speakerguardd-v2 uboot-aurora wluma" \
+  make_fixture "$work/hyprland-m5-0572-6"
+rc=0
+out=$(run_check "$work/hyprland-m5-0572-6" --require-greetd-ready 2>&1) || rc=$?
+assert_eq "rebuilt hyprland-m5 0.57.2-6 passes without hypr* holds" "$rc" "0"
+assert_contains "rebuilt hyprland-m5 reports hyprland_m5_abi PASS" "$out" "hyprland_m5_abi: PASS (hyprland-m5=0.57.2-6 libhyprgraphics.so=7-64/repo=7-64@0.8.0-1"
+assert_contains "rebuilt hyprland-m5 reports result PASS" "$out" "result: PASS (0 issues, 0 warnings)"
 
 # 12. CLI usage and missing file errors exit 2
 rc=0
