@@ -200,12 +200,12 @@ To change it, apply it to a branch at the base commit, commit there, and regener
 
 ## omarchy-m5-hyprland-0.57.2-6.patch
 
-`hyprland-m5 0.57.2-5` (from `betizzel/omarchy-m5`, based on `omacom/omarchy-pkgs` `hyprland 0.57.2-15`) linked against `libhyprgraphics.so=6-64` and built against `hyprland 0.57.2-15` headers, blocking `hyprgraphics 0.8.0-1` (`libhyprgraphics.so=7-64`), `hyprtoolkit 0.8.0-1`, and `omarchy-hyprland-titlebars 0.7.4-6` (built against `0.57.2-17`) on `J714s` ([betizzel/omarchy-m5#43](https://github.com/betizzel/omarchy-m5/issues/43)).
+`hyprland-m5 0.57.2-5` (from `betizzel/omarchy-m5`, based on `omacom/omarchy-pkgs` `hyprland 0.57.2-7` (`167f408d`)) linked against `libhyprgraphics.so=6-64` and built against `hyprland 0.57.2-7` headers, blocking `hyprgraphics 0.8.0-1` (`libhyprgraphics.so=7-64`), `hyprtoolkit 0.8.0-1`, and `omarchy-hyprland-titlebars 0.7.4-6` (built against `0.57.2-17`) on `J714s` ([betizzel/omarchy-m5#43](https://github.com/betizzel/omarchy-m5/issues/43)).
 
 The patch rebases `installer/recipes/hyprland-m5` onto `omacom/omarchy-pkgs` `hyprland 0.57.2-17` (`f77e2af5`) and bumps `pkgrel` to `6`:
 
 - Adds the four upstream `0.57.2-17` patches (`hypr-monitor-added-zoom.patch`, `hypr-startup-hold.patch`, `hypr-startup-cursor.patch`, and `modeless-monitor-blur-refresh.patch`) to `installer/recipes/hyprland-m5/PKGBUILD` and their `sha256sums`, keeping upstream's comments intact.
-- Preserves all three M5 DCP patches (`0001-direct-scanout-latch.patch` with stock `CMonitor` member offsets so `hyprbars` ABI matches `0.57.2-17`, `0002-m5-dcp-alpha-only-scanout.patch`, and `0003-m5-dcp-degenerate-edid-primaries.patch`), applying `0001` and `0003` with `--fuzz=0` after the upstream patch set.
+- Preserves all three M5 DCP patches (`0001-direct-scanout-latch-failed-candidate.patch` with stock `CMonitor` member offsets so `hyprbars` ABI matches `0.57.2-17`, `0002-output-support-alpha-only-scanout.patch`, and `0003-output-treat-degenerate-edid-primaries-as-missing.patch`), applying `0001` and `0003` with `--fuzz=0` after the upstream patch set.
 
 Apply and build on an aarch64 Arch / Omarchy M5 host:
 
