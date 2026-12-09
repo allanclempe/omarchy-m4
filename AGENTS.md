@@ -202,8 +202,9 @@ macOS 27.2 stub) and upgraded via the signed `[omarchy-m5]` repo (`JOURNEY-M5.md
   0.8.0-1`, and `omarchy-hyprland-titlebars 0.7.4-6` are installed and verified live; both
   `apple-avd` VA-API H.264 decode (`454 fps`) and `apple-ave` H.264 encode (`102 fps`) work live;
   sleep stays `s2idle` (`aurora-silicon/linux#3419`); `vulkan-aurora 20261208`'s non-fatal
-  `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning is Mesa `#1631`'s `DRM_ASAHI_BIND_CACHED` probe
-  against pre-`75ba30cbbf` `v272-28` (`patches/mesa-hk-quiet-cached-bind-probe.patch`).
+  `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning is the `DRM_ASAHI_BIND_CACHED` probe from its
+  port of open PR `aurora-silicon/mesa#1631` against pre-`75ba30cbbf` `v272-28`
+  (`patches/mesa-hk-quiet-cached-bind-probe.patch`).
 
 ## Working rules
 

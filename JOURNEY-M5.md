@@ -378,23 +378,30 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
   Packages `60-aurora-m5-display.sh` into `/etc/profile.d/60-aurora-m5-display.sh` (`backup=()`)
   inside `installer/recipes/omarchy-aurora-firmware` (`pkgrel=6`), so `greetd`'s Hyprland login
   screen inherits `aurora-m5-display-env` dynamically via `source_profile = true` without editing
-  `/etc/greetd/config.toml` and while keeping the `simpledrm` fallback. Verified forward and
-  reverse with `git apply --check`.
+  `/etc/greetd/config.toml` and while keeping the `simpledrm` fallback. Uses a POSIX- and zsh-safe
+  `while IFS= read -r` loop validating `KEY=VALUE` before `export` (passing `shellcheck -s sh`).
+  Verified forward and reverse with `git apply --check`. **Migration note on `m5pro14`:** because
+  `/etc/profile.d/60-aurora-m5-display.sh` was installed by hand in `M5.8` (unowned by pacman),
+  back up and remove it before upgrading to `omarchy-aurora-firmware` `pkgrel=6` so pacman does not
+  abort with `exists in filesystem`.
 - **`patches/omarchy-mac-pkgs-m5-wait-for-display.patch` (`omacom/omarchy-mac-pkgs@a9934031`):**
   Extends `omarchy-mac/lib/wait-for-display` with an `elif [[ -e $proc/device-tree/display-subsystem ]]`
   branch waiting up to 10 s for `/dev/dri/by-path/platform-display-subsystem-card` (matching M5 /
   T6050's root-level DT node without changing M1–M4 behavior), plus regression tests in
   `omarchy-mac/test/display-test.sh`. Verified against `omacom/omarchy-mac-pkgs` CI checks
   (`.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`,
-  `omarchy-mac/test/display-test.sh`, `omarchy-mac/test/native-display-test.sh`).
+  `omarchy-mac/test/display-test.sh`, `omarchy-mac/test/native-display-test.sh`). **Migration note
+  on `m5pro14`:** remove the temporary `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf`
+  drop-in once `omarchy-mac` ships this fix so `greetd` does not run a redundant second wait.
 - Both patches are kept local to this repo awaiting Allan's go-ahead before opening upstream PRs.
 
 ### M5.11 Diagnosed `vulkan-aurora` `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning on `v272-28` (2026-12-10)
 
 - **Root cause (exact):**
   - `flags=0x22` is `DRM_ASAHI_BIND_READ (1<<1) | DRM_ASAHI_BIND_CACHED (1<<5)` (`0x02 | 0x20`).
-  - `vulkan-aurora 1:26.3.0_devel.20261208.236031.78d870ebcc3-1` carries `aurora-silicon/mesa#1631`
-    (`a903b1e094`, *hk: advertise a cached DEVICE_LOCAL memory type for GPU-populated weights*). At
+  - `vulkan-aurora 1:26.3.0_devel.20261208.236031.78d870ebcc3-1` carries a port of open PR
+    `aurora-silicon/mesa#1631` (PR head `ea47e1a49cef`; build commit `a903b1e094`, *hk: advertise a
+    cached DEVICE_LOCAL memory type for GPU-populated weights*, not yet on `aurora-wip`). At
     physical-device init, `hk_cached_binds_supported()` (`src/asahi/vulkan/hk_physical_device.c`)
     probes a 16 KiB scratch BO (`range=0x4000`) with `DRM_ASAHI_BIND_READ | DRM_ASAHI_BIND_CACHED`.
   - **Kernel side:** `aurora-silicon/linux@75ba30cbbf` (`2026-12-07`, *drm/asahi: add opt-in
@@ -405,18 +412,24 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
   - **Mesa side:** `hk_cached_binds_supported()` calls `agx_bo_bind()` → `agx_drm_bo_bind()`
     (`src/asahi/lib/agx_device.c:248`), which unconditionally prints `DRM_IOCTL_ASAHI_VM_BIND
     failed: ...` to `stderr` even on an expected capability-probe rejection (`-EINVAL` on pre-`75ba30cbbf`
-    kernels, or `-EOPNOTSUPP` on M1–M4 / adopted VMs even with `75ba30cbbf`).
+    kernels, or `-EOPNOTSUPP` on Macs whose UAT firmware is neither G17 `PublishedRoots` (`T6040`,
+    `T6050`) nor G18 (`T8152`), and on adopted VMs, even with `75ba30cbbf`).
 - **Live verification on `m5pro14` (`v272-28` + `vulkan-aurora 20261208`):**
   - Live `libvulkan.so.1` probe confirmed `vkEnumeratePhysicalDevices` triggers the single
     `flags=0x22` `Invalid argument` stderr line and cleanly falls back to the 2 standard memory
     types (`type[0]: flags=0xf`, `type[1]: flags=0x7`, `memHeapCount=1`, omitting the pure
-    `DEVICE_LOCAL` cached-weights type), with zero impact on Vulkan/Zink rendering or benchmarks
-    (`vkmark 15,353`, `glmark2 4,989` in `M5.7`).
+    `DEVICE_LOCAL` cached-weights type): no functional failure; rendering benchmarks in `M5.7` were
+    taken on this stack (`vkmark 15,353`, `glmark2 4,989`); the cached `DEVICE_LOCAL` weights type
+    is simply not offered until the kernel carries `75ba30cbbf`.
 - **Fix prepared (`patches/mesa-hk-quiet-cached-bind-probe.patch`):**
-  - Adds `quiet_vm_bind_errors` to `struct agx_device` and sets it around the single probe call in
-    `hk_cached_binds_supported()`, suppressing expected `EOPNOTSUPP`/`EINVAL` stderr spam while
-    keeping all real `VM_BIND` errors logged. Verified forward and reverse with `git apply --check`
-    against `aurora-silicon/mesa@78d870ebcc3` (kept local awaiting go-ahead for `aurora-silicon/mesa#1631`).
+  - Returns `false` early on `dev->is_virtio` in `hk_cached_binds_supported()` (where
+    `agx_virtio_bo_bind` enqueues `ASAHI_CCMD_VM_BIND` asynchronously), adds `quiet_vm_bind_errors`
+    to `struct agx_device`, and sets it around the single native DRM probe call, suppressing
+    expected `EOPNOTSUPP`/`EINVAL` stderr spam while keeping all real `VM_BIND` errors logged.
+    Verified forward and reverse with `git apply --check` against
+    `aurora-silicon/mesa@78d870ebcc3ee29bec87f5a45ef0ad8602f3e0ab` (kept local awaiting go-ahead to
+    post as a review suggestion on open PR `aurora-silicon/mesa#1631`, or as a follow-up PR once
+    `#1631` merges).
   - Once the M5 kernel rebases past `aurora-silicon/linux@75ba30cbbf` (or backports it in `v272-30+`),
     `T6050` will also accept `DRM_ASAHI_BIND_CACHED` and expose the pure `DEVICE_LOCAL` cached
     memory type for GPU-populated weights.
@@ -480,9 +493,14 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
    (`patches/omarchy-m-test-m5-gpu-opengl-ane.patch`) (`M5.6`–`M5.12`).
 2. **Submit upstream PRs on approval (`OMS-79`/`OMS-80`/`OMS-81`/`OMS-82`):** open PRs for
    `patches/omarchy-m5-hyprland-0.57.2-6.patch`, `patches/omarchy-m5-greetd-display-env.patch`,
-   `patches/omarchy-mac-pkgs-m5-wait-for-display.patch`, `patches/mesa-hk-quiet-cached-bind-probe.patch`,
-   and `patches/omarchy-m-test-m5-gpu-opengl-ane.patch`.
-3. **Human seat follow-ups:** re-verify `camera.image` visually with `omarchy-mac 0.2.13-4`'s
+   `patches/omarchy-mac-pkgs-m5-wait-for-display.patch`, `patches/mesa-hk-quiet-cached-bind-probe.patch`
+   (as a review suggestion on open PR `aurora-silicon/mesa#1631`, or as a follow-up PR once `#1631` merges),
+   and `patches/omarchy-m-test-m5-gpu-opengl-ane.patch`. When `omarchy-aurora-firmware` `pkgrel=6` lands,
+   remove the hand-installed `/etc/profile.d/60-aurora-m5-display.sh` on `m5pro14` before upgrading
+   (otherwise pacman aborts on the unowned file), and remove
+   `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf` once `omarchy-mac` ships the
+   `wait-for-display` fix.
+3. **Interactive follow-ups (`M5.12`):** re-run `camera.image` on `m5pro14` with the new `vo=gpu-next` +
    `gpu-api=opengl` `/etc/mpv/mpv.conf`, and track `speakerguardd-v2` recognition in `omarchy-maclab`
    plus `j714s` Touch ID eligibility once `aurora-sep` adds `T6050`.
 4. **Bring the J714s image derivation / packaging recipes into this repo** (matching

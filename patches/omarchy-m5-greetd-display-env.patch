@@ -1,20 +1,30 @@
 diff --git a/installer/recipes/omarchy-aurora-firmware/60-aurora-m5-display.sh b/installer/recipes/omarchy-aurora-firmware/60-aurora-m5-display.sh
 new file mode 100644
-index 0000000..ac5f9c8
+index 0000000..3fdcb2b
 --- /dev/null
 +++ b/installer/recipes/omarchy-aurora-firmware/60-aurora-m5-display.sh
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,19 @@
 +# Export the M5 two-card DCP display environment for greetd's Hyprland
 +# greeter (which runs with source_profile=true and does not use systemd
-+# user-environment-generators) and login shells.
++# user-environment-generators) and login shells, matching the scope of
++# the systemd user-environment-generator.
 +if [ -x /usr/lib/omarchy-aurora/aurora-m5-display-env ]; then
-+  for _aurora_m5_kv in $(/usr/lib/omarchy-aurora/aurora-m5-display-env); do
-+    export "$_aurora_m5_kv"
-+  done
++  while IFS= read -r _aurora_m5_kv; do
++    case "$_aurora_m5_kv" in
++      *=*)
++        case "${_aurora_m5_kv%%=*}" in
++          ''|[!A-Za-z_]*|*[!A-Za-z0-9_]*) ;;
++          *) export "$_aurora_m5_kv" ;;
++        esac
++        ;;
++    esac
++  done <<EOF_AURORA_M5_ENV
++$(/usr/lib/omarchy-aurora/aurora-m5-display-env)
++EOF_AURORA_M5_ENV
 +  unset _aurora_m5_kv
 +fi
 diff --git a/installer/recipes/omarchy-aurora-firmware/PKGBUILD b/installer/recipes/omarchy-aurora-firmware/PKGBUILD
-index 31deb8c..cfa9871 100644
+index 31deb8c..6f4a9d5 100644
 --- a/installer/recipes/omarchy-aurora-firmware/PKGBUILD
 +++ b/installer/recipes/omarchy-aurora-firmware/PKGBUILD
 @@ -1,11 +1,12 @@
@@ -44,7 +54,7 @@ index 31deb8c..cfa9871 100644
              'e50f077b2735b8b7a28bdd165bbea3e731080c998f52e43ad69442f87adc5c73'
              'a40a72344fd5fad870900a5f92c9793bce4eab5467e206f1d5f6ccf2a2a09b18'
              '1edefd658763c198fa174535b11ae6b7796d5e6c223b18226ce8d25092556ead'
-+            'cd17d6b6787fc47b531591a53a7b5599b710fa49f8f1cb2b031f7c201189d579'
++            'de594b10c2fa0ebc814ae214f8d9a240989d662ead4119833362d14b339d9a83'
              'c9e54f1e1d5938e47ad047599b4306c767c800a92fe52c0b35985f0f4d7647f1'
              '5c1c020ca387fb1338f495354e06c28e20c01ea96336588ef37bb4e180d41f5f'
              '52ed437db809ed363b03da071d959b59c53d30688b64187adf3f66f7c9dcbbd9'
