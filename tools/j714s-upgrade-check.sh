@@ -24,7 +24,7 @@
 #     [--boot-guard-hook PATH] [--boot-guard-bin PATH] \
 #     [--ctxr-hook PATH] [--ctxr-bin PATH] \
 #     [--display-env PATH] [--sddm-display-conf PATH] \
-#     [--greetd-dir PATH] [--avd-fw-file PATH] \
+#     [--greetd-dir PATH] [--profile-dir PATH] [--avd-fw-file PATH] \
 #     [--skip-pacman-sim] [--require-greetd-ready] [--print-fix]
 #
 # Exit codes:
@@ -48,6 +48,7 @@ ctxr_bin=${J714S_CTXR_BIN:-/usr/local/lib/omarchy-j714s/update-boot-ctxr}
 display_env=${J714S_DISPLAY_ENV:-/usr/lib/omarchy-aurora/aurora-m5-display-env}
 sddm_display_conf=${J714S_SDDM_DISPLAY_CONF:-/etc/sddm.conf.d/60-aurora-m5-display.conf}
 greetd_dir=${J714S_GREETD_DIR:-/etc/greetd}
+profile_dir=${J714S_PROFILE_DIR:-/etc/profile.d}
 avd_fw_file=${J714S_AVD_FW_FILE:-/usr/lib/firmware/apple/avd-fw-v5-t2.bin}
 j714_ucm_file=${J714S_UCM_FILE:-/usr/share/alsa/ucm2/conf.d/macaudio/MacBook Pro J714.conf}
 
@@ -61,7 +62,7 @@ usage: j714s-upgrade-check.sh [--pacman-conf PATH] [--pacman-cmd CMD]
          [--boot-guard-hook PATH] [--boot-guard-bin PATH]
          [--ctxr-hook PATH] [--ctxr-bin PATH]
          [--display-env PATH] [--sddm-display-conf PATH]
-         [--greetd-dir PATH] [--avd-fw-file PATH] [--j714-ucm-file PATH]
+         [--greetd-dir PATH] [--profile-dir PATH] [--avd-fw-file PATH] [--j714-ucm-file PATH]
          [--skip-pacman-sim] [--require-greetd-ready] [--print-fix]
 EOF
   exit 2
@@ -113,6 +114,11 @@ while (($#)); do
     --greetd-dir)
       (($# >= 2)) || usage
       greetd_dir=$2
+      shift
+      ;;
+    --profile-dir)
+      (($# >= 2)) || usage
+      profile_dir=$2
       shift
       ;;
     --avd-fw-file)
@@ -480,8 +486,20 @@ sddm_wrapper_present=0
 [[ -r $sddm_display_conf ]] && grep -q 'start-hyprland-m5' "$sddm_display_conf" 2>/dev/null && sddm_wrapper_present=1
 
 greetd_m5_ready=0
+greetd_source_profile=1
+if [[ -r $greetd_dir/config.toml ]] && grep -Eq '^[[:space:]]*source_profile[[:space:]]*=[[:space:]]*false([[:space:]]|#|$)' "$greetd_dir/config.toml" 2>/dev/null; then
+  greetd_source_profile=0
+fi
 if [[ -d $greetd_dir ]] && grep -rqE 'WLR_DRM_DEVICES|aurora-m5-display-env|start-hyprland-m5' "$greetd_dir" 2>/dev/null; then
   greetd_m5_ready=1
+elif (( greetd_source_profile )) && [[ -d $profile_dir ]]; then
+  for pfile in "$profile_dir"/*.sh; do
+    [[ -r $pfile ]] || continue
+    if grep -qE 'aurora-m5-display-env|AQ_DRM_DEVICES' "$pfile" 2>/dev/null; then
+      greetd_m5_ready=1
+      break
+    fi
+  done
 fi
 
 repo_omarchy_deps=$(pkg_info_field -Si omarchy "Depends On" || true)

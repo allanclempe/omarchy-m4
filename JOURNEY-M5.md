@@ -271,27 +271,96 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
     - `sensors.motion`: no accelerometer among the 4 IIO devices.
 - **Note from `packages.repositories`:** warned `[asahi-alarm]` is still in `/etc/pacman.conf` (retired repository; same cleanup as J616c OMS-67).
 
+### M5.8 Unheld `omarchy 4.6.0-2` (`greetd`), `omarchy-mac`, and `omarchy-mac-boot` on two-card DCP (2026-12-09)
+
+- **Audit of `omarchy 4.6.0-2` / `omarchy-settings 4.6.0-3` / `greetd 0.10.3-2.1` against J714s:**
+  - `omarchy-system-login` writes `/etc/greetd/config.toml` with `[default_session]` running
+    `/usr/share/omarchy/default/splash/greeter <user>` (`Hyprland --config
+    /usr/share/omarchy/default/splash/greeter.lua` as user `greeter`) and `[initial_session]`
+    running `/usr/share/omarchy/default/splash/login-session` (`uwsm`). `sway` is only used by
+    `omarchy-splash` on busybox initramfs; Apple Silicon keeps systemd + Plymouth
+    (`00-omarchy-hooks.conf`).
+  - `hyprland-m5 0.57.2-5` carries every Lua API used by `greeter.lua` and `omarchy-settings
+    4.6.0-3` (`hl.get_config`, `hl.on("hyprland.start", ...)`, `hl.exec_cmd`, `hl.dsp.exit()`,
+    `hyprctl eval`, `misc:disable_watchdog_warning`, `cursor:invisible`), and newer options
+    (`startup_hold_layer`, `hide_at_startup`, `bell_sound`) are guarded with `hl.get_config(...) ~= nil`.
+  - **Two M5 gaps closed before upgrading:**
+    1. `greetd` does not run systemd user-environment-generators for user `greeter`, and
+       `omarchy-system-login` overwrites `/etc/greetd/config.toml` wholesale. With its default
+       `source_profile = true`, `greetd` runs commands via `/bin/sh -c "[ -f /etc/profile ] && .
+       /etc/profile; ...; exec <cmd>"`. Installed `/etc/profile.d/60-aurora-m5-display.sh`
+       ([`tools/image/60-aurora-m5-display.sh`](tools/image/60-aurora-m5-display.sh)) to export
+       `/usr/lib/omarchy-aurora/aurora-m5-display-env` dynamically, giving `greeter` the two-card
+       DCP environment while keeping the `simpledrm` fallback and surviving `omarchy-system-login`
+       rewrites (`greeter` is in `video` + `seat0`; `/dev/dri/renderD128` is `0666`).
+    2. `omarchy-mac`'s `wait-for-display` checks `/proc/device-tree/soc/display-subsystem` →
+       `platform-soc:display-subsystem-card`, while J714s exposes
+       `/proc/device-tree/display-subsystem` → `platform-display-subsystem-card`. Installed
+       `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf`
+       ([`tools/image/20-aurora-m5-wait-for-display.conf`](tools/image/20-aurora-m5-wait-for-display.conf))
+       to wait up to 10 s for `platform-display-subsystem-card` before starting `greetd`.
+- **Upgrade & migration (managed via `omarchy-mac-lab` MCP on `m5pro14`):**
+  - Removed `omarchy`, `omarchy-settings`, `omarchy-mac`, and `omarchy-mac-boot` from `IgnorePkg`
+    (keeping `uboot-aurora`, the 5 `hypr*` ABI holds, and the remaining M5 runtime holds) and
+    upgraded all 11 packages with zero file conflicts:
+    `omarchy 4.6.0-2`, `omarchy-settings 4.6.0-3`, `omarchy-mac 0.2.13-4`,
+    `omarchy-mac-boot 20261206-1`, `aurora-touchid-rearm 20261128-1`, `greetd 0.10.3-2.1`,
+    `greetd-agreety 0.10.3-2.1`, `wlroots0.20 0.20.2-1.3`, `sway 1:1.12-4`, `libliftoff 0.5.0-1`,
+    and `omarchy-themes-backgrounds 2026.12.01-1`.
+  - `97-omarchy-mac-boot-ctxr.hook` rebuilt `/boot/efi/m1n1/boot-ctxr.bin` byte-for-byte identical
+    to the backup (`10,427,638` bytes); `99-lab-only-autounlock.conf` remained in every rebuilt UKI;
+    `omarchy-apple-silicon-boot-check --boot-chain` passed cleanly.
+  - `omarchy-mac-drop-asahi-alarm.service` removed the retired `[asahi-alarm]` repo,
+    `asahi-alarm-keyring`, and its signing key while keeping `Include = /etc/pacman.d/omarchy-m5.conf`
+    above `[omarchy]`.
+  - Switched display manager with `omarchy-system-login --from-sddm`, enabled `greetd.service`,
+    disabled `sddm.service`, and generated `/var/lib/omarchy/login/{colors,shutdown.png}` via
+    `omarchy-theme-set-splash`.
+- **Live reboot & greeter verification:**
+  - **Autologin desktop (`[initial_session]`):** rebooted cleanly (`0` failed systemd units,
+    `greetd.service` active, `sddm.service` inactive, `speakerguardd-v2.service` active), `Hyprland`
+    running as `dev` on `eDP-1 3024x1964@120` (`scale: 2`, `backend: drm`, `hardwareCursorsInUse:
+    true`) with all 4 M5 display env vars.
+  - **Login screen (`[default_session]`):** restarting `greetd.service` with `/run/greetd.run`
+    present launched `greeter`'s `Hyprland --config /usr/share/omarchy/default/splash/greeter.lua`
+    with `AQ_DRM_DEVICES`, `AQ_NO_MODIFIERS=1`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, and
+    `ASAHI_M5_BRINGUP=1` from `/etc/profile.d/60-aurora-m5-display.sh`, drove `eDP-1
+    3024x1964@120` via `drm`, and mounted `quickshell`'s `omarchy-splash` (`greeter.qml`) full-screen
+    overlay (`1512x982`, `a: 1`). Removing `/run/greetd.run` and restarting `greetd.service`
+    restored `dev`'s autologin Hyprland + Quickshell session cleanly.
+  - **Touch ID re-arm & OMS-68 `growfs` check:** `aurora-touchid-rearm 20261128-1`
+    (`/usr/lib/security/pam_aurora_touchid.so`) and `/usr/lib/omarchy-mac/touchid-pam` (exits `0`,
+    idle until Touch ID is opted in) are installed; `omarchy-mac-boot 20261206-1` carries the OMS-68
+    `x-systemd.growfs` fixes in `factory-reset.sh` and `omarchy-mac-snapshot-check` (this
+    pre-existing install's `/etc/fstab` still carries `x-systemd.growfs`, which logs the expected
+    non-fatal `crypt_resize() ... Operation not permitted` message in `systemd-growfs-root.service`).
+- **Updated [`tools/j714s-upgrade-check.sh`](tools/j714s-upgrade-check.sh)** (and
+  `tools/tests/j714s-upgrade-check-test.sh`, `47 passed, 0 failed`) to recognize
+  `/etc/profile.d/*.sh` exporting `aurora-m5-display-env` / `AQ_DRM_DEVICES` for `greetd` (unless
+  `/etc/greetd/config.toml` sets `source_profile = false`).
+
 ---
 
 ## 4. Open work for owning the M5 Pro build
 
 1. **Completed (`2026-12-09`):** enabled `[omarchy-m5]`, upgraded to `linux-aurora v272-28`,
    `m1n1-aurora aurora25` (SLC + GPU OPPs), `omarchy-aurora-firmware j714s16-5`, dropped the 3
-   firmware-overlap holds, verified `apple-ave` H.264 encode works live, and completed the first
-   `lab test` desktop baseline (`46 pass, 11 fail, 32 skip`).
+   firmware-overlap holds, verified `apple-ave` H.264 encode works live, completed the first
+   `lab test` desktop baseline (`46 pass, 11 fail, 32 skip`), and unheld `omarchy 4.6.0-2`
+   (`greetd`), `omarchy-settings 4.6.0-3`, `omarchy-mac 0.2.13-4` (`aurora-touchid-rearm`,
+   `[asahi-alarm]` retired), and `omarchy-mac-boot 20261206-1` (OMS-68 `growfs` fix) with verified
+   two-card DCP `greeter` and autologin sessions (`M5.6`–`M5.8`).
 2. **Resolve `hyprland-m5` vs `hyprgraphics 0.8.0-1` (`betizzel/omarchy-m5#43`):** rebuild
    `hyprland-m5` against `libhyprgraphics.so=7-64` (upstream `omacom/omarchy-pkgs` `hyprland 0.57.2-17`
    still lacks the 3 M5 DCP patches) so all 5 `hypr*` holds can be removed.
-3. **Make `omarchy 4.6+` (`greetd` + `sway`) work cleanly on M5 two-card DCP:** test or add the
-   M5 display environment wrapper for `greetd` so `omarchy`, `omarchy-settings`, `omarchy-mac`, and
-   `omarchy-mac-boot` can be unheld and updated without losing the greeter.
-4. **Run the baseline `lab test --dry-run --skip network,power,sleep`** on the J714s desktop seat
-   and record the full hardware scorecard here.
-5. **Check the `vulkan-aurora 20261208` `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning** against
+3. **Upstream the two M5 `greetd` drop-ins:** propose `60-aurora-m5-display.sh` for
+   `betizzel/omarchy-m5`'s `omarchy-aurora-firmware` and `/proc/device-tree/display-subsystem` /
+   `platform-display-subsystem-card` support in `omacom/omarchy-mac-pkgs`'s `wait-for-display`.
+4. **Check the `vulkan-aurora 20261208` `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning** against
    `v272-28` (and whether `v272-29` / `mesa-aurora` resolves it or affects Vulkan benchmarks).
-6. **Check `omarchy-mac` (`aurora-touchid-rearm`) and `omarchy-mac-boot` (OMS-68 `growfs` fix)**
-   once the Omarchy core packages are unheld, verifying with `tools/touchid-rearm-check.sh`,
-   `tools/growfs-luks-check.sh`, and `omarchy-apple-silicon-boot-check --boot-chain`.
-7. **Bring the J714s image derivation / packaging recipes into this repo** (matching
+5. **Investigate the real hardware/feature gaps from `M5.7`:** `camera.image` visual failure on
+   `/dev/video0`, `omarchy-brightness-keyboard-auto`, and optional Touch ID opt-in + PAM re-arm
+   verification (`tools/touchid-rearm-check.sh`).
+6. **Bring the J714s image derivation / packaging recipes into this repo** (matching
    `tools/derive-j616c-image` and `patches/` so a clean reinstall reproduces the M5 Pro with zero
    hand steps).

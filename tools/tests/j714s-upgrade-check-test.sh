@@ -47,7 +47,7 @@ assert_contains() {
 #   FIX_WITH_AVD_FILE, FIX_OMARCHY_GREETD, FIX_NO_HYPRLAND_M5
 make_fixture() {
   local dir=$1
-  mkdir -p "$dir/hooks" "$dir/bin" "$dir/sddm" "$dir/greetd" "$dir/fw"
+  mkdir -p "$dir/hooks" "$dir/bin" "$dir/sddm" "$dir/greetd" "$dir/profile.d" "$dir/fw"
 
   local ig=${FIX_IGNOREPKG-"aurora-sep aurora-speaker-upgrade hyprland-m5 libfprint-aurora linux-aurora m1n1-aurora omarchy omarchy-aurora-firmware omarchy-brightness-auto omarchy-mac omarchy-mac-boot omarchy-settings speakerguardd-v2 uboot-aurora wluma hyprgraphics hyprtoolkit hyprland-guiutils xdg-desktop-portal-hyprland omarchy-hyprland-titlebars"}
   {
@@ -84,6 +84,12 @@ make_fixture() {
 
   if [[ ${FIX_WITH_GREETD_M5:-0} == 1 ]]; then
     echo "WLR_DRM_DEVICES=/dev/dri/by-path/platform-display-subsystem-card" > "$dir/greetd/m5-env.conf"
+  fi
+  if [[ ${FIX_WITH_PROFILE_M5:-0} == 1 ]]; then
+    echo "for kv in \$(/usr/lib/omarchy-aurora/aurora-m5-display-env); do export \"\$kv\"; done" > "$dir/profile.d/60-aurora-m5-display.sh"
+  fi
+  if [[ ${FIX_GREETD_NO_PROFILE:-0} == 1 ]]; then
+    printf '[general]\nsource_profile = false\n' > "$dir/greetd/config.toml"
   fi
   if [[ ${FIX_WITH_AVD_FILE:-0} == 1 ]]; then
     : > "$dir/fw/avd-fw-v5-t2.bin"
@@ -229,6 +235,7 @@ run_check() {
     --display-env "$dir/bin/aurora-m5-display-env" \
     --sddm-display-conf "$dir/sddm/60-aurora-m5-display.conf" \
     --greetd-dir "$dir/greetd" \
+    --profile-dir "$dir/profile.d" \
     --avd-fw-file "$dir/fw/avd-fw-v5-t2.bin" \
     --j714-ucm-file "$dir/fw/MacBook Pro J714.conf" \
     "$@"
@@ -306,6 +313,25 @@ rc=0
 out=$(run_check "$work/greetd-ok" --require-greetd-ready 2>&1) || rc=$?
 assert_eq "unheld omarchy with greetd M5 wrapper passes --require-greetd-ready" "$rc" "0"
 assert_contains "greetd ready logs PASS" "$out" "greetd_m5_display: PASS (omarchy_held=no sddm_wrapper=1 greetd_m5_ready=1)"
+
+# 7b. Unheld omarchy with /etc/profile.d/60-aurora-m5-display.sh passes --require-greetd-ready
+FIX_IGNOREPKG="aurora-sep aurora-speaker-upgrade hyprland-m5 libfprint-aurora linux-aurora m1n1-aurora omarchy-aurora-firmware omarchy-brightness-auto omarchy-mac omarchy-mac-boot omarchy-settings speakerguardd-v2 uboot-aurora wluma hyprgraphics hyprtoolkit hyprland-guiutils xdg-desktop-portal-hyprland omarchy-hyprland-titlebars" \
+FIX_WITH_PROFILE_M5=1 \
+  make_fixture "$work/greetd-profile-ok"
+rc=0
+out=$(run_check "$work/greetd-profile-ok" --require-greetd-ready 2>&1) || rc=$?
+assert_eq "unheld omarchy with profile.d M5 display env passes --require-greetd-ready" "$rc" "0"
+assert_contains "greetd profile.d ready logs PASS" "$out" "greetd_m5_display: PASS (omarchy_held=no sddm_wrapper=1 greetd_m5_ready=1)"
+
+# 7c. /etc/profile.d/60-aurora-m5-display.sh does NOT satisfy greetd if source_profile = false
+FIX_IGNOREPKG="aurora-sep aurora-speaker-upgrade hyprland-m5 libfprint-aurora linux-aurora m1n1-aurora omarchy-aurora-firmware omarchy-brightness-auto omarchy-mac omarchy-mac-boot omarchy-settings speakerguardd-v2 uboot-aurora wluma hyprgraphics hyprtoolkit hyprland-guiutils xdg-desktop-portal-hyprland omarchy-hyprland-titlebars" \
+FIX_WITH_PROFILE_M5=1 \
+FIX_GREETD_NO_PROFILE=1 \
+  make_fixture "$work/greetd-no-profile"
+rc=0
+out=$(run_check "$work/greetd-no-profile" --require-greetd-ready 2>&1) || rc=$?
+assert_eq "source_profile=false invalidates profile.d greetd hook" "$rc" "1"
+assert_contains "source_profile=false prints FAIL" "$out" "greetd_m5_display: FAIL"
 
 # 8. avd-fw and alsa-ucm-conf-aurora overlaps fail and emit holds via --print-fix
 FIX_WITH_AVD_FILE=1 \
