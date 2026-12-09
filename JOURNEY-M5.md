@@ -445,15 +445,20 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
     `j714s` is admitted and the owner opts in.
 - **`lab test` (`omacom/omarchy-maclab`) M5 false negatives fixed (`patches/omarchy-m-test-m5-gpu-opengl-ane.patch`):**
   - `gpu.opengl` (`cli/omarchy_m_test/hardware.py`): failed on `zink Vulkan 1.4(Apple M5 Pro (G17S B1)
-    (AURORA_BOREALIS))` because it only checked `r.startswith("Apple")`. Patch accepts
-    `r.startswith("zink ") and "(Apple " in r` while keeping `llvmpipe`/`softpipe` failing.
+    (AURORA_BOREALIS))` because it only checked `r.startswith("Apple")`. Patch matches anchored
+    `re.match(r"^zink (?:Vulkan \d+\.\d+)?\(Apple ", r)` while keeping software Vulkan (`zink Vulkan
+    1.4(llvmpipe ...)`) and `llvmpipe`/`softpipe` failing.
   - `ane.enabled` (`cli/omarchy_m_test/compute.py`): failed even though `ane_t6021` is loaded,
     `/dev/accel/accel0` exists, and `508000000.neural-processor` (`apple,t6050-ane`) is bound,
-    because `ANE_NODE` / `ANE_DEVICE` only matched `*ane*` and missed `neural-processor`. Patch adds
-    `neural-processor` / `neural-processor@*` to `ANE_NODE`, `ANE_DEVICE`, and `LOG_ANE`.
-  - Verified against `omacom/omarchy-maclab@37c28457`: `cli/scripts/check_boundary.py` (`56` files),
-    `108/108` unit tests (`test_core_checks.py`, `test_compute.py`), forward/reverse `git apply
-    --check`. Kept local awaiting go-ahead before opening an upstream PR.
+    because `ANE_NODE` / `ANE_DEVICE` only matched `*ane*` and missed `neural-processor`. This
+    corrects `M5.7`'s lazy-firmware explanation: the check never saw the `neural-processor` platform
+    device, so no bound device counted. Patch adds `neural-processor` / `neural-processor@*` to
+    `ANE_NODE`, `ANE_DEVICE`, and `LOG_ANE`.
+  - Verified against `omacom/omarchy-maclab@37c284576dc7`: `cli/scripts/check_boundary.py` (`56`
+    files), `109/109` in `test_core_checks.py` + `test_compute.py` (including an end-to-end M5
+    `FakeMac` `ane_result()` snapshot test and a negative `zink Vulkan 1.4(llvmpipe ...)` test),
+    full standalone `cli` suite (`987` tests run, `0` failures, `5` skipped), and forward/reverse
+    `git apply --check`. Kept local awaiting go-ahead before opening an upstream PR.
   - Remaining `lab test` M5 follow-ups: `speakerguardd-v2` recognition in `audio.py` / `mac-check`
     (`audio.speaker-*`), and `display.notch-strip` (same class as J616c OMS-62).
 

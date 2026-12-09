@@ -23,7 +23,7 @@ Changes to other projects' repositories, kept here as plain `git diff` output so
 | `omarchy-m5-greetd-display-env.patch` | betizzel/omarchy-m5 | `65165e10` (main, 2026-12-09) | Packages `60-aurora-m5-display.sh` (`etc/profile.d/60-aurora-m5-display.sh`, added to `backup=()`) in `installer/recipes/omarchy-aurora-firmware` (`pkgrel=6`) so `greetd`'s Hyprland login screen (`source_profile = true` by default) exports `/usr/lib/omarchy-aurora/aurora-m5-display-env` dynamically without touching `/etc/greetd/config.toml` and while preserving the `simpledrm` fallback; verified forward/reverse `git apply --check` and live on `m5pro14`; not yet sent upstream (OMS-80, JOURNEY-M5 M5.8, M5.10) |
 | `omarchy-mac-pkgs-m5-wait-for-display.patch` | omacom/omarchy-mac-pkgs | `a9934031fb0854be2f2081a9b18911760e3af7be` (main, 2026-12-09, "Wait only for the replayed input events before the passphrase prompt (#133)") | Extends `omarchy-mac/lib/wait-for-display` to wait for `/dev/dri/by-path/platform-display-subsystem-card` when `/proc/device-tree/display-subsystem` exists at the device-tree root (M5 / T6050 / J714s), alongside the existing `/proc/device-tree/soc/display-subsystem` → `platform-soc:display-subsystem-card` path, and adds regression tests in `omarchy-mac/test/display-test.sh`. Passes `.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`, `omarchy-mac/test/display-test.sh`, and `omarchy-mac/test/native-display-test.sh`; not yet sent upstream (OMS-80, JOURNEY-M5 M5.8, M5.10) |
 | `mesa-hk-quiet-cached-bind-probe.patch` | aurora-silicon/mesa | `78d870ebcc3` (`vulkan-aurora 20261208`, carrying [aurora-silicon/mesa#1631](https://github.com/aurora-silicon/mesa/pull/1631) `a903b1e094`) | Suppresses expected `EOPNOTSUPP`/`EINVAL` `DRM_IOCTL_ASAHI_VM_BIND failed` stderr spam during `hk_cached_binds_supported()` (`DRM_ASAHI_BIND_READ \| DRM_ASAHI_BIND_CACHED`, `flags=0x22`) on kernels without `DRM_ASAHI_BIND_CACHED` (such as M5 `v272-28`/`v272-29` predating `aurora-silicon/linux@75ba30cbbf`) or on non-G17-PublishedRoots / non-G18 Macs, while keeping real bind errors logged; verified forward/reverse `git apply --check`; not yet sent upstream (OMS-81, JOURNEY-M5 M5.11) |
-| `omarchy-m-test-m5-gpu-opengl-ane.patch` | omacom/omarchy-maclab | `37c284576dc7073cbe9ec007105cc86269ca9a6a` (main, 2026-12-09, "detect: parse aurora multiline Core masks for GPU core count (#88)") | Fixes two M5 Pro (`J714s`, `T6050`) false negatives in `lab test`: teaches `gpu.opengl` (`cli/omarchy_m_test/hardware.py`) to accept Zink wrapping an Apple Vulkan renderer (`zink Vulkan 1.4(Apple M5 Pro (G17S B1) (AURORA_BOREALIS))`) while still rejecting software renderers (`llvmpipe`/`softpipe`), and teaches `ane.enabled` (`cli/omarchy_m_test/compute.py`) to match M5's `neural-processor` DT node and `508000000.neural-processor` platform device (`apple,t6050-ane`), plus regression tests in `cli/tests/test_core_checks.py` and `cli/tests/test_compute.py`. Passes `cli/scripts/check_boundary.py` (`56` files) and `108/108` unit tests; verified forward/reverse `git apply --check`; not yet sent upstream (OMS-82, JOURNEY-M5 M5.12) |
+| `omarchy-m-test-m5-gpu-opengl-ane.patch` | omacom/omarchy-maclab | `37c284576dc7073cbe9ec007105cc86269ca9a6a` (main, 2026-12-05, "detect: parse aurora multiline Core masks for GPU core count (#88)") | Fixes two M5 Pro (`J714s`, `T6050`) false negatives in `lab test`: teaches `gpu.opengl` (`cli/omarchy_m_test/hardware.py`) to accept anchored Zink wrapping an Apple Vulkan renderer (`^zink (?:Vulkan \d+\.\d+)?\(Apple `) while still rejecting Zink-over-`llvmpipe` and `llvmpipe`/`softpipe`, and teaches `ane.enabled` (`cli/omarchy_m_test/compute.py`) to match M5's `neural-processor` DT node and `508000000.neural-processor` platform device (`apple,t6050-ane`), plus end-to-end M5 `FakeMac` ANE and Zink-over-`llvmpipe` regression tests in `cli/tests/test_core_checks.py` and `cli/tests/test_compute.py`. Passes `cli/scripts/check_boundary.py` (`56` files), `109/109` in `test_core_checks.py` + `test_compute.py`, and the full standalone `cli` suite (`987` tests run, `0` failures, `5` skipped); verified forward/reverse `git apply --check`; not yet sent upstream (OMS-82, JOURNEY-M5 M5.12) |
 
 ## omarchy-mac-boot-aurora.patch
 
@@ -201,3 +201,23 @@ python3 -I tools/asahi/run-host-tests.py --only t6041-sleep-apcie-auto
 ```
 
 To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 403bd959de3818734301c445d1b524a853caa348 HEAD > patches/linux-t6041-sleep-wake-auto-apcie.patch`.
+
+## omarchy-m-test-m5-gpu-opengl-ane.patch
+
+On the M5 Pro (`J714s`, `T6050`), `lab test` (`omacom/omarchy-maclab`) reported two false negatives:
+
+- `gpu.opengl` (`cli/omarchy_m_test/hardware.py`) only matched `r.startswith("Apple")`, failing on M5's Zink-over-Borealis renderer string (`zink Vulkan 1.4(Apple M5 Pro (G17S B1) (AURORA_BOREALIS))`). The patch matches anchored `re.match(r"^zink (?:Vulkan \d+\.\d+)?\(Apple ", r)` while continuing to reject Zink over software Vulkan (`llvmpipe`) and plain `llvmpipe`/`softpipe`.
+- `ane.enabled` (`cli/omarchy_m_test/compute.py`) only matched `*ane*` in `ANE_NODE`, `ANE_DEVICE`, and `LOG_ANE`, missing M5's `/soc/neural-processor@508000000` DT node and `508000000.neural-processor` platform device (`apple,t6050-ane`). The patch adds `neural-processor` / `neural-processor@*` to all three matchers.
+- Adds positive and negative (`zink Vulkan 1.4(llvmpipe ...)`) `gpu.opengl` tests to `cli/tests/test_core_checks.py` and an end-to-end M5 `FakeMac` `compute_snapshot()` → `ane_result()` test to `cli/tests/test_compute.py`.
+
+Apply and test against `omacom/omarchy-maclab` (`main`):
+
+```
+git clone https://github.com/omacom/omarchy-maclab && cd omarchy-maclab
+git checkout 37c284576dc7073cbe9ec007105cc86269ca9a6a
+git apply /path/to/omarchy-m4/patches/omarchy-m-test-m5-gpu-opengl-ane.patch
+python3 cli/scripts/check_boundary.py
+cd cli && python3 -m unittest discover -s tests -t .
+```
+
+To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 37c284576dc7073cbe9ec007105cc86269ca9a6a HEAD > patches/omarchy-m-test-m5-gpu-opengl-ane.patch`.
