@@ -457,29 +457,40 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
   - Remaining `lab test` M5 follow-ups: `speakerguardd-v2` recognition in `audio.py` / `mac-check`
     (`audio.speaker-*`), and `display.notch-strip` (same class as J616c OMS-62).
 
+### M5.13 Added J714s image plan, derivation overlay script, and offline tests (2026-12-10)
+
+- Added [`docs/j714s-image-plan.md`](docs/j714s-image-plan.md) documenting the verified J714s
+  package set, `[omarchy-m5]` + `[omarchy]` repository ordering, minimal `IgnorePkg` holds (zero
+  `hypr*` holds with `hyprland-m5 0.57.2-6`), and the five upstream-ready patches from `OMS-79`–`OMS-82`.
+- Added [`tools/derive-j714s-image`](tools/derive-j714s-image) (`--root`, `--dry-run`, `--check`)
+  to apply and verify the J714s rootfs overlay (`60-aurora-m5-display.sh`,
+  `20-aurora-m5-wait-for-display.conf`, `/etc/pacman.d/omarchy-m5.conf` above `[omarchy]`, retired
+  `[asahi-alarm]` removal, minimal M5 `IgnorePkg` holds, and boot-guard / `boot-ctxr` / `greetd`
+  `source_profile` invariants), with offline tests in
+  [`tools/tests/derive-j714s-image-test.sh`](tools/tests/derive-j714s-image-test.sh).
+
 ---
 
 ## 4. Open work for owning the M5 Pro build
 
-1. **Completed (`2026-12-09`–`2026-12-10`):** enabled `[omarchy-m5]`, upgraded to `linux-aurora v272-28`,
-   `m1n1-aurora aurora25` (SLC + GPU OPPs), `omarchy-aurora-firmware j714s16-5`, dropped the 3
-   firmware-overlap holds, verified `apple-ave` H.264 encode works live, completed the first
-   `lab test` desktop baseline (`46 pass, 11 fail, 32 skip`), unheld `omarchy 4.6.0-2` (`greetd`),
-   `omarchy-settings 4.6.0-3`, `omarchy-mac 0.2.13-4`, and `omarchy-mac-boot 20261206-1` with
-   verified two-card DCP `greeter` and autologin sessions, rebuilt `hyprland-m5 0.57.2-6` against
-   `hyprgraphics 0.8.0-1` so all five `hypr*` holds dropped, prepared upstream patches for
-   `hyprland-m5 0.57.2-6`, `60-aurora-m5-display.sh`, and `wait-for-display`, diagnosed the
-   `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning (`patches/mesa-hk-quiet-cached-bind-probe.patch`),
-   and audited `camera.image` (real converging NV12 frames; `mpv` now `gpu-api=opengl`), Touch ID
-   (`unsupported:board` for `j714s` in `touchid-eligibility`), and `lab test` M5 false negatives
-   (`patches/omarchy-m-test-m5-gpu-opengl-ane.patch`) (`M5.6`–`M5.12`).
-2. **Submit upstream PRs on approval (`OMS-79`/`OMS-80`/`OMS-81`/`OMS-82`):** open PRs for
+1. **Completed (`2026-12-09`–`2026-12-10`, Goal `G-22`):**
+   - Enabled `[omarchy-m5]`, upgraded to `linux-aurora v272-28`, `m1n1-aurora aurora25` (SLC + GPU
+     OPPs), `omarchy-aurora-firmware j714s16-5`, dropped the 3 firmware-overlap holds, verified
+     `apple-ave` H.264 encode live, and completed the first `lab test` desktop baseline (`M5.6`–`M5.7`).
+   - Migrated to `omarchy 4.6.0-2` / `greetd` with two-card DCP display env & display-wait drop-ins,
+     unheld `omarchy-settings`, `omarchy-mac`, `omarchy-mac-boot`, retired `[asahi-alarm]`, and
+     verified both `greeter` and autologin desktop sessions live (`M5.8`).
+   - Rebuilt `hyprland-m5 0.57.2-6` against `hyprgraphics 0.8.0-1` (`omarchy/hyprland 0.57.2-17`
+     base + 3 M5 DCP patches), dropped all five `hypr*` holds, and verified `hyprbars` live (`M5.9`, `OMS-79`).
+   - Prepared tested upstream patches for `betizzel/omarchy-m5`, `omacom/omarchy-mac-pkgs`,
+     `aurora-silicon/mesa`, and `omacom/omarchy-maclab` (`M5.10`–`M5.12`, `OMS-80`–`OMS-82`).
+   - Added [`docs/j714s-image-plan.md`](docs/j714s-image-plan.md),
+     [`tools/derive-j714s-image`](tools/derive-j714s-image), and
+     [`tools/tests/derive-j714s-image-test.sh`](tools/tests/derive-j714s-image-test.sh) (`M5.13`, `OMS-83`).
+2. **Submit upstream PRs on approval (`OMS-79`–`OMS-82`):** open PRs for
    `patches/omarchy-m5-hyprland-0.57.2-6.patch`, `patches/omarchy-m5-greetd-display-env.patch`,
    `patches/omarchy-mac-pkgs-m5-wait-for-display.patch`, `patches/mesa-hk-quiet-cached-bind-probe.patch`,
    and `patches/omarchy-m-test-m5-gpu-opengl-ane.patch`.
 3. **Human seat follow-ups:** re-verify `camera.image` visually with `omarchy-mac 0.2.13-4`'s
    `gpu-api=opengl` `/etc/mpv/mpv.conf`, and track `speakerguardd-v2` recognition in `omarchy-maclab`
    plus `j714s` Touch ID eligibility once `aurora-sep` adds `T6050`.
-4. **Bring the J714s image derivation / packaging recipes into this repo** (matching
-   `tools/derive-j616c-image` and `patches/` so a clean reinstall reproduces the M5 Pro with zero
-   hand steps).
