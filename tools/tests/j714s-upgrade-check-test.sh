@@ -101,7 +101,10 @@ make_fixture() {
   local kver=${FIX_KERNEL_VER:-7.3.0.aurora17.v272-23}
   local hm5_ver=${FIX_HYPRLAND_M5_VER:-0.57.2-5}
   local hm5_hg_so=${FIX_HYPRLAND_M5_HG_SO:-6-64}
+  local hg_ver=${FIX_HG_VER:-0.7.0-1}
+  local ht_ver=${FIX_HT_VER:-0.7.0-1}
   local tb_ver=${FIX_TITLEBARS_VER:-0.4.0-6}
+  local repo_tb_ver=${FIX_REPO_TB_VER:-0.7.4-5}
   local hg_so=${FIX_REPO_HG_SO:-7-64}
   local aq_so=${FIX_REPO_AQ_SO:-15-64}
   local sim_rc=${FIX_SIM_RC:-0}
@@ -133,8 +136,8 @@ case "\$op" in
       speakerguardd-v2) echo "speakerguardd-v2 1.0.0alpha.1-41.1" ;;
       omarchy-brightness-auto) echo "omarchy-brightness-auto 0.1.20261118-1" ;;
       wluma) echo "wluma 5.0.4-1" ;;
-      hyprgraphics) echo "hyprgraphics 0.7.0-1" ;;
-      hyprtoolkit) echo "hyprtoolkit 0.7.0-1" ;;
+      hyprgraphics) echo "hyprgraphics $hg_ver" ;;
+      hyprtoolkit) echo "hyprtoolkit $ht_ver" ;;
       hyprland-guiutils) echo "hyprland-guiutils 0.2.2-7" ;;
       xdg-desktop-portal-hyprland) echo "xdg-desktop-portal-hyprland 1.5.0-2" ;;
       aquamarine) echo "aquamarine 0.16.0-1.2" ;;
@@ -179,10 +182,10 @@ Provides        : libaquamarine.so=$aq_so
 INFO
         ;;
       omarchy-hyprland-titlebars)
-        cat <<'INFO'
+        cat <<INFO
 Repository      : omarchy
 Name            : omarchy-hyprland-titlebars
-Version         : 0.7.4-5
+Version         : $repo_tb_ver
 INFO
         ;;
       omarchy)
@@ -381,7 +384,10 @@ assert_contains "[omarchy-m5] below reports ignorepkg_m5 FAIL" "$out" "ignorepkg
 FIX_M5_REPO="above" \
 FIX_HYPRLAND_M5_VER="0.57.2-6" \
 FIX_HYPRLAND_M5_HG_SO="7-64" \
-FIX_TITLEBARS_VER="0.7.4-5" \
+FIX_HG_VER="0.8.0-1" \
+FIX_HT_VER="0.8.0-1" \
+FIX_TITLEBARS_VER="0.7.4-6" \
+FIX_REPO_TB_VER="0.7.4-6" \
 FIX_WITH_PROFILE_M5=1 \
 FIX_IGNOREPKG="aurora-speaker-upgrade libfprint-aurora omarchy-brightness-auto speakerguardd-v2 uboot-aurora wluma" \
   make_fixture "$work/hyprland-m5-0572-6"

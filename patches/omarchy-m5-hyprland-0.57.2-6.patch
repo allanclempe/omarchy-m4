@@ -1,22 +1,19 @@
 diff --git a/installer/recipes/hyprland-m5/PKGBUILD b/installer/recipes/hyprland-m5/PKGBUILD
-index 2f023a7..2f5f693 100644
+index 2f023a7..20ac82b 100644
 --- a/installer/recipes/hyprland-m5/PKGBUILD
 +++ b/installer/recipes/hyprland-m5/PKGBUILD
-@@ -1,8 +1,9 @@
+@@ -1,7 +1,7 @@
 -# hyprland-m5: Omarchy's Hyprland 0.57.2-7 for the M5 Pro MacBook's DCP display.
 +# hyprland-m5: Omarchy's Hyprland 0.57.2-17 for the M5 Pro MacBook's DCP display.
  #
 -# Gathered. The recipe is omacom/omarchy-pkgs pkgbuilds/hyprland 0.57.2-7 (167f408d, its four patches kept;
 -# pkgrel 5 here = their rebuild against hyprgraphics 0.7.0 and the held-pointer patch, #3604)
--# built as hyprland-m5 with three more patches:
-+# Gathered. The recipe is omacom/omarchy-pkgs pkgbuilds/hyprland 0.57.2-17 (f77e2af5, its eight
-+# patches kept; pkgrel 6 here = rebuild against hyprgraphics 0.8.0 / libhyprgraphics.so=7 and
-+# omarchy-hyprland-titlebars 0.7.4-6, betizzel/omarchy-m5#43) built as hyprland-m5 with three
-+# more patches:
++# Gathered. The recipe is omacom/omarchy-pkgs pkgbuilds/hyprland 0.57.2-17 (f77e2af5, its eight patches kept;
++# pkgrel 6 here = rebuild against hyprgraphics 0.8.0 / libhyprgraphics.so=7 and titlebars 0.7.4-6, #43)
+ # built as hyprland-m5 with three more patches:
  #  0001 rolotrealanis98's direct-scanout failed-candidate latch (m5pro-linux contrib/validated/
  #       desktop/hyprland, 46d3b2e): a fullscreen client the DCP cannot scan out was re-tested every
- #       frame, leaking 31 MB scanout buffers to OOM on his J716s.
-@@ -21,14 +22,14 @@
+@@ -21,14 +21,14 @@
  pkgname=hyprland-m5
  pkgver=0.57.2
  # Above Arch's 0.57.2-1, so an x86_64 machine that took Arch's build moves to this one
@@ -34,7 +31,7 @@ index 2f023a7..2f5f693 100644
           libgcc # libgcc_s.so
           'libstdc++' # libstdc++.so
           glibc # libc.so libm.so
-@@ -91,6 +92,10 @@ source=("$_archive.tar.gz::$url/releases/download/v$pkgver/source-v$pkgver.tar.g
+@@ -91,6 +91,10 @@ source=("$_archive.tar.gz::$url/releases/download/v$pkgver/source-v$pkgver.tar.g
          wl-output-global-grace.patch
          monitor-rule-vrr.patch
          held-pointer-without-keyboard-focus.patch
@@ -45,7 +42,7 @@ index 2f023a7..2f5f693 100644
          0001-direct-scanout-latch-failed-candidate.patch
          0002-output-support-alpha-only-scanout.patch
          0003-output-treat-degenerate-edid-primaries-as-missing.patch)
-@@ -99,6 +104,10 @@ sha256sums=('34dbec0738ab88c8228caf89385662688ab1601ea58fbe5c60a6b6ab383db46d'
+@@ -99,6 +103,10 @@ sha256sums=('34dbec0738ab88c8228caf89385662688ab1601ea58fbe5c60a6b6ab383db46d'
              '8fa0f57dc1b3246ab4e30ae81419150f4af7767fb31e739e36c824c6d99fab73'
              'c14fb0ec02d97100bcfa4e5c8daaf524972fa5c665e04960619744ba01c73c39'
              '87b9af2452d79ff23c88864dabab962ac361dda8c8e18a2c3bf5289e19cbe9b0'
@@ -56,23 +53,9 @@ index 2f023a7..2f5f693 100644
              'a919446a8fe92d4c251c5310ee2f1a6c567136e8b4d450d1fac08526e552b849'
              '5fcd37fc0193223d10d309441f87acd82552fb497d5d9fc7f34f874a40bfdd42'
              '2b04efbf7957c45cb23cc3df56e2228e26465eddf99f07b01db0d133686bb850')
-@@ -106,21 +115,29 @@ sha256sums=('34dbec0738ab88c8228caf89385662688ab1601ea58fbe5c60a6b6ab383db46d'
- prepare() {
- 	ln -sf hyprland-source "$_archive"
- 	cd "$_archive"
--	# Release the EGL context before teardown; NVIDIA's EGL crashes on exit otherwise
-+	# Release the EGL context before teardown so NVIDIA doesn't segfault on exit
- 	patch -Np1 --fuzz=0 -i "$srcdir/nvidia-egl-teardown.patch"
--	# Destroying a wl_output global that clients may still be binding kills every client
--	# when a dock's output flaps; wait before destroying it, as wlroots does
-+	# Keep wl_output globals alive briefly after hot-unplug so slow clients don't get killed
- 	patch -Np1 --fuzz=0 -i "$srcdir/wl-output-global-grace.patch"
--	# A reload ignored a monitor rule's vrr unless something else about the rule changed
-+	# Reapply monitor VRR when a monitor rule changes without a modeset
- 	patch -Np1 --fuzz=0 -i "$srcdir/monitor-rule-vrr.patch"
--	# A pressed surface lost the pointer once it left the surface whenever nothing
--	# held keyboard focus, so a drag from a layer over an empty workspace died
-+	# Keep pointer focus during a drag off a layer surface when nothing holds keyboard focus
+@@ -116,6 +124,16 @@ prepare() {
+ 	# A pressed surface lost the pointer once it left the surface whenever nothing
+ 	# held keyboard focus, so a drag from a layer over an empty workspace died
  	patch -Np1 --fuzz=0 -i "$srcdir/held-pointer-without-keyboard-focus.patch"
 +	# With the monitorAdded zoom-in disabled, a new monitor still drew 5 frames magnified
 +	patch -Np1 --fuzz=0 -i "$srcdir/hypr-monitor-added-zoom.patch"
@@ -85,15 +68,8 @@ index 2f023a7..2f5f693 100644
 +	# A blur refresh aborted on a monitor with no mode yet, such as one reconnecting on wake
 +	patch -Np1 --fuzz=0 -i "$srcdir/modeless-monitor-blur-refresh.patch"
  	# M5 DCP: rolotrealanis98's direct-scanout latch, then pick an alpha format first
--	patch -Np1 --fuzz=0 -i "$srcdir/0001-direct-scanout-latch-failed-candidate.patch"
-+	patch -Np1 -i "$srcdir/0001-direct-scanout-latch-failed-candidate.patch"
+ 	patch -Np1 --fuzz=0 -i "$srcdir/0001-direct-scanout-latch-failed-candidate.patch"
  	patch -Np1 -i "$srcdir/0002-output-support-alpha-only-scanout.patch"
- 	# Degenerate EDID primaries count as missing, so the edid colour preset falls back to sRGB (#21)
--	patch -Np1 --fuzz=0 -i "$srcdir/0003-output-treat-degenerate-edid-primaries-as-missing.patch"
-+	patch -Np1 -i "$srcdir/0003-output-treat-degenerate-edid-primaries-as-missing.patch"
- 	sed -i -e '/^release:/{n;s/-D/-DCMAKE_SKIP_RPATH=ON -D/}' Makefile
- 	sed -i -e '/find_package.glaze/s/7...<8 //' {.,hyprpm,start}/CMakeLists.txt
- }
 diff --git a/installer/recipes/hyprland-m5/hypr-monitor-added-zoom.patch b/installer/recipes/hyprland-m5/hypr-monitor-added-zoom.patch
 new file mode 100644
 index 0000000..0daf3e9

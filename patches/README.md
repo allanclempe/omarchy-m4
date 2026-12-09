@@ -19,11 +19,11 @@ Changes to other projects' repositories, kept here as plain `git diff` output so
 | `omarchy-m-test-gpu-mlx-venv.patch` | omacom/omarchy-maclab | `d868832dff392154180678f827ac497d38e3ad7f` (main, v0.2.3, "Merge pull request #64 from omacom/fix/lend-stage-umask-noexec") | Fixes `gpu.mlx` skipping on Omarchy Macs where `omarchy-mlx` installs MLX in `/usr/lib/omarchy-mlx/venv/bin/python` rather than system `python3`: splits `_mlx_with()` out of `_mlx()` in `cli/omarchy_m_test/compute.py` so `gpu.mlx` keeps probing `python3 -I -c` first (zero extra host calls when `mlx` is installed globally, and never masking a broken/crashing/hung system `mlx` install), then falls back to `/usr/lib/omarchy-mlx/venv/bin/python -I -c` when `python3` is absent or lacks `mlx`; adds `"vulkan-aurora"`, `"omarchy-mlx"`, and `"omarchy-mlx-vulkan"` to `PACKAGES`; updates the skip wording; and adds 5 regression tests in `cli/tests/test_compute.py`. Plain `git diff` against `d868832` (runtime hunk also applies cleanly to installed `omarchy-m-test 0.2.0` and unpacked `lab test 0.2.3`); passes `cli/scripts/check_boundary.py`, 55/55 `test_compute`, 978/978 standalone `cli` unit tests, and live J616c `gpu.mlx` (`PASS`, `Device(gpu, 0)`, sum `2097152`). Merged upstream as [omacom/omarchy-maclab#73](https://github.com/omacom/omarchy-maclab/pull/73); verify with `bash tools/mlx-vulkan-check.sh` and `bash tools/tests/mlx-vulkan-check-test.sh` (OMS-71, JOURNEY 9.117) |
 | `omarchy-mlx-vulkan-gpu-cores.patch` | joshuaswarren/omarchy-mlx | `db7a2c75f17011dfced2eef06f0cf24d62dc34c5` (main, 2026-12-02, "ane: declare driver_identity before DigestCacheKey uses it (#1591)") | Fixes `mx.device_info()["gpu_cores"]` over-reporting top-bin core counts (`40` instead of `32` on the binned 32-core M4 Max J616c, `38` instead of `30` on binned M2 Max, etc.): queries `VK_AMD_shader_core_properties2::activeComputeUnitCount` into `CapabilityReport::shader_core_count` during physical-device discovery (`overlay/mlx/backend/omarchy/device.h`, `device.cpp`) — which Aurora's Borealis driver already exposes from `agx_get_num_cores()` / kernel `core_masks` (`32` verified live on J616c) — and resolves `gpu_cores` in `overlay/mlx/backend/omarchy/device_info.cpp` via `resolve_gpu_cores()` (preferring the live Vulkan active compute-unit count while preserving `kChipIdTable` fallback when `shader_core_count == 0` or under `caps.simulated`, and keeping unknown chips omitted), plus unit tests in `overlay/tests/omarchy/test_device_info_real_values.cpp`. Plain `git diff` against `db7a2c75`; applies cleanly forward and reverse; `device.cpp` and `device_info.cpp` pass `g++ -std=c++20 -fsyntax-only` and live C++20 `libvulkan.so.1` verification (`activeComputeUnitCount=32 -> resolve_gpu_cores(32, 40)=32`). Merged upstream as [joshuaswarren/omarchy-mlx#1650](https://github.com/joshuaswarren/omarchy-mlx/pull/1650) (OMS-71, JOURNEY 9.117) |
 | `linux-t6041-sleep-wake-auto-apcie.patch` | aurora-silicon/linux | `403bd959de3818734301c445d1b524a853caa348` (main, 2026-12-07, "Merge pull request #4998 from aurora-silicon/feat/t8122-j613-wowlan-deep") | Fixes the deterministic T6041 deep sleep #2 hang in `410000000.iommu` (`pcie_dart`) caused by hardware auto-PM clock-gating `ps_apcie_sys_gp` to `ACTUAL=4` (`TARGET=f`) after wake #1: adds `PS_BUSY`, `t6041_ps_clear_auto()` (returning poll status), and `t6041_apcie_wake_auto()` (recording wake timeouts in `apcie_wake_late`, warned in `t6041_sleep_end()`) in `drivers/soc/apple/t6041-sleep.c`, wakes active APCIe domains in parent-before-child order in `t6041_save()` after `s->ps_pre[]` and before `s->gp_saved`, and defensively wakes `apcie_gp` and `apcie_sys_gp` in `t6041_gp_pcie_clk()` (reporting wake failures via `late`); plus compiled host tests in `tools/asahi/t6041-sleep-apcie-auto-tests.{c,py}` registered in `tools/asahi/run-host-tests.py` (7/7 passing: control, `--ref 403bd959de38`, and 5 mutations). Equivalent driver change hardware-verified 7/7 deep sleeps in `linux-aurora 7.3.0.aurora1-4.5`; exact-head `e80cc2dc2c71` is host-tested only (J616c row pending). Plain `git diff` against `403bd959de38`; sent upstream as [aurora-silicon/linux#5004](https://github.com/aurora-silicon/linux/pull/5004) (`e80cc2dc2c71`); overlaps open PR 4741 (`d91a8dd583`, `void t6041_ps_clear_auto()`, see detail section below), so rebase whichever merges second (OMS-77, JOURNEY 9.118) |
-| `omarchy-m5-hyprland-0.57.2-6.patch` | betizzel/omarchy-m5 | `65165e10` (main, 2026-12-09) | Rebases `installer/recipes/hyprland-m5` onto `omacom/omarchy-pkgs` `hyprland 0.57.2-17` (`f77e2af5`, adding `hypr-monitor-added-zoom.patch`, `hypr-startup-hold.patch`, `hypr-startup-cursor.patch`, and `modeless-monitor-blur-refresh.patch`) while keeping all three M5 DCP patches (`0001` direct-scanout latch with stock `CMonitor` offsets, `0002` alpha-only scanout, `0003` degenerate EDID primaries guard), and bumps `pkgrel` to `6` for `hyprgraphics 0.8.0-1` (`libhyprgraphics.so=7-64`) and `omarchy-hyprland-titlebars 0.7.4-6` (unblocking [betizzel/omarchy-m5#43](https://github.com/betizzel/omarchy-m5/issues/43)). Built natively on `m5pro14` and live-verified with `greetd` greeter, `dev` desktop (`eDP-1 3024x1964@120`), `hyprbars` (`omarchy-hyprland-titlebars 0.7.4-6`), and zero `hypr*` `IgnorePkg` holds; not yet sent upstream (OMS-79, JOURNEY-M5 M5.9) |
-| `omarchy-m5-greetd-display-env.patch` | betizzel/omarchy-m5 | `65165e10` (main, 2026-12-09) | Packages `60-aurora-m5-display.sh` (`etc/profile.d/60-aurora-m5-display.sh`, added to `backup=()`) in `installer/recipes/omarchy-aurora-firmware` (`pkgrel=6`) so `greetd`'s Hyprland login screen (`source_profile = true` by default) exports `/usr/lib/omarchy-aurora/aurora-m5-display-env` dynamically without touching `/etc/greetd/config.toml` and while preserving the `simpledrm` fallback; verified forward/reverse `git apply --check` and live on `m5pro14`; not yet sent upstream (OMS-80, JOURNEY-M5 M5.8, M5.10) |
-| `omarchy-mac-pkgs-m5-wait-for-display.patch` | omacom/omarchy-mac-pkgs | `a9934031fb0854be2f2081a9b18911760e3af7be` (main, 2026-12-09, "Wait only for the replayed input events before the passphrase prompt (#133)") | Extends `omarchy-mac/lib/wait-for-display` to wait for `/dev/dri/by-path/platform-display-subsystem-card` when `/proc/device-tree/display-subsystem` exists at the device-tree root (M5 / T6050 / J714s), alongside the existing `/proc/device-tree/soc/display-subsystem` → `platform-soc:display-subsystem-card` path, and adds regression tests in `omarchy-mac/test/display-test.sh`. Passes `.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`, `omarchy-mac/test/display-test.sh`, and `omarchy-mac/test/native-display-test.sh`; not yet sent upstream (OMS-80, JOURNEY-M5 M5.8, M5.10) |
-| `mesa-hk-quiet-cached-bind-probe.patch` | aurora-silicon/mesa | `78d870ebcc3` (`vulkan-aurora 20261208`, carrying [aurora-silicon/mesa#1631](https://github.com/aurora-silicon/mesa/pull/1631) `a903b1e094`) | Suppresses expected `EOPNOTSUPP`/`EINVAL` `DRM_IOCTL_ASAHI_VM_BIND failed` stderr spam during `hk_cached_binds_supported()` (`DRM_ASAHI_BIND_READ \| DRM_ASAHI_BIND_CACHED`, `flags=0x22`) on kernels without `DRM_ASAHI_BIND_CACHED` (such as M5 `v272-28`/`v272-29` predating `aurora-silicon/linux@75ba30cbbf`) or on non-G17-PublishedRoots / non-G18 Macs, while keeping real bind errors logged; verified forward/reverse `git apply --check`; not yet sent upstream (OMS-81, JOURNEY-M5 M5.11) |
-| `omarchy-m-test-m5-gpu-opengl-ane.patch` | omacom/omarchy-maclab | `37c284576dc7073cbe9ec007105cc86269ca9a6a` (main, 2026-12-09, "detect: parse aurora multiline Core masks for GPU core count (#88)") | Fixes two M5 Pro (`J714s`, `T6050`) false negatives in `lab test`: teaches `gpu.opengl` (`cli/omarchy_m_test/hardware.py`) to accept Zink wrapping an Apple Vulkan renderer (`zink Vulkan 1.4(Apple M5 Pro (G17S B1) (AURORA_BOREALIS))`) while still rejecting software renderers (`llvmpipe`/`softpipe`), and teaches `ane.enabled` (`cli/omarchy_m_test/compute.py`) to match M5's `neural-processor` DT node and `508000000.neural-processor` platform device (`apple,t6050-ane`), plus regression tests in `cli/tests/test_core_checks.py` and `cli/tests/test_compute.py`. Passes `cli/scripts/check_boundary.py` (`56` files) and `108/108` unit tests; verified forward/reverse `git apply --check`; not yet sent upstream (OMS-82, JOURNEY-M5 M5.12) |
+| `omarchy-m5-hyprland-0.57.2-6.patch` | betizzel/omarchy-m5 | `65165e1075c856b89a97b761979b459b1263f75a` (main, 2026-12-06, "update-check: mount the image's /run 0755 like a booted system; keep the hook trace step running past errors") | Rebases `installer/recipes/hyprland-m5` onto `omacom/omarchy-pkgs` `hyprland 0.57.2-17` (`f77e2af5`, adding `hypr-monitor-added-zoom.patch`, `hypr-startup-hold.patch`, `hypr-startup-cursor.patch`, and `modeless-monitor-blur-refresh.patch`) while keeping all three M5 DCP patches (`0001` direct-scanout latch with stock `CMonitor` offsets, `0002` alpha-only scanout, `0003` degenerate EDID primaries guard), and bumps `pkgrel` to `6` for `hyprgraphics 0.8.0-1` (`libhyprgraphics.so=7-64`) and `omarchy-hyprland-titlebars 0.7.4-6` (unblocking [betizzel/omarchy-m5#43](https://github.com/betizzel/omarchy-m5/issues/43)). Built natively on `m5pro14` and live-verified with `greetd` greeter, `dev` desktop (`eDP-1 3024x1964@120`), `hyprbars` (`omarchy-hyprland-titlebars 0.7.4-6`), and zero `hypr*` `IgnorePkg` holds; not yet sent upstream (OMS-79, JOURNEY-M5 M5.9) |
+| `omarchy-m5-greetd-display-env.patch` | betizzel/omarchy-m5 | `65165e1075c856b89a97b761979b459b1263f75a` (main, 2026-12-06, "update-check: mount the image's /run 0755 like a booted system; keep the hook trace step running past errors") | Packages `60-aurora-m5-display.sh` (`etc/profile.d/60-aurora-m5-display.sh`, added to `backup=()`) in `installer/recipes/omarchy-aurora-firmware` (`pkgrel=6`) so `greetd`'s Hyprland login screen (`source_profile = true` by default) exports `/usr/lib/omarchy-aurora/aurora-m5-display-env` dynamically without touching `/etc/greetd/config.toml` and while preserving the `simpledrm` fallback; verified forward/reverse `git apply --check`, `shellcheck -s sh`, and `sh -n` (the earlier `for` loop was live-verified on `m5pro14` in M5.8; the hardened `while IFS= read -r` loop is statically checked); not yet sent upstream (OMS-80, JOURNEY-M5 M5.8, M5.10) |
+| `omarchy-mac-pkgs-m5-wait-for-display.patch` | omacom/omarchy-mac-pkgs | `a9934031fb0854be2f2081a9b18911760e3af7be` (main, 2026-12-06, "Wait only for the replayed input events before the passphrase prompt (#133)") | Extends `omarchy-mac/lib/wait-for-display` to wait for `/dev/dri/by-path/platform-display-subsystem-card` when `/proc/device-tree/display-subsystem` exists at the device-tree root (M5 / T6050 / J714s), alongside the existing `/proc/device-tree/soc/display-subsystem` → `platform-soc:display-subsystem-card` path, and adds regression tests in `omarchy-mac/test/display-test.sh`. Passes `.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`, `omarchy-mac/test/display-test.sh`, and `omarchy-mac/test/native-display-test.sh`; not yet sent upstream (OMS-80, JOURNEY-M5 M5.8, M5.10) |
+| `mesa-hk-quiet-cached-bind-probe.patch` | aurora-silicon/mesa | `78d870ebcc3ee29bec87f5a45ef0ad8602f3e0ab` (`vulkan-aurora 20261208` build line off `aurora-wip`, 2026-12-08, "asahi: gate legacy G15 ZLS compression to single-sample single-layer depth") | Guards `hk_cached_binds_supported()` against `dev->is_virtio` (where `agx_virtio_bo_bind` enqueues asynchronously) and suppresses expected `EOPNOTSUPP`/`EINVAL` `DRM_IOCTL_ASAHI_VM_BIND failed` stderr spam on native DRM during the `DRM_ASAHI_BIND_READ \| DRM_ASAHI_BIND_CACHED` (`flags=0x22`) probe from open PR [aurora-silicon/mesa#1631](https://github.com/aurora-silicon/mesa/pull/1631) (PR head `ea47e1a49cef`, build commit `a903b1e094`) on kernels without `DRM_ASAHI_BIND_CACHED` (`v272-28`/`v272-29` predating `aurora-silicon/linux@75ba30cbbf`) or non-G17-PublishedRoots / non-G18 Macs / adopted VMs, while keeping real bind errors logged; verified forward/reverse `git apply --check`; not yet sent upstream (review suggestion on `#1631` or follow-up PR once `#1631` merges) (OMS-81, JOURNEY-M5 M5.11) |
+| `omarchy-m-test-m5-gpu-opengl-ane.patch` | omacom/omarchy-maclab | `37c284576dc7073cbe9ec007105cc86269ca9a6a` (main, 2026-12-05, "detect: parse aurora multiline Core masks for GPU core count (#88)") | Fixes two M5 Pro (`J714s`, `T6050`) false negatives in `lab test`: teaches `gpu.opengl` (`cli/omarchy_m_test/hardware.py`) to accept anchored Zink wrapping an Apple Vulkan renderer (`^zink (?:Vulkan \d+\.\d+)?\(Apple `) while still rejecting Zink-over-`llvmpipe` and `llvmpipe`/`softpipe`, and teaches `ane.enabled` (`cli/omarchy_m_test/compute.py`) to match M5's `neural-processor` DT node and `508000000.neural-processor` platform device (`apple,t6050-ane`), plus end-to-end M5 `FakeMac` ANE and Zink-over-`llvmpipe` regression tests in `cli/tests/test_core_checks.py` and `cli/tests/test_compute.py`. Passes `cli/scripts/check_boundary.py` (`56` files), `109/109` in `test_core_checks.py` + `test_compute.py`, and the full standalone `cli` suite (`987` tests run, `0` failures, `5` skipped); verified forward/reverse `git apply --check`; not yet sent upstream (OMS-82, JOURNEY-M5 M5.12) |
 
 ## omarchy-mac-boot-aurora.patch
 
@@ -201,3 +201,97 @@ python3 -I tools/asahi/run-host-tests.py --only t6041-sleep-apcie-auto
 ```
 
 To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 403bd959de3818734301c445d1b524a853caa348 HEAD > patches/linux-t6041-sleep-wake-auto-apcie.patch`.
+
+## omarchy-m5-hyprland-0.57.2-6.patch
+
+`hyprland-m5 0.57.2-5` (from `betizzel/omarchy-m5`, based on `omacom/omarchy-pkgs` `hyprland 0.57.2-7` (`167f408d`)) linked against `libhyprgraphics.so=6-64` and built against `hyprland 0.57.2-7` headers, blocking `hyprgraphics 0.8.0-1` (`libhyprgraphics.so=7-64`), `hyprtoolkit 0.8.0-1`, and `omarchy-hyprland-titlebars 0.7.4-6` (built against `0.57.2-17`) on `J714s` ([betizzel/omarchy-m5#43](https://github.com/betizzel/omarchy-m5/issues/43)).
+
+The patch rebases `installer/recipes/hyprland-m5` onto `omacom/omarchy-pkgs` `hyprland 0.57.2-17` (`f77e2af5`) and bumps `pkgrel` to `6`:
+
+- Adds the four upstream `0.57.2-17` patches (`hypr-monitor-added-zoom.patch`, `hypr-startup-hold.patch`, `hypr-startup-cursor.patch`, and `modeless-monitor-blur-refresh.patch`) to `installer/recipes/hyprland-m5/PKGBUILD` and their `sha256sums`, keeping upstream's comments intact.
+- Preserves all three M5 DCP patches (`0001-direct-scanout-latch-failed-candidate.patch` with stock `CMonitor` member offsets so `hyprbars` ABI matches `0.57.2-17`, `0002-output-support-alpha-only-scanout.patch`, and `0003-output-treat-degenerate-edid-primaries-as-missing.patch`), applying `0001` and `0003` with `--fuzz=0` after the upstream patch set.
+
+Apply and build on an aarch64 Arch / Omarchy M5 host:
+
+```
+git clone https://github.com/betizzel/omarchy-m5 && cd omarchy-m5
+git checkout 65165e1075c856b89a97b761979b459b1263f75a
+git apply /path/to/omarchy-m4/patches/omarchy-m5-hyprland-0.57.2-6.patch
+cd installer/recipes/hyprland-m5
+makepkg -s
+```
+
+To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 65165e1075c856b89a97b761979b459b1263f75a HEAD > patches/omarchy-m5-hyprland-0.57.2-6.patch`.
+
+## omarchy-m5-greetd-display-env.patch
+
+`omarchy-aurora-firmware` (`betizzel/omarchy-m5`) ships `/usr/lib/omarchy-aurora/aurora-m5-display-env` as a systemd user-environment-generator and an SDDM drop-in (`60-aurora-m5-display.conf`), but `omarchy 4.6.0-2` migrated login from SDDM to `greetd`, whose `greeter` user does not run systemd user-environment-generators. Because `/etc/greetd/config.toml` runs with `source_profile = true`, installing `60-aurora-m5-display.sh` into `/etc/profile.d/60-aurora-m5-display.sh` (`backup=()`) exports the two-card DCP environment dynamically for `greetd`'s Hyprland greeter and login shells (matching the systemd user-environment-generator's scope), survives `omarchy-system-login` rewrites of `/etc/greetd/config.toml`, and keeps the `simpledrm` fallback when DCP is absent.
+
+Apply and verify against `betizzel/omarchy-m5` (`main`):
+
+```
+git clone https://github.com/betizzel/omarchy-m5 && cd omarchy-m5
+git checkout 65165e1075c856b89a97b761979b459b1263f75a
+git apply /path/to/omarchy-m4/patches/omarchy-m5-greetd-display-env.patch
+shellcheck -s sh installer/recipes/omarchy-aurora-firmware/60-aurora-m5-display.sh
+cd installer/recipes/omarchy-aurora-firmware && makepkg --verifysource
+```
+
+To change it, apply it to a branch at the base commit, update the `sha256sums` entry in `PKGBUILD`, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 65165e1075c856b89a97b761979b459b1263f75a HEAD > patches/omarchy-m5-greetd-display-env.patch`.
+
+## omarchy-mac-pkgs-m5-wait-for-display.patch
+
+On M1–M4 Macs, the display subsystem lives at `/proc/device-tree/soc/display-subsystem` and udev creates `/dev/dri/by-path/platform-soc:display-subsystem-card`. On M5 (`T6050` / `J714s`), `display-subsystem` sits at the device-tree root (`/proc/device-tree/display-subsystem`) and its by-path symlink is `/dev/dri/by-path/platform-display-subsystem-card`, so `omarchy-mac/lib/wait-for-display` previously returned immediately before DCP came up. The patch adds an `elif [[ -e $proc/device-tree/display-subsystem ]]` branch to `omarchy-mac/lib/wait-for-display` waiting up to 10 s for `platform-display-subsystem-card` without changing M1–M4 behavior, and adds regression tests to `omarchy-mac/test/display-test.sh`.
+
+Apply and test against `omacom/omarchy-mac-pkgs` (`main`):
+
+```
+git clone https://github.com/omacom/omarchy-mac-pkgs && cd omarchy-mac-pkgs
+git checkout a9934031fb0854be2f2081a9b18911760e3af7be
+git apply /path/to/omarchy-m4/patches/omarchy-mac-pkgs-m5-wait-for-display.patch
+bash .github/scripts/check-scope
+bash .github/scripts/check-architecture-gates
+bash omarchy-mac/test/display-test.sh
+bash omarchy-mac/test/native-display-test.sh
+```
+
+To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff a9934031fb0854be2f2081a9b18911760e3af7be HEAD > patches/omarchy-mac-pkgs-m5-wait-for-display.patch`.
+
+## mesa-hk-quiet-cached-bind-probe.patch
+
+`vulkan-aurora 1:26.3.0_devel.20261208.236031.78d870ebcc3-1` carries a port (`a903b1e094`) of open PR [aurora-silicon/mesa#1631](https://github.com/aurora-silicon/mesa/pull/1631) (PR head `ea47e1a49cef`, not yet on `aurora-wip`). At physical-device init, `hk_cached_binds_supported()` probes `DRM_ASAHI_BIND_READ | DRM_ASAHI_BIND_CACHED` (`flags=0x22`) via `agx_bo_bind()`, which calls `agx_drm_bo_bind()` and unconditionally logs `DRM_IOCTL_ASAHI_VM_BIND failed: Invalid argument` (or `Operation not supported`) to `stderr` whenever the kernel rejects cached binds, and under virtio (`dev->is_virtio`) enqueues `ASAHI_CCMD_VM_BIND` asynchronously without checking the host answer.
+
+The patch returns `false` early when `dev->is_virtio`, adds `bool quiet_vm_bind_errors` to `struct agx_device`, and sets it around the single native DRM probe call so expected `EOPNOTSUPP`/`EINVAL` rejections stay silent while all real `VM_BIND` errors remain logged. Intended as a review suggestion on `#1631` (applies to `ea47e1a49cef` with a `-23` line offset in `hk_physical_device.c`) or a follow-up PR once `#1631` merges.
+
+Apply and verify against `aurora-silicon/mesa`:
+
+```
+git clone https://github.com/aurora-silicon/mesa && cd mesa
+git fetch origin 78d870ebcc3ee29bec87f5a45ef0ad8602f3e0ab
+git checkout 78d870ebcc3ee29bec87f5a45ef0ad8602f3e0ab
+git apply --check /path/to/omarchy-m4/patches/mesa-hk-quiet-cached-bind-probe.patch
+git apply /path/to/omarchy-m4/patches/mesa-hk-quiet-cached-bind-probe.patch
+git apply --reverse --check /path/to/omarchy-m4/patches/mesa-hk-quiet-cached-bind-probe.patch
+```
+
+To change it, apply it to a branch at `78d870ebcc3ee29bec87f5a45ef0ad8602f3e0ab`, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 78d870ebcc3ee29bec87f5a45ef0ad8602f3e0ab HEAD > patches/mesa-hk-quiet-cached-bind-probe.patch`.
+
+## omarchy-m-test-m5-gpu-opengl-ane.patch
+
+On the M5 Pro (`J714s`, `T6050`), `lab test` (`omacom/omarchy-maclab`) reported two false negatives:
+
+- `gpu.opengl` (`cli/omarchy_m_test/hardware.py`) only matched `r.startswith("Apple")`, failing on M5's Zink-over-Borealis renderer string (`zink Vulkan 1.4(Apple M5 Pro (G17S B1) (AURORA_BOREALIS))`). The patch matches anchored `re.match(r"^zink (?:Vulkan \d+\.\d+)?\(Apple ", r)` while continuing to reject Zink over software Vulkan (`llvmpipe`) and plain `llvmpipe`/`softpipe`.
+- `ane.enabled` (`cli/omarchy_m_test/compute.py`) only matched `*ane*` in `ANE_NODE`, `ANE_DEVICE`, and `LOG_ANE`, missing M5's `/soc/neural-processor@508000000` DT node and `508000000.neural-processor` platform device (`apple,t6050-ane`). The patch adds `neural-processor` / `neural-processor@*` to all three matchers.
+- Adds positive and negative (`zink Vulkan 1.4(llvmpipe ...)`) `gpu.opengl` tests to `cli/tests/test_core_checks.py` and an end-to-end M5 `FakeMac` `compute_snapshot()` → `ane_result()` test to `cli/tests/test_compute.py`.
+
+Apply and test against `omacom/omarchy-maclab` (`main`):
+
+```
+git clone https://github.com/omacom/omarchy-maclab && cd omarchy-maclab
+git checkout 37c284576dc7073cbe9ec007105cc86269ca9a6a
+git apply /path/to/omarchy-m4/patches/omarchy-m-test-m5-gpu-opengl-ane.patch
+python3 cli/scripts/check_boundary.py
+cd cli && python3 -m unittest discover -s tests -t .
+```
+
+To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 37c284576dc7073cbe9ec007105cc86269ca9a6a HEAD > patches/omarchy-m-test-m5-gpu-opengl-ane.patch`.

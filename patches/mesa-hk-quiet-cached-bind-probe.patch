@@ -29,10 +29,20 @@ index 1eece5a..0ec3144 100644
     uint32_t queue_id;
     /* Watchdog allowance of the compute commands of the queues this device
 diff --git a/src/asahi/vulkan/hk_physical_device.c b/src/asahi/vulkan/hk_physical_device.c
-index e903ff1..8b5b274 100644
+index e903ff1..8461fa8 100644
 --- a/src/asahi/vulkan/hk_physical_device.c
 +++ b/src/asahi/vulkan/hk_physical_device.c
-@@ -2340,9 +2340,11 @@ hk_cached_binds_supported(struct agx_device *dev)
+@@ -2329,6 +2329,9 @@ hk_get_sysmem_heap_available(struct hk_physical_device *pdev)
+ static bool
+ hk_cached_binds_supported(struct agx_device *dev)
+ {
++   if (dev->is_virtio)
++      return false;
++
+    struct agx_va *va = agx_va_alloc(dev, 16384, 16384, 0, 0);
+    if (!va)
+       return false;
+@@ -2340,9 +2343,11 @@ hk_cached_binds_supported(struct agx_device *dev)
        return false;
     }
  
