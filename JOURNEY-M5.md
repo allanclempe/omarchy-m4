@@ -487,33 +487,38 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
   `source_profile` invariants), with offline tests in
   [`tools/tests/derive-j714s-image-test.sh`](tools/tests/derive-j714s-image-test.sh).
 
+### M5.14 Upstreamed M5 patches to official `omacom/*` repos and moved `m5pro14` off `[omarchy-m5]` (2026-12-10)
+
+- **Official upstream PRs opened (crediting original authors):**
+  - [`omacom/omarchy-pkgs#5327`](https://github.com/omacom/omarchy-pkgs/pull/5327): `hyprland 0.57.2-18: treat degenerate EDID primaries as missing` (`--fuzz=0` verified against `Hyprland-0.57.2`; credits `@chrisohearn` / `betizzel/omarchy-m5#21` and `@betizzel`; complements existing `#3854` and `#4411`).
+  - [`omacom/omarchy-mac-pkgs#300`](https://github.com/omacom/omarchy-mac-pkgs/pull/300): `omarchy-mac: wait for M5 root-level display-subsystem DRM card in wait-for-display`.
+  - [`omacom/omarchy-mac-pkgs#301`](https://github.com/omacom/omarchy-mac-pkgs/pull/301): `omarchy-mac: add M5 two-card DCP display environment for user sessions and greetd` (`m5-display-env` with `omarchy-hw-apple-silicon` guard, systemd user-environment-generator symlink, `/etc/profile.d/60-omarchy-mac-m5-display.sh`, and `m5-display-env-test.sh`; passes `omarchy-mac/test/all` including `platform-test.sh`; credits `@rolotrealanis98` and `@betizzel`).
+  - [`omacom/omarchy-maclab#97`](https://github.com/omacom/omarchy-maclab/pull/97): `fix(cli): accept Zink wrapping an Apple Vulkan renderer in gpu.opengl` (scoped to `gpu.opengl` only, since `omacom/omarchy-maclab#96` already covers M5 `neural-processor` ANE detection).
+  - [`aurora-silicon/mesa#1631`](https://github.com/aurora-silicon/mesa/pull/1631#issuecomment-7568372373): posted review suggestion with `dev->is_virtio` guard and `quiet_vm_bind_errors` diff.
+  - Left [`betizzel/omarchy-m5#44`](https://github.com/betizzel/omarchy-m5/pull/44) and [`#45`](https://github.com/betizzel/omarchy-m5/pull/45) open for community M5 testers.
+- **Migrated `m5pro14` off external `[omarchy-m5]` repo:**
+  - Removed `Include = /etc/pacman.d/omarchy-m5.conf` and `/etc/pacman.d/omarchy-m5.conf` (backed up in `/root/m5-external-repo-backup/`) and updated `IgnorePkg` to hold only the M5-specific packages official `[omarchy]` does not yet supersede (`aurora-sep`, `aurora-speaker-upgrade`, `hyprland-m5`, `libfprint-aurora`, `linux-aurora`, `m1n1-aurora`, `omarchy-aurora-firmware`, `omarchy-brightness-auto`, `speakerguardd-v2`, `uboot-aurora`, `wluma`).
+  - Verified live upgrade strictly from official `[omarchy]` + `[core]` + `[extra]` + `[alarm]`: upgraded cleanly to `omarchy 4.6.1rc1-1`, `omarchy-settings 4.6.1rc1-1`, `chromium 159.0.8154.58-3`, and `yaru-icon-theme 27.04.0-3` with UKI + initramfs rebuilt cleanly and `pacman -Sup` returning `0` pending packages.
+
 ---
 
 ## 4. Open work for owning the M5 Pro build
 
 1. **Completed (`2026-12-09`–`2026-12-10`, Goal `G-22`):**
-   - Enabled `[omarchy-m5]`, upgraded to `linux-aurora v272-28`, `m1n1-aurora aurora25` (SLC + GPU
-     OPPs), `omarchy-aurora-firmware j714s16-5`, dropped the 3 firmware-overlap holds, verified
-     `apple-ave` H.264 encode live, and completed the first `lab test` desktop baseline (`M5.6`–`M5.7`).
-   - Migrated to `omarchy 4.6.0-2` / `greetd` with two-card DCP display env & display-wait drop-ins,
-     unheld `omarchy-settings`, `omarchy-mac`, `omarchy-mac-boot`, retired `[asahi-alarm]`, and
-     verified both `greeter` and autologin desktop sessions live (`M5.8`).
-   - Rebuilt `hyprland-m5 0.57.2-6` against `hyprgraphics 0.8.0-1` (`omarchy/hyprland 0.57.2-17`
-     base + 3 M5 DCP patches), dropped all five `hypr*` holds, and verified `hyprbars` live (`M5.9`, `OMS-79`).
-   - Prepared tested upstream patches for `betizzel/omarchy-m5`, `omacom/omarchy-mac-pkgs`,
-     `aurora-silicon/mesa`, and `omacom/omarchy-maclab` (`M5.10`–`M5.12`, `OMS-80`–`OMS-82`).
+   - Upgraded `m5pro14` to `linux-aurora v272-28`, `m1n1-aurora aurora25` (SLC + GPU OPPs),
+     `omarchy-aurora-firmware j714s16-5`, `omarchy 4.6.1rc1-1` / `greetd`, `hyprland-m5 0.57.2-6`
+     against `hyprgraphics 0.8.0-1`, and `omarchy-hyprland-titlebars 0.7.4-6` (`M5.6`–`M5.9`, `M5.14`).
+   - Opened all official upstream PRs (`omacom/omarchy-pkgs#5327`, `omacom/omarchy-mac-pkgs#300`,
+     `omacom/omarchy-mac-pkgs#301`, `omacom/omarchy-maclab#97`, `aurora-silicon/mesa#1631` comment)
+     and moved `m5pro14` off external `[omarchy-m5]` onto official repos only (`M5.14`).
    - Added [`docs/j714s-image-plan.md`](docs/j714s-image-plan.md),
      [`tools/derive-j714s-image`](tools/derive-j714s-image), and
      [`tools/tests/derive-j714s-image-test.sh`](tools/tests/derive-j714s-image-test.sh) (`M5.13`, `OMS-83`).
-2. **Submit upstream PRs on approval (`OMS-79`–`OMS-82`):** open PRs for
-   `patches/omarchy-m5-hyprland-0.57.2-6.patch`, `patches/omarchy-m5-greetd-display-env.patch`,
-   `patches/omarchy-mac-pkgs-m5-wait-for-display.patch`, `patches/mesa-hk-quiet-cached-bind-probe.patch`
-   (as a review suggestion on open PR `aurora-silicon/mesa#1631`, or as a follow-up PR once `#1631` merges),
-   and `patches/omarchy-m-test-m5-gpu-opengl-ane.patch`. When `omarchy-aurora-firmware` `pkgrel=6` lands,
-   remove the hand-installed `/etc/profile.d/60-aurora-m5-display.sh` on `m5pro14` before upgrading
-   (otherwise pacman aborts on the unowned file), and remove
-   `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf` once `omarchy-mac` ships the
-   `wait-for-display` fix.
+2. **Track official upstream PRs & retire remaining M5 holds:** once `omacom/omarchy-pkgs` ships
+   `T6050`/`v272` builds of `linux-aurora`, `aura`/`m1n1-aurora`, `uboot-aurora`, and `hyprland`
+   (`#3854`, `#4411`, `#5327`) and `omacom/omarchy-mac-pkgs` merges `#300`/`#301`, drop the
+   corresponding `IgnorePkg` holds and temporary `/etc/profile.d/60-aurora-m5-display.sh` +
+   `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf` drop-ins on `m5pro14`.
 3. **Interactive follow-ups (`M5.12`):** re-run `camera.image` on `m5pro14` with the new `vo=gpu-next` +
    `gpu-api=opengl` `/etc/mpv/mpv.conf`, and track `speakerguardd-v2` recognition in `omarchy-maclab`
    plus `j714s` Touch ID eligibility once `aurora-sep` adds `T6050`.
