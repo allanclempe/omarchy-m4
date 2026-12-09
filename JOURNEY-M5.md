@@ -393,8 +393,9 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
 
 - **Root cause (exact):**
   - `flags=0x22` is `DRM_ASAHI_BIND_READ (1<<1) | DRM_ASAHI_BIND_CACHED (1<<5)` (`0x02 | 0x20`).
-  - `vulkan-aurora 1:26.3.0_devel.20261208.236031.78d870ebcc3-1` carries `aurora-silicon/mesa#1631`
-    (`a903b1e094`, *hk: advertise a cached DEVICE_LOCAL memory type for GPU-populated weights*). At
+  - `vulkan-aurora 1:26.3.0_devel.20261208.236031.78d870ebcc3-1` carries a port of open PR
+    `aurora-silicon/mesa#1631` (PR head `ea47e1a49cef`; build commit `a903b1e094`, *hk: advertise a
+    cached DEVICE_LOCAL memory type for GPU-populated weights*, not yet on `aurora-wip`). At
     physical-device init, `hk_cached_binds_supported()` (`src/asahi/vulkan/hk_physical_device.c`)
     probes a 16 KiB scratch BO (`range=0x4000`) with `DRM_ASAHI_BIND_READ | DRM_ASAHI_BIND_CACHED`.
   - **Kernel side:** `aurora-silicon/linux@75ba30cbbf` (`2026-12-07`, *drm/asahi: add opt-in
@@ -405,18 +406,24 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
   - **Mesa side:** `hk_cached_binds_supported()` calls `agx_bo_bind()` → `agx_drm_bo_bind()`
     (`src/asahi/lib/agx_device.c:248`), which unconditionally prints `DRM_IOCTL_ASAHI_VM_BIND
     failed: ...` to `stderr` even on an expected capability-probe rejection (`-EINVAL` on pre-`75ba30cbbf`
-    kernels, or `-EOPNOTSUPP` on M1–M4 / adopted VMs even with `75ba30cbbf`).
+    kernels, or `-EOPNOTSUPP` on Macs whose UAT firmware is neither G17 `PublishedRoots` (`T6040`,
+    `T6050`) nor G18 (`T8152`), and on adopted VMs, even with `75ba30cbbf`).
 - **Live verification on `m5pro14` (`v272-28` + `vulkan-aurora 20261208`):**
   - Live `libvulkan.so.1` probe confirmed `vkEnumeratePhysicalDevices` triggers the single
     `flags=0x22` `Invalid argument` stderr line and cleanly falls back to the 2 standard memory
     types (`type[0]: flags=0xf`, `type[1]: flags=0x7`, `memHeapCount=1`, omitting the pure
-    `DEVICE_LOCAL` cached-weights type), with zero impact on Vulkan/Zink rendering or benchmarks
-    (`vkmark 15,353`, `glmark2 4,989` in `M5.7`).
+    `DEVICE_LOCAL` cached-weights type): no functional failure; rendering benchmarks in `M5.7` were
+    taken on this stack (`vkmark 15,353`, `glmark2 4,989`); the cached `DEVICE_LOCAL` weights type
+    is simply not offered until the kernel carries `75ba30cbbf`.
 - **Fix prepared (`patches/mesa-hk-quiet-cached-bind-probe.patch`):**
-  - Adds `quiet_vm_bind_errors` to `struct agx_device` and sets it around the single probe call in
-    `hk_cached_binds_supported()`, suppressing expected `EOPNOTSUPP`/`EINVAL` stderr spam while
-    keeping all real `VM_BIND` errors logged. Verified forward and reverse with `git apply --check`
-    against `aurora-silicon/mesa@78d870ebcc3` (kept local awaiting go-ahead for `aurora-silicon/mesa#1631`).
+  - Returns `false` early on `dev->is_virtio` in `hk_cached_binds_supported()` (where
+    `agx_virtio_bo_bind` enqueues `ASAHI_CCMD_VM_BIND` asynchronously), adds `quiet_vm_bind_errors`
+    to `struct agx_device`, and sets it around the single native DRM probe call, suppressing
+    expected `EOPNOTSUPP`/`EINVAL` stderr spam while keeping all real `VM_BIND` errors logged.
+    Verified forward and reverse with `git apply --check` against
+    `aurora-silicon/mesa@78d870ebcc3ee29bec87f5a45ef0ad8602f3e0ab` (kept local awaiting go-ahead to
+    post as a review suggestion on open PR `aurora-silicon/mesa#1631`, or as a follow-up PR once
+    `#1631` merges).
   - Once the M5 kernel rebases past `aurora-silicon/linux@75ba30cbbf` (or backports it in `v272-30+`),
     `T6050` will also accept `DRM_ASAHI_BIND_CACHED` and expose the pure `DEVICE_LOCAL` cached
     memory type for GPU-populated weights.
