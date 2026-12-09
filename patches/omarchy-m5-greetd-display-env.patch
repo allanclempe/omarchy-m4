@@ -1,0 +1,58 @@
+diff --git a/installer/recipes/omarchy-aurora-firmware/60-aurora-m5-display.sh b/installer/recipes/omarchy-aurora-firmware/60-aurora-m5-display.sh
+new file mode 100644
+index 0000000..ac5f9c8
+--- /dev/null
++++ b/installer/recipes/omarchy-aurora-firmware/60-aurora-m5-display.sh
+@@ -0,0 +1,9 @@
++# Export the M5 two-card DCP display environment for greetd's Hyprland
++# greeter (which runs with source_profile=true and does not use systemd
++# user-environment-generators) and login shells.
++if [ -x /usr/lib/omarchy-aurora/aurora-m5-display-env ]; then
++  for _aurora_m5_kv in $(/usr/lib/omarchy-aurora/aurora-m5-display-env); do
++    export "$_aurora_m5_kv"
++  done
++  unset _aurora_m5_kv
++fi
+diff --git a/installer/recipes/omarchy-aurora-firmware/PKGBUILD b/installer/recipes/omarchy-aurora-firmware/PKGBUILD
+index 31deb8c..cfa9871 100644
+--- a/installer/recipes/omarchy-aurora-firmware/PKGBUILD
++++ b/installer/recipes/omarchy-aurora-firmware/PKGBUILD
+@@ -1,11 +1,12 @@
+ pkgname=omarchy-aurora-firmware
+ pkgver=20261014.j714s16
+-pkgrel=5
++pkgrel=6
+ pkgdesc='Order Apple peripheral admission after device firmware extraction'
+ arch=('aarch64')
+ groups=('omarchy-platform-apple-silicon')
+ license=('MIT' 'GPL-2.0-only' 'BSD-3-Clause')
+ backup=('etc/mkinitcpio.conf.d/95-aurora-vendor-order.conf' 'etc/sddm.conf.d/60-aurora-m5-display.conf'
++        'etc/profile.d/60-aurora-m5-display.sh'
+         'etc/NetworkManager/conf.d/zz-j714s-wifi-powersave.conf')
+ makedepends=('git' 'clang' 'lld' 'llvm')
+ url='https://github.com/aurora-silicon/omarchy-mac'
+@@ -21,7 +22,7 @@ source=(aurora-firmware-order.conf aurora-peripheral-firmware.sh
+         # RT uclamp: edimoldovan/omarchy-mac-pkgs rt-uclamp 74d8f8bbef
+         90-aurora-rt-uclamp.conf
+         # DCP two-card Hyprland session (rolotrealanis98's J716s daily session)
+-        aurora-m5-display-env start-hyprland-m5 60-aurora-m5-display.conf
++        aurora-m5-display-env start-hyprland-m5 60-aurora-m5-display.conf 60-aurora-m5-display.sh
+         # Busy-card discovery: kazuhidet (the J714 UCM profiles are alsa-ucm-conf-aurora's since 10.aurora4)
+         wireplumber-81-aurora-busy-discovery.conf
+         # J714s: speakerguardd v2 at boot once it qualifies, the camera's tuning. The panel VRR switch
+@@ -56,6 +57,7 @@ sha256sums=('e2d6d6008bfde44ba871da2fcaae22b409d52ea8695fcf672bc3b06d786f823e'
+             'e50f077b2735b8b7a28bdd165bbea3e731080c998f52e43ad69442f87adc5c73'
+             'a40a72344fd5fad870900a5f92c9793bce4eab5467e206f1d5f6ccf2a2a09b18'
+             '1edefd658763c198fa174535b11ae6b7796d5e6c223b18226ce8d25092556ead'
++            'cd17d6b6787fc47b531591a53a7b5599b710fa49f8f1cb2b031f7c201189d579'
+             'c9e54f1e1d5938e47ad047599b4306c767c800a92fe52c0b35985f0f4d7647f1'
+             '5c1c020ca387fb1338f495354e06c28e20c01ea96336588ef37bb4e180d41f5f'
+             '52ed437db809ed363b03da071d959b59c53d30688b64187adf3f66f7c9dcbbd9'
+@@ -122,6 +124,7 @@ package() {
+   install -d "$pkgdir/usr/lib/systemd/user-environment-generators"
+   ln -s /usr/lib/omarchy-aurora/aurora-m5-display-env "$pkgdir/usr/lib/systemd/user-environment-generators/60-aurora-m5-display"
+   install -Dm644 60-aurora-m5-display.conf "$pkgdir/etc/sddm.conf.d/60-aurora-m5-display.conf"
++  install -Dm644 60-aurora-m5-display.sh "$pkgdir/etc/profile.d/60-aurora-m5-display.sh"
+ 
+   # Speakers, headphone jack and microphones in PipeWire. The J714 UCM profiles (edimoldovan's
+   # aurora-silicon/alsa-ucm-conf-asahi #10, with the speakerguardd v2 condition: no Speaker device
