@@ -102,6 +102,7 @@ MIN_M5_HOLDS=(
 RETIRED_M5_HOLDS=(
   alsa-ucm-conf-aurora
   aurora-audio
+  aurora-sep
   avd-fw
   hyprgraphics
   hyprland-guiutils
@@ -179,11 +180,7 @@ apply_overlay() {
             body = substr(line, 1, pos - 1)
             comment = substr(line, pos)
             sub(/[[:space:]]+$/, "", body)
-            if (body ~ /=$/) {
-              opt_lines[last_ig_idx] = body " " miss " " comment
-            } else {
-              opt_lines[last_ig_idx] = body " " miss " " comment
-            }
+            opt_lines[last_ig_idx] = body " " miss " " comment
           } else {
             sub(/[[:space:]]+$/, "", line)
             opt_lines[last_ig_idx] = line " " miss

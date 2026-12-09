@@ -116,7 +116,7 @@ r4="$work/r4"
 make_base_root "$r4"
 cat > "$r4/etc/pacman.conf" <<'CONF'
 [options]
-IgnorePkg = hyprland-m5 hyprgraphics hyprtoolkit hyprland-guiutils xdg-desktop-portal-hyprland omarchy-hyprland-titlebars linux-aurora m1n1-aurora omarchy-aurora-firmware omarchy omarchy-settings omarchy-mac omarchy-mac-boot alsa-ucm-conf-aurora aurora-audio avd-fw uboot-aurora wluma custom-keep
+IgnorePkg = hyprland-m5 hyprgraphics hyprtoolkit hyprland-guiutils xdg-desktop-portal-hyprland omarchy-hyprland-titlebars linux-aurora m1n1-aurora omarchy-aurora-firmware aurora-sep omarchy omarchy-settings omarchy-mac omarchy-mac-boot alsa-ucm-conf-aurora aurora-audio avd-fw uboot-aurora wluma custom-keep
 
 [omarchy]
 Server = https://pkgs.omarchy.org/edge/$arch

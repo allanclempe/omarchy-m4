@@ -26,9 +26,9 @@ with zero hand steps (`JOURNEY-M5.md`).
 - **`IgnorePkg` holds (minimal set, zero `hypr*` holds once `hyprland-m5 0.57.2-6` is installed):**
   `aurora-speaker-upgrade libfprint-aurora omarchy-brightness-auto speakerguardd-v2 uboot-aurora wluma`.
   Retired Release 11 / `M5.6`–`M5.9` holds (`hyprland-m5`, the five `hypr*` ABI holds,
-  `linux-aurora`, `m1n1-aurora`, `omarchy-aurora-firmware`, `omarchy`, `omarchy-settings`,
-  `omarchy-mac`, `omarchy-mac-boot`, `alsa-ucm-conf-aurora`, `aurora-audio`, `avd-fw`) are stripped
-  by `tools/derive-j714s-image` and rejected by `--check`.
+  `linux-aurora`, `m1n1-aurora`, `omarchy-aurora-firmware`, `aurora-sep`, `omarchy`,
+  `omarchy-settings`, `omarchy-mac`, `omarchy-mac-boot`, `alsa-ucm-conf-aurora`, `aurora-audio`,
+  `avd-fw`) are stripped by `tools/derive-j714s-image` and rejected by `--check`.
 
 ## 2. Verified Live Package Set (Not Enforced by `--check`, `m5pro14`, 2026-12-09–10)
 
