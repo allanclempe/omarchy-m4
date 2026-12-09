@@ -378,15 +378,21 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
   Packages `60-aurora-m5-display.sh` into `/etc/profile.d/60-aurora-m5-display.sh` (`backup=()`)
   inside `installer/recipes/omarchy-aurora-firmware` (`pkgrel=6`), so `greetd`'s Hyprland login
   screen inherits `aurora-m5-display-env` dynamically via `source_profile = true` without editing
-  `/etc/greetd/config.toml` and while keeping the `simpledrm` fallback. Verified forward and
-  reverse with `git apply --check`.
+  `/etc/greetd/config.toml` and while keeping the `simpledrm` fallback. Uses a POSIX- and zsh-safe
+  `while IFS= read -r` loop validating `KEY=VALUE` before `export` (passing `shellcheck -s sh`).
+  Verified forward and reverse with `git apply --check`. **Migration note on `m5pro14`:** because
+  `/etc/profile.d/60-aurora-m5-display.sh` was installed by hand in `M5.8` (unowned by pacman),
+  back up and remove it before upgrading to `omarchy-aurora-firmware` `pkgrel=6` so pacman does not
+  abort with `exists in filesystem`.
 - **`patches/omarchy-mac-pkgs-m5-wait-for-display.patch` (`omacom/omarchy-mac-pkgs@a9934031`):**
   Extends `omarchy-mac/lib/wait-for-display` with an `elif [[ -e $proc/device-tree/display-subsystem ]]`
   branch waiting up to 10 s for `/dev/dri/by-path/platform-display-subsystem-card` (matching M5 /
   T6050's root-level DT node without changing M1–M4 behavior), plus regression tests in
   `omarchy-mac/test/display-test.sh`. Verified against `omacom/omarchy-mac-pkgs` CI checks
   (`.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`,
-  `omarchy-mac/test/display-test.sh`, `omarchy-mac/test/native-display-test.sh`).
+  `omarchy-mac/test/display-test.sh`, `omarchy-mac/test/native-display-test.sh`). **Migration note
+  on `m5pro14`:** remove the temporary `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf`
+  drop-in once `omarchy-mac` ships this fix so `greetd` does not run a redundant second wait.
 - Both patches are kept local to this repo awaiting Allan's go-ahead before opening upstream PRs.
 
 ### M5.11 Diagnosed `vulkan-aurora` `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning on `v272-28` (2026-12-10)
@@ -444,7 +450,12 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
    awaiting kernel rebase past `aurora-silicon/linux@75ba30cbbf`) (`M5.6`–`M5.11`).
 2. **Submit upstream PRs on approval (`OMS-79`/`OMS-80`/`OMS-81`):** open PRs for
    `patches/omarchy-m5-hyprland-0.57.2-6.patch`, `patches/omarchy-m5-greetd-display-env.patch`,
-   `patches/omarchy-mac-pkgs-m5-wait-for-display.patch`, and `patches/mesa-hk-quiet-cached-bind-probe.patch`.
+   `patches/omarchy-mac-pkgs-m5-wait-for-display.patch`, and `patches/mesa-hk-quiet-cached-bind-probe.patch`
+   (as a review suggestion on open PR `aurora-silicon/mesa#1631`, or as a follow-up PR once `#1631` merges).
+   When `omarchy-aurora-firmware` `pkgrel=6` lands, remove the hand-installed
+   `/etc/profile.d/60-aurora-m5-display.sh` on `m5pro14` before upgrading (otherwise pacman aborts on the
+   unowned file), and remove `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf`
+   once `omarchy-mac` ships the `wait-for-display` fix.
 3. **Investigate the real hardware/feature gaps from `M5.7`:** `camera.image` visual failure on
    `/dev/video0`, `omarchy-brightness-keyboard-auto`, and optional Touch ID opt-in + PAM re-arm
    verification (`tools/touchid-rearm-check.sh`).
