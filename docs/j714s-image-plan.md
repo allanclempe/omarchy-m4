@@ -14,13 +14,23 @@ with zero hand steps (`JOURNEY-M5.md`).
      `https://github.com/betizzel/omarchy-m5/releases/download/repo-aarch64`) — **must stay above
      `[omarchy]`** so M5 builds (`linux-aurora`, `m1n1-aurora`, `omarchy-aurora-firmware`,
      `hyprland-m5`, `aurora-sep`) are never shadowed by generic edge builds.
+     - **Prerequisites (provisioned via `betizzel/omarchy-m5`'s `tools/update-source/enable` or
+       `pacman-key`):** the `[omarchy-m5]` signing key `E86FAF980FDC450871B7EA99FCA533429F69AE22`
+       must be imported and locally signed in the target root's pacman keyring (otherwise
+       `SigLevel = Required` rejects the repo database), and the `pre-refresh-pacman.d/omarchy-m5`
+       hook must be installed so `omarchy refresh pacman` does not overwrite `/etc/pacman.conf` and
+       drop `Include = /etc/pacman.d/omarchy-m5.conf`.
   2. `[omarchy]` (`https://pkgs.omarchy.org/edge/$arch`).
   3. `[core]`, `[extra]`, `[alarm]`.
   4. Retired `[asahi-alarm]` is dropped (`omarchy-mac-drop-asahi-alarm`).
 - **`IgnorePkg` holds (minimal set, zero `hypr*` holds once `hyprland-m5 0.57.2-6` is installed):**
   `aurora-speaker-upgrade libfprint-aurora omarchy-brightness-auto speakerguardd-v2 uboot-aurora wluma`.
+  Retired Release 11 / `M5.6`–`M5.9` holds (`hyprland-m5`, the five `hypr*` ABI holds,
+  `linux-aurora`, `m1n1-aurora`, `omarchy-aurora-firmware`, `omarchy`, `omarchy-settings`,
+  `omarchy-mac`, `omarchy-mac-boot`, `alsa-ucm-conf-aurora`, `aurora-audio`, `avd-fw`) are stripped
+  by `tools/derive-j714s-image` and rejected by `--check`.
 
-## 2. Pinned Package Set (Verified Live on `m5pro14`, 2026-12-09–10)
+## 2. Verified Live Package Set (Not Enforced by `--check`, `m5pro14`, 2026-12-09–10)
 
 | Component | Package & Version | Source / Notes |
 | --- | --- | --- |
@@ -46,12 +56,18 @@ Applied onto a mounted/staged J714s rootfs (`bash tools/derive-j714s-image --roo
    `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf` (`0644`) so `greetd`
    waits up to 10 s for `/dev/dri/by-path/platform-display-subsystem-card`
    (`patches/omarchy-mac-pkgs-m5-wait-for-display.patch`).
-3. Writes `/etc/pacman.d/omarchy-m5.conf`, inserts `Include = /etc/pacman.d/omarchy-m5.conf` above
-   `[omarchy]` in `/etc/pacman.conf`, removes retired `[asahi-alarm]`, and ensures the minimal M5
-   `IgnorePkg` holds are present without re-adding the five retired `hypr*` holds.
-4. Verifies every J714s invariant (`--check` mode): `m5-boot-guard`, `96-omarchy-j714s-boot-ctxr.hook`,
-   `aurora-m5-display-env`, both `greetd` drop-ins, `[omarchy-m5]` ordering above `[omarchy]`,
-   absence of `[asahi-alarm]`, and `/etc/greetd/config.toml` not disabling `source_profile`.
+3. Writes `/etc/pacman.d/omarchy-m5.conf` (`0644`), removes any duplicate `Include` or inline
+   `[omarchy-m5]` section, inserts `Include = /etc/pacman.d/omarchy-m5.conf` above `[omarchy]` in
+   `/etc/pacman.conf`, removes retired `[asahi-alarm]`, strips retired Release 11 / `M5.6`–`M5.9`
+   holds, and ensures the minimal M5 `IgnorePkg` holds are present. Keyring trust for
+   `E86FAF980FDC450871B7EA99FCA533429F69AE22` and the `pre-refresh-pacman.d/omarchy-m5` hook remain
+   separate prerequisites (handled by `betizzel/omarchy-m5`'s `tools/update-source/enable`).
+4. Verifies every J714s overlay invariant (`--check` mode, also supporting `--root /`):
+   `m5-boot-guard`, `96-omarchy-j714s-boot-ctxr.hook`, `aurora-m5-display-env`, exact content and
+   `0644` mode of both `greetd` drop-ins and `omarchy-m5.conf`, single `[omarchy-m5]` definition
+   above `[omarchy]`, absence of `[asahi-alarm]`, minimal `IgnorePkg` holds with zero retired holds,
+   and `/etc/greetd/config.toml` not disabling `source_profile`. (`--dry-run` prints planned actions
+   only and performs no writes or verification.)
 
 ## 4. Local Upstream-Ready Patches
 
