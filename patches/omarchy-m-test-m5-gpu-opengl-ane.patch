@@ -1,0 +1,75 @@
+diff --git a/cli/omarchy_m_test/compute.py b/cli/omarchy_m_test/compute.py
+index a433a5e..69e530d 100644
+--- a/cli/omarchy_m_test/compute.py
++++ b/cli/omarchy_m_test/compute.py
+@@ -58,11 +58,11 @@ MLX_PYTHONS = ("python3", OMARCHY_MLX_PYTHON)
+ MLX_INFO = ("device_name", "marketing_name", "driver", "driver_info", "gpu_cores")
+ VULKAN_FIELDS = ("deviceName", "deviceType", "driverID", "driverName", "driverInfo", "apiVersion", "conformanceVersion")
+ ANE_MODULE = re.compile(r"(?:apple_)?ane(?:_[a-z0-9]+)*")
+-ANE_NODE = ["(", "-iname", "ane", "-o", "-iname", "ane@*", "-o", "-iname", "*-ane", "-o", "-iname", "*-ane@*", "-o", "-iname", "ane-*", ")"]
+-ANE_DEVICE = re.compile(r"[0-9a-f]+\.([A-Za-z0-9_-]*ane[A-Za-z0-9_-]*)")
++ANE_NODE = ["(", "-iname", "ane", "-o", "-iname", "ane@*", "-o", "-iname", "*-ane", "-o", "-iname", "*-ane@*", "-o", "-iname", "ane-*", "-o", "-iname", "neural-processor", "-o", "-iname", "neural-processor@*", ")"]
++ANE_DEVICE = re.compile(r"[0-9a-f]+\.(neural-processor|[A-Za-z0-9_-]*ane[A-Za-z0-9_-]*)")
+ CONFIG_OPTION = re.compile(r"(?:# )?CONFIG_(?:DRM_ACCEL\w*|\w*_ANE\w*|APPLE_(?:DART|SART|RTKIT\w*|MBOX)|RUST_APPLE_RTKIT)\b")
+ # A driver's own line ("ane_t6021 284000000.ane: ..."), a line about its device ("platform 284000000.ane: ...") or the DRM registration.
+-LOG_ANE = re.compile(r"(?i)^(?:apple[-_])?ane\w*\s|\b[0-9a-f]+\.(?:dart-)?ane\b|\bInitialized ane\b|dart-ane")
++LOG_ANE = re.compile(r"(?i)^(?:apple[-_])?ane\w*\s|\b[0-9a-f]+\.(?:(?:dart-)?ane|neural-processor)\b|\bInitialized ane\b|dart-ane")
+ LOG_GPU = re.compile(r"(?i)\b(?:asahi|agx|honeykrisp)\b")
+ # The GPU driver's page-table and register-map lines are noise for this check.
+ LOG_GPU_NOISE = re.compile(r"IO map|MMU:|page table")
+diff --git a/cli/omarchy_m_test/hardware.py b/cli/omarchy_m_test/hardware.py
+index 9de934a..472bb04 100644
+--- a/cli/omarchy_m_test/hardware.py
++++ b/cli/omarchy_m_test/hardware.py
+@@ -240,7 +240,7 @@ def gpu_opengl(host: Host) -> dict:
+         if sep and key.startswith("OpenGL"):
+             fields.setdefault(key, []).append(value.strip())
+     renderers = fields.get("OpenGL core profile renderer", []) + fields.get("OpenGL ES profile renderer", [])
+-    apple = next((r for r in renderers if r.startswith("Apple")), None)
++    apple = next((r for r in renderers if r.startswith("Apple") or (r.startswith("zink ") and "(Apple " in r)), None)
+     if apple is None:
+         return _result("gpu.opengl", "fail", [f"no Apple GPU renderer; renderers: {', '.join(dict.fromkeys(renderers)) or 'none'}"])
+     evidence = [f"renderer: {apple}"]
+diff --git a/cli/tests/test_compute.py b/cli/tests/test_compute.py
+index 22e37b7..96ac7a0 100644
+--- a/cli/tests/test_compute.py
++++ b/cli/tests/test_compute.py
+@@ -394,6 +394,11 @@ class AneResultTest(unittest.TestCase):
+         self.assertIn("accelerator device /dev/accel: accel0; /sys/class/accel: accel0", result["evidence"])
+         self.assertIn("kernel: [drm] Initialized ane 2.0.0 for 284000000.ane on minor 0", result["evidence"])
+ 
++    def test_m5_neural_processor_device_and_node_match(self):
++        self.assertIsNotNone(compute.ANE_DEVICE.fullmatch("508000000.neural-processor"))
++        self.assertIn("neural-processor@*", compute.ANE_NODE)
++        self.assertIsNotNone(compute.LOG_ANE.search("platform 508000000.neural-processor: bound"))
++
+     def test_a_disabled_node_without_a_module_fails_and_collects_what_enabling_needs(self):
+         result = compute.ane_result(FakeMac(ane=False, node_status=b"disabled\0").compute_snapshot())
+ 
+diff --git a/cli/tests/test_core_checks.py b/cli/tests/test_core_checks.py
+index 59cf9a2..4b8628c 100644
+--- a/cli/tests/test_core_checks.py
++++ b/cli/tests/test_core_checks.py
+@@ -602,6 +602,22 @@ class GpuTest(unittest.TestCase):
+         self.assertIn("llvmpipe", opengl["evidence"][0])
+         self.assertEqual(opengl["classification"]["outcome"], "fails")
+ 
++    def test_zink_over_apple_vulkan_passes_gpu_opengl(self):
++        rec = copy.deepcopy(M2_MAX)
++        zink_apple = (
++            "OpenGL core profile renderer: zink Vulkan 1.4(Apple M5 Pro (G17S B1) (AURORA_BOREALIS))\n"
++            "OpenGL core profile version: 4.6 (Core Profile) Mesa 26.3.0-devel\n"
++            "OpenGL ES profile renderer: zink Vulkan 1.4(Apple M5 Pro (G17S B1) (AURORA_BOREALIS))\n"
++            "OpenGL ES profile version: OpenGL ES 3.2 Mesa 26.3.0-devel\n"
++        )
++        answer(rec, ["eglinfo", "-B"], 0, stdout=zink_apple)
++
++        _, _, report = run(rec)
++
++        opengl = results(report)["gpu.opengl"]
++        self.assertEqual(opengl["status"], "pass")
++        self.assertEqual(opengl["evidence"][0], "renderer: zink Vulkan 1.4(Apple M5 Pro (G17S B1) (AURORA_BOREALIS))")
++
+     def test_no_bound_gpu_driver_fails(self):
+         rec = copy.deepcopy(M2_MAX)
+         rec["dirs"]["/sys/bus/platform/drivers/asahi"] = None
