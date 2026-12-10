@@ -1,0 +1,139 @@
+diff --git a/cli/omarchy_m_test/gpu_benchmark.py b/cli/omarchy_m_test/gpu_benchmark.py
+index ae140ba..bee3cbf 100644
+--- a/cli/omarchy_m_test/gpu_benchmark.py
++++ b/cli/omarchy_m_test/gpu_benchmark.py
+@@ -17,6 +17,7 @@ from .machine import NotAppleSilicon, identify
+ 
+ SUITE=1
+ NAMESPACE='omarchy-m-test-gpu-benchmark'
++NATIVE_DRIVER_IDS=(26,35)  # VK_DRIVER_ID_MESA_HONEYKRISP, VK_DRIVER_ID_AURORA_BOREALIS
+ WORKLOADS=('raster','texture','compute','copy','submit-single','submit-batched','bo-lifetime')
+ OPERATIONS={'raster':256,'texture':64,'compute':64,'copy':32,'submit-single':128,'submit-batched':128,'bo-lifetime':32}
+ QUERIES={'raster':16,'texture':16,'compute':8,'copy':32,'submit-single':128,'submit-batched':4,'bo-lifetime':32}
+@@ -65,7 +66,7 @@ def parse_run(text,workload,negative=False):
+         identity=value['identity'];metrics=value['result']
+         if not GPU_NAME.fullmatch(identity['device_name']) or not HASH.fullmatch(identity['source_sha256']):return failure
+         if not all(integer(identity.get(k)) for k in IDENTITY_INTS):return failure
+-        if identity['protocol']!=1 or identity['suite']!=SUITE or identity['vendor_id']!=0x10005 or identity['driver_id']!=26 or identity['device_type']!=1 or identity['api_version']<4202496:return failure
++        if identity['protocol']!=1 or identity['suite']!=SUITE or identity['vendor_id']!=0x10005 or identity['driver_id'] not in NATIVE_DRIVER_IDS or identity['device_type']!=1 or identity['api_version']<4202496:return failure
+         if not all(integer(metrics.get(k)) for k in RESULT_INTS):return failure
+         if metrics['operations']!=(OPERATIONS[workload]//QUERIES[workload] if negative else OPERATIONS[workload]):return failure
+         dimensions=(1920,1080) if workload in ('raster','texture') else (0,0)
+diff --git a/cli/omarchy_m_test/gpu_native/benchmark.c b/cli/omarchy_m_test/gpu_native/benchmark.c
+index 74ac86a..12fa6d0 100644
+--- a/cli/omarchy_m_test/gpu_native/benchmark.c
++++ b/cli/omarchy_m_test/gpu_native/benchmark.c
+@@ -21,9 +21,10 @@
+ #define H 1080u
+ #define T 1024u
+ #define MEMORY_LIMIT (64ull * 1024 * 1024)
+-/* VkDriverId registry value; older Vulkan 1.3 headers predate its enum name.
+- * Keep the same strict Honeykrisp admission without requiring newer headers. */
++/* VkDriverId registry values; older Vulkan 1.3 headers predate these enum names.
++ * Keep strict native Apple Silicon admission without requiring newer headers. */
+ #define BENCH_DRIVER_ID_MESA_HONEYKRISP ((VkDriverId)26)
++#define BENCH_DRIVER_ID_AURORA_BOREALIS ((VkDriverId)35)
+ static uint64_t live_bytes, peak_bytes, deadline;
+ static bool initialized;
+ static void die(const char *reason, int line) {
+@@ -199,7 +200,8 @@ static bool native_base(const VkPhysicalDeviceProperties *properties) {
+ static bool native_identity(const VkPhysicalDeviceProperties *properties,
+                             const VkPhysicalDeviceDriverProperties *driver) {
+   return native_base(properties) &&
+-         driver->driverID == BENCH_DRIVER_ID_MESA_HONEYKRISP;
++         (driver->driverID == BENCH_DRIVER_ID_MESA_HONEYKRISP ||
++          driver->driverID == BENCH_DRIVER_ID_AURORA_BOREALIS);
+ }
+ static void init(struct context *c) {
+   memset(c, 0, sizeof *c);
+@@ -871,6 +873,12 @@ static void self_test(void) {
+       .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+       .driverID = BENCH_DRIVER_ID_MESA_HONEYKRISP};
+   CHECK(native_identity(&properties, &driver));
++  driver.driverID = BENCH_DRIVER_ID_AURORA_BOREALIS;
++  CHECK(native_identity(&properties, &driver));
++  properties.vendorID = 0x106b;
++  CHECK(!native_identity(&properties, &driver));
++  properties.vendorID = VK_VENDOR_ID_MESA;
++  driver.driverID = BENCH_DRIVER_ID_MESA_HONEYKRISP;
+   properties.vendorID = 0x106b;
+   CHECK(!native_identity(&properties, &driver));
+   properties.vendorID = VK_VENDOR_ID_MESA;
+@@ -878,6 +886,9 @@ static void self_test(void) {
+   CHECK(!native_identity(&properties, &driver));
+   driver.driverID = VK_DRIVER_ID_MESA_LLVMPIPE;
+   CHECK(!native_identity(&properties, &driver));
++  driver.driverID = BENCH_DRIVER_ID_AURORA_BOREALIS;
++  properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
++  CHECK(!native_identity(&properties, &driver));
+   driver.driverID = BENCH_DRIVER_ID_MESA_HONEYKRISP;
+   properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
+   CHECK(!native_identity(&properties, &driver));
+diff --git a/cli/omarchy_m_test/gpu_native/launcher.py b/cli/omarchy_m_test/gpu_native/launcher.py
+index 84f34a6..3ea4fc8 100644
+--- a/cli/omarchy_m_test/gpu_native/launcher.py
++++ b/cli/omarchy_m_test/gpu_native/launcher.py
+@@ -20,6 +20,7 @@ import tempfile
+ import time
+ 
+ WORKLOADS = ("raster", "texture", "compute", "copy", "submit-single", "submit-batched", "bo-lifetime")
++NATIVE_DRIVER_IDS = (26, 35)  # VK_DRIVER_ID_MESA_HONEYKRISP, VK_DRIVER_ID_AURORA_BOREALIS
+ ROOT = Path(__file__).resolve().parent
+ LIMIT = 262144
+ NAME = re.compile(r"Apple (?:M[0-9]+(?: Pro| Max| Ultra)?|A[0-9]+(?: Pro)?) \([A-Z][A-Z0-9]+ [A-Z][0-9]+\)\Z")
+@@ -156,7 +157,7 @@ def run(workload,negative=False):
+     try:
+         records=[json.loads(line) for line in output.decode().splitlines()]
+         identity=next(x for x in records if x.get('kind')=='identity');result=next(x for x in records if x.get('kind')=='result')
+-        if not NAME.fullmatch(identity['device_name']) or identity['vendor_id']!=0x10005 or identity['driver_id']!=26 or identity['device_type']!=1 or identity['api_version']<4202496:raise ValueError('identity')
++        if not NAME.fullmatch(identity['device_name']) or identity['vendor_id']!=0x10005 or identity['driver_id'] not in NATIVE_DRIVER_IDS or identity['device_type']!=1 or identity['api_version']<4202496:raise ValueError('identity')
+         if identity['source_sha256']!=build['source_sha256'] or result['workload']!=workload:raise ValueError('version')
+         if not any(x['role']=='implementation' for x in drivers) or any(not x['system_provider'] for x in drivers):raise ValueError('provider')
+         expected=1 if negative else 0
+diff --git a/cli/tests/test_gpu_benchmark.py b/cli/tests/test_gpu_benchmark.py
+index 93b5b45..c7b35f4 100644
+--- a/cli/tests/test_gpu_benchmark.py
++++ b/cli/tests/test_gpu_benchmark.py
+@@ -20,11 +20,11 @@ GPU='Apple M3 Pro (G15S C1)'
+ HEALTH={'temperatures_mc':[45000],'cpu_frequency_khz':[1800000],'devfreq_hz':[618000000],
+         'ac':'online','memory_total_bytes':16*1024**3,'memory_available_bytes':12*1024**3}
+ 
+-def probe(work='compute',negative=False,timestamps=True):
++def probe(work='compute',negative=False,timestamps=True,driver_id=26):
+     """Invented protocol values, never labelled as recorded hardware evidence."""
+     result={'status':'pass','reason':'negative-control-detected' if negative else 'completed',
+       'identity':{'protocol':1,'suite':1,'device_name':GPU,'vendor_id':0x10005,'device_id':6030,'device_type':1,
+-        'driver_id':26,'api_version':4206592,'driver_version':1,'timestamp_bits':64 if timestamps else 0,
++        'driver_id':driver_id,'api_version':4206592,'driver_version':1,'timestamp_bits':64 if timestamps else 0,
+         'timestamp_period_ps':1000,'source_sha256':HASH},
+       'result':{'mismatches':1 if negative else 0,'width':1920 if work in ('raster','texture') else 0,
+         'height':1080 if work in ('raster','texture') else 0,
+@@ -81,13 +81,18 @@ class ProtocolTests(unittest.TestCase):
+         for mutate in mutations:
+             p=probe();mutate(p);self.assertEqual(gpu.parse_run(json.dumps(p),'compute')['status'],'fail')
+     def test_mesa_honeykrisp_native_identity_is_a_required_pair(self):
+-        self.assertEqual(gpu.parse_run(json.dumps(probe()),'compute')['status'],'pass')
++        self.assertEqual(gpu.parse_run(json.dumps(probe(driver_id=26)),'compute')['status'],'pass')
++        self.assertEqual(gpu.parse_run(json.dumps(probe(driver_id=35)),'compute')['status'],'pass')
+         # No PCI-vendor override or arbitrary Mesa/software/MoltenVK admission.
+         for update in ({'vendor_id':0x106b},{'vendor_id':0x1002},{'driver_id':14},
+-                       {'driver_id':13},{'device_type':4},{'device_type':2},{'device_type':3},{'api_version':4194304},
++                       {'driver_id':13},{'driver_id':25},{'driver_id':34},{'driver_id':36},
++                       {'device_type':4},{'device_type':2},{'device_type':3},{'api_version':4194304},
+                        {'device_name':'llvmpipe'},{'device_name':'Apple M1 translated'}):
+             p=probe();p['identity'].update(update)
+             self.assertEqual(gpu.parse_run(json.dumps(p),'compute')['status'],'fail',update)
++        for update in ({'vendor_id':0x106b},{'device_type':4},{'api_version':4194304},{'device_name':'llvmpipe'}):
++            p=probe(driver_id=35);p['identity'].update(update)
++            self.assertEqual(gpu.parse_run(json.dumps(p),'compute')['status'],'fail',update)
+ 
+     def test_unequal_dispatch_work_is_rejected(self):
+         p=probe('submit-batched');p['result']['operations']=4096
+@@ -213,4 +218,7 @@ class LauncherGuards(unittest.TestCase):
+     def test_source_tree_without_native_binary_never_starts_a_probe(self):
+         self.assertEqual(self.operation.run('compute'), {'status':'unsupported','reason':'helper-not-built'})
+ 
++    def test_launcher_allows_honeykrisp_and_borealis_driver_ids(self):
++        self.assertEqual(self.operation.NATIVE_DRIVER_IDS, (26, 35))
++
+ if __name__=='__main__':unittest.main()

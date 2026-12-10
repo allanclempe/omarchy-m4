@@ -500,6 +500,38 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
   - Removed `Include = /etc/pacman.d/omarchy-m5.conf` and `/etc/pacman.d/omarchy-m5.conf` (backed up in `/root/m5-external-repo-backup/`) and updated `IgnorePkg` to hold only the M5-specific packages official `[omarchy]` does not yet supersede (`aurora-sep`, `aurora-speaker-upgrade`, `hyprland-m5`, `libfprint-aurora`, `linux-aurora`, `m1n1-aurora`, `omarchy-aurora-firmware`, `omarchy-brightness-auto`, `speakerguardd-v2`, `uboot-aurora`, `wluma`).
   - Verified live upgrade strictly from official `[omarchy]` + `[core]` + `[extra]` + `[alarm]`: upgraded cleanly to `omarchy 4.6.1rc1-1`, `omarchy-settings 4.6.1rc1-1`, `chromium 159.0.8154.58-3`, and `yaru-icon-theme 27.04.0-3` with UKI + initramfs rebuilt cleanly and `pacman -Sup` returning `0` pending packages.
 
+### M5.15 Full-stack GPU performance audit, upstream kernel A/B, Borealis `gpu-benchmark` fix, and `G17S` `AGX_CAP_CDM_PURE_SSBO_WEAK` qualification (2026-12-10)
+
+- **Baseline on `m5pro14` (`7.3.0-17.v272-28-ARCH` + `mesa-aurora`/`vulkan-aurora 78d870ebcc3` + `m1n1-aurora 1.6.1.aurora25.v272-1`, AC, `performance`, `1620 MHz`):**
+  - Vulkan identity: `Apple M5 Pro (G17S B1)`, `vendor=0x10005`, `device=0x6050`, `api=1.4.363`, `driverID=35` (`VK_DRIVER_ID_AURORA_BOREALIS`), `activeComputeUnitCount=16`, `memTypeCount=2` (`0xf`, `0x7`; `DRM_ASAHI_BIND_CACHED` `flags=0x22` rejected with `-EINVAL`).
+  - Hardware ceilings are already reached in steady-state compute: GLES 3.2 compute hits `6.601 TFLOPS` / `272.52 GB/s` (Zink) vs `6.610 TFLOPS` / `271.58 GB/s` (native Gallium); `glmark2-es2-wayland --off-screen` (6 scenes) hits `5119` (Zink) vs `5050` (native Gallium); Vulkan `VK_KHR_cooperative_matrix` (`16×16×16` `matmad16`) hits `26.332 TFLOPS` (`f16→f32`, 99.2% of 26.54 TFLOPS peak), `26.343 TFLOPS` (`bf16→f32`), `52.291 TOPS` (`i8→i32`, 98.5%), and `21.131 TFLOPS` (`f16→f16`).
+  - Real bottlenecks on `v272-28` were submission/idle wake overhead (`LD_PRELOAD` ioctl trace showed `568–761 µs/submit` `DRM_IOCTL_SYNCOBJ_WAIT` overhead on `copy`/`compute`/`raster` and `vkmark Score: 13,745`), missing kernel `DRM_ASAHI_BIND_CACHED`, broken `omarchy-m-test --gpu-benchmark` on Borealis (`driverID=35`), and missing `AGX_CAP_CDM_PURE_SSBO_WEAK` (plus `AGX_CAP_PBE_QUEUED_BUFFER_COPY` in Dec 8 Mesa) on `G17S`.
+- **Upstream kernel A/B (`aurora-silicon/linux` `main` `1a6388e50`, `7.3.0-lab1a6388e5-0be4`, built on `mini` `b1210-112831-c834` with `CONFIG_ACPI`/`CONFIG_XEN` disabled for clean unpatched `bindgen`, booted via Mac Lab jobs `j1210-113959-6289`, `j1210-120424-6b59`, `j1210-120901-3231`):**
+  - Activates `DRM_ASAHI_BIND_CACHED` (`memTypeCount` `2 → 3`, adding pure `DEVICE_LOCAL` `memType[2]: flags=0x1` with zero `VM_BIND` errors; sustained working-set SSBO read reaches `315.3 GB/s` at `4 MiB` via SLC), `J714.idle_standby_us = Some(3500)`, host-only render kicks, `SCHED_FIFO` event retirement, and M5 `RtScheduler`.
+  - Measurable gains on `m5pro14` (`v272-28` + Dec 8 Mesa → `linux main` + Dec 8 Mesa → `linux main` + staged `aurora-wip c28826ce` + `G17S` patch):
+
+  | Workload | `v272-28` + `78d870eb` | `main` + `78d870eb` | `main` + `c28826ce` + `G17S` | Improvement |
+  | --- | --- | --- | --- | --- |
+  | `vkmark` headless (5 scenes) | `13,745` | `34,468` | **`35,585`** | **2.59× (+158.9%)** |
+  | `gpu-benchmark` `copy` (1 GiB, `submit_wait` / `gpu`) | `32.53` / `14.34 ms` | `15.23` / `9.56 ms` (5-rep med) | **`14.91` / `9.28 ms`** | **2.18× (-54.2% wall)** |
+  | `gpu-benchmark` `submit-batched` (`submit_wait`) | `4.71 ms` | `2.55 ms` (5-rep med) | **`2.41 ms`** (`2.37 ms` @ `idle=16`) | **1.98× (-49.5%)** |
+  | `gpu-benchmark` `compute` (`submit_wait` / `gpu`) | `14.99` / `8.90 ms` | `13.61` / `8.72 ms` (5-rep med) | **`12.30` / `6.62 ms`** (5-pair med) | **-18.0% wall / -25.6% GPU** |
+  | `gpu-benchmark` `raster` (`submit_wait` / `gpu`) | `19.39` / `8.20 ms` | `19.10` / `8.50 ms` (5-rep med) | **`17.55` / `8.29 ms`** | **-9.5% wall** |
+  | `gpu-benchmark` `submit-single` (`idle_off_delay_ms=2` → `16`) | `19.91 ms` | `18.35 → 16.43 ms` | `19.41 ms` (@ `idle=2`) | **-10.5% from `idle=16`** |
+
+- **Patch #1 — [`patches/omarchy-m-test-gpu-benchmark-borealis.patch`](patches/omarchy-m-test-gpu-benchmark-borealis.patch) (`omacom/omarchy-maclab` `37c284576dc7`):**
+  - Teaches `benchmark.c`, `launcher.py`, and `gpu_benchmark.py` to accept `VK_DRIVER_ID_AURORA_BOREALIS` (`35`) alongside `VK_DRIVER_ID_MESA_HONEYKRISP` (`26`), fixing both `J714s` and `J616c`.
+  - Verified: `985/985` `cli` unit tests (`0` fail, `5` skipped), `check_boundary.py` (`56` files), aarch64 `mini` build (`b1210-113832-7df7`), and live `m5pro14` end-to-end `gpu_benchmark.execute(RealHost(), block=1, seed=0, repetitions=5)` returning `status="pass"`, `schema_errors=[]`, `integer_document=True`, and `driver_id=35` (`j1210-120424-6b59`).
+- **Patch #2 — [`patches/mesa-g17s-cdm-pure-ssbo-weak.patch`](patches/mesa-g17s-cdm-pure-ssbo-weak.patch) (`aurora-silicon/mesa` `aurora-wip` `c28826ced2bd`):**
+  - Enables `AGX_CAP_CDM_PURE_SSBO_WEAK` on `G17S` (M5 Pro, matching merged `G17G` `#2259` and open `G17C` `#2245`) and extends `test-chip-caps.c` and `test-hk-cdm-barrier-stream.c` (`test_m5_indirect_refit_visibility` covering `G17S` 2-cluster deferred strong-flush upgrade).
+  - Verified: host `meson test --suite asahi` `285/287` OK (`0` fail, `2` skipped, including `asahi-agx-chip-caps` and `hk_cdm_barrier_stream`); live `m5pro14` staged aarch64 `libvulkan_asahi.so` (`c1d5dc0b7c724a84...`, `j1210-120424-6b59`, `j1210-120901-3231`):
+    - Cache-off (`MESA_SHADER_CACHE_DISABLE=true`) qualification: `13/13` PASS, `0` mismatches, `0` new kernel GPU faults (SSBO RAW `4 KiB`–`4 MiB`, WAW+WAR, atomics, SSBO→UBO, SSBO→indirect dispatch, SSBO→`R32UI` storage+sampled image, aliased-VA `vkBindBufferMemory`, SSBO→`vkCmdCopyBuffer`). Negative control `BRL_PERFTEST=nobarrier` produced `1,328` mismatches on `256KiB_x512`.
+    - Exact same-binary A/B (`Default` vs `BRL_PERFTEST=fullcdmbarrier`, median of 15 runs, `0` mismatches): `4KiB_x1024` `1.147 → 1.011 ms` (`-11.9%`, `-132.9 ns/barrier`), `16KiB_x1024` `1.166 → 1.029 ms` (`-11.7%`), `64KiB_x512` `0.674 → 0.602 ms` (`-10.7%`), `256KiB_x512` `0.811 → 0.750 ms` (`-7.5%`), `1MiB_x256` `0.692 → 0.659 ms` (`-4.8%`), `4MiB_x128` `2.142 → 2.123 ms` (`-0.9%`), `atomics_x64` `0.077 → 0.068 ms` (`-11.7%`).
+    - Interleaved 5-pair A/B on `gpu-benchmark-vulkan --workload compute`: `Default` won `5/5` pairs on GPU time (`6.685 → 6.624 ms` med) and cut `submit_wait` `13.035 → 12.296 ms` (`-5.7%`); `texture` (`3/3` pairs) was flat (`32.88` vs `33.01 ms`).
+- **Tooling & M4 Max cross-check:**
+  - Added read-only audit and benchmark script [`tools/j714s-gpu-bench.sh`](tools/j714s-gpu-bench.sh) with `29` offline unit tests in [`tools/tests/j714s-gpu-bench-test.sh`](tools/tests/j714s-gpu-bench-test.sh), verified read-only on live `m4-max-16` (`Apple M4 Max (G16C B1)`), where it also confirmed `omarchy-m-test`'s Borealis `driverID=35` bug and noted `omarchy-mlx 0.7.40-4` (`2026-11-10`, predating `G16S` direct matmul rows) running `bf16 NT 4096` at `6.64 TFLOPS` vs `f16 NT 4096` at `10.76–11.22 TFLOPS` (candidate for `G16C` / `G17S` `matmul_direct_select.h` calibration once updated to current `omarchy-mlx`).
+- Both patches are staged in this repo awaiting review and explicit go-ahead before opening upstream PRs (`omacom/omarchy-maclab` and `aurora-silicon/mesa`).
+
 ---
 
 ## 4. Open work for owning the M5 Pro build

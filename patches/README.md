@@ -24,6 +24,8 @@ Changes to other projects' repositories, kept here as plain `git diff` output so
 | `omarchy-mac-pkgs-m5-wait-for-display.patch` | omacom/omarchy-mac-pkgs | `a9934031fb0854be2f2081a9b18911760e3af7be` (main, 2026-12-06, "Wait only for the replayed input events before the passphrase prompt (#133)") | Extends `omarchy-mac/lib/wait-for-display` to wait for `/dev/dri/by-path/platform-display-subsystem-card` when `/proc/device-tree/display-subsystem` exists at the device-tree root (M5 / T6050 / J714s), alongside the existing `/proc/device-tree/soc/display-subsystem` → `platform-soc:display-subsystem-card` path, and adds regression tests in `omarchy-mac/test/display-test.sh`. Passes `.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`, `omarchy-mac/test/display-test.sh`, and `omarchy-mac/test/native-display-test.sh`; sent upstream as [omacom/omarchy-mac-pkgs#300](https://github.com/omacom/omarchy-mac-pkgs/pull/300) (OMS-80, JOURNEY-M5 M5.8, M5.10, M5.14) |
 | `mesa-hk-quiet-cached-bind-probe.patch` | aurora-silicon/mesa | `78d870ebcc3ee29bec87f5a45ef0ad8602f3e0ab` (`vulkan-aurora 20261208` build line off `aurora-wip`, 2026-12-08, "asahi: gate legacy G15 ZLS compression to single-sample single-layer depth") | Guards `hk_cached_binds_supported()` against `dev->is_virtio` (where `agx_virtio_bo_bind` enqueues asynchronously) and suppresses expected `EOPNOTSUPP`/`EINVAL` `DRM_IOCTL_ASAHI_VM_BIND failed` stderr spam on native DRM during the `DRM_ASAHI_BIND_READ \| DRM_ASAHI_BIND_CACHED` (`flags=0x22`) probe from open PR [aurora-silicon/mesa#1631](https://github.com/aurora-silicon/mesa/pull/1631) (PR head `ea47e1a49cef`, build commit `a903b1e094`) on kernels without `DRM_ASAHI_BIND_CACHED` (`v272-28`/`v272-29` predating `aurora-silicon/linux@75ba30cbbf`) or non-G17-PublishedRoots / non-G18 Macs / adopted VMs, while keeping real bind errors logged; verified forward/reverse `git apply --check`; posted as review suggestion on [aurora-silicon/mesa#1631](https://github.com/aurora-silicon/mesa/pull/1631#issuecomment-7568372373) (OMS-81, JOURNEY-M5 M5.11, M5.14) |
 | `omarchy-m-test-m5-gpu-opengl-ane.patch` | omacom/omarchy-maclab | `37c284576dc7073cbe9ec007105cc86269ca9a6a` (main, 2026-12-05, "detect: parse aurora multiline Core masks for GPU core count (#88)") | Fixes two M5 Pro (`J714s`, `T6050`) false negatives in `lab test`: teaches `gpu.opengl` (`cli/omarchy_m_test/hardware.py`) to accept anchored Zink wrapping an Apple Vulkan renderer (`^zink (?:Vulkan \d+\.\d+)?\(Apple `) while still rejecting Zink-over-`llvmpipe` and `llvmpipe`/`softpipe`, and teaches `ane.enabled` (`cli/omarchy_m_test/compute.py`) to match M5's `neural-processor` DT node and `508000000.neural-processor` platform device (`apple,t6050-ane`), plus end-to-end M5 `FakeMac` ANE and Zink-over-`llvmpipe` regression tests in `cli/tests/test_core_checks.py` and `cli/tests/test_compute.py`. Passes `cli/scripts/check_boundary.py` (`56` files), `109/109` in `test_core_checks.py` + `test_compute.py`, and the full standalone `cli` suite (`987` tests run, `0` failures, `5` skipped); verified forward/reverse `git apply --check`; `gpu.opengl` hunk sent upstream as [omacom/omarchy-maclab#97](https://github.com/omacom/omarchy-maclab/pull/97) (ANE `neural-processor` already covered by open [omacom/omarchy-maclab#96](https://github.com/omacom/omarchy-maclab/pull/96)) (OMS-82, JOURNEY-M5 M5.12, M5.14) |
+| `omarchy-m-test-gpu-benchmark-borealis.patch` | omacom/omarchy-maclab | `37c284576dc7073cbe9ec007105cc86269ca9a6a` (main, 2026-12-05, "detect: parse aurora multiline Core masks for GPU core count (#88)") | Fixes `omarchy-m-test --gpu-benchmark` (`gpu-benchmark-vulkan`) failing on every Aurora Borealis Mac (`driverID=35`, `VK_DRIVER_ID_AURORA_BOREALIS`, including M5 Pro `J714s` and M4 Max `J616c`) where `benchmark.c`, `launcher.py`, and `gpu_benchmark.py` hardcoded `driver_id == 26` (`VK_DRIVER_ID_MESA_HONEYKRISP`) even though `hardware.py` and `launcher.py:84` already support Borealis. Accepts both `26` and `35` in `benchmark.c` (`is_native_driver()`, incl. `self_test`), `launcher.py` (`NATIVE_DRIVER_IDS`), and `gpu_benchmark.py` (`NATIVE_DRIVER_IDS`), with regression tests in `cli/tests/test_gpu_benchmark.py`. Verified: `985/985` `cli` unit tests (`0` fail, `5` skipped), `check_boundary.py` (`56` files), `-Wall -Wextra -Werror` build + `--host-self-test`, aarch64 `lab_package` build (`b1210-113832-7df7`), and live `m5pro14` end-to-end `gpu_benchmark.execute()` (`repetitions=5`, `status="pass"`, `schema_errors=[]`, `driver_id=35`, `j1210-120424-6b59`); forward/reverse `git apply --check`. Not yet sent upstream (OMS-86, JOURNEY-M5 M5.15) |
+| `mesa-g17s-cdm-pure-ssbo-weak.patch` | aurora-silicon/mesa | `c28826ced2bdc2d00211ac67a4c2f8d1c4bc8fda` (`aurora-wip`, 2026-12-10, after `G17G` PR `#2259`) | Enables `AGX_CAP_CDM_PURE_SSBO_WEAK` on `G17S` (M5 Pro, 2-cluster `T6050`) in `src/asahi/lib/agx_chip_caps.h`, `src/asahi/lib/tests/test-chip-caps.c`, `src/asahi/vulkan/hk_barrier.c`, and extends `test_m5_indirect_refit_visibility()` in `src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c` for `G17S` (2 clusters) alongside `G17C` (4 clusters), so pure compute-stream SSBO dependencies retain the weak `0x60000160` CDM ordering record while deferring strong visibility flushes to image, texel-buffer, indirect, transfer, meta, VA-alias, and stream-end consumers. Verified: `meson test --suite asahi` `285/287` OK (`0` fail, `2` skipped, including `asahi-agx-chip-caps` and `hk_cdm_barrier_stream`); live `m5pro14` (`7.3.0-lab1a6388e5-0be4`, `j1210-120424-6b59`, `j1210-120901-3231`) cache-off qualification `13/13 PASS` (`0` mismatches across SSBO RAW/WAW/WAR, atomics, UBO, indirect, storage/sampled image, VA alias, transfer; `0` GPU faults; `BRL_PERFTEST=nobarrier` negative control `1,328` mismatches on `256KiB_x512`); exact same-binary A/B saves `-11.9%` (`-120` to `-143 ns/barrier`) on SSBO/atomic chains and wins `5/5` interleaved pairs on `gpu-benchmark-vulkan --workload compute`; forward/reverse `git apply --check`. Not yet sent upstream (OMS-86, JOURNEY-M5 M5.15) |
 
 ## omarchy-mac-boot-aurora.patch
 
@@ -295,3 +297,52 @@ cd cli && python3 -m unittest discover -s tests -t .
 ```
 
 To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 37c284576dc7073cbe9ec007105cc86269ca9a6a HEAD > patches/omarchy-m-test-m5-gpu-opengl-ane.patch`.
+
+## omarchy-m-test-gpu-benchmark-borealis.patch
+
+`omarchy-m-test --gpu-benchmark` (`gpu-benchmark-vulkan`) failed immediately (`failure at 239: matches == 1`) on every Apple Silicon Mac shipping Aurora's Borealis Vulkan driver (`vulkan-aurora`, `driverID = 35` = `VK_DRIVER_ID_AURORA_BOREALIS`), including the M5 Pro (`J714s`) and M4 Max (`J616c`). Both `cli/omarchy_m_test/hardware.py` and `cli/omarchy_m_test/gpu_native/launcher.py` (`libvulkan_borealis.so`) already recognized Borealis, and the benchmark JSON schemas already accepted any integer `driver_id`, but three remaining checks hardcoded `26` (`VK_DRIVER_ID_MESA_HONEYKRISP`): `cli/omarchy_m_test/gpu_native/benchmark.c`, `launcher.py`, and `gpu_benchmark.py`.
+
+The patch adds `BENCH_DRIVER_ID_AURORA_BOREALIS ((VkDriverId)35)` alongside `BENCH_DRIVER_ID_MESA_HONEYKRISP ((VkDriverId)26)` via `is_native_driver()` in `benchmark.c` (and updates `self_test()`), introduces `NATIVE_DRIVER_IDS = (26, 35)` in `launcher.py` and `gpu_benchmark.py`, and extends `cli/tests/test_gpu_benchmark.py` to test both Honeykrisp (`26`) and Borealis (`35`) while rejecting non-native IDs (e.g. `13`).
+
+Verified:
+- `python3 cli/scripts/check_boundary.py` (`host boundary ok (56 files)`).
+- `PYTHONPATH=cli python3 -m unittest discover -s cli/tests -v`: `985` tests OK (`0` fail, `5` skipped).
+- Native aarch64 build on `mini` (`b1210-113832-7df7`, `-std=c11 -O2 -g -Wall -Wextra -Werror`, `--host-self-test` OK).
+- Live `m5pro14` (`Apple M5 Pro (G17S B1)`, `driver_id=35`, `j1210-120424-6b59`): direct run of all 7 workloads (`0` mismatches) + `--negative-control` (`1` mismatch), and full `gpu_benchmark.execute(RealHost(), block=1, seed=0, repetitions=5)` returning `status="pass"`, `schema_errors=[]`, and `integer_document=True`.
+
+Apply and test against `omacom/omarchy-maclab` (`main`):
+
+```
+git clone https://github.com/omacom/omarchy-maclab && cd omarchy-maclab
+git checkout 37c284576dc7073cbe9ec007105cc86269ca9a6a
+git apply /path/to/omarchy-m4/patches/omarchy-m-test-gpu-benchmark-borealis.patch
+python3 cli/scripts/check_boundary.py
+PYTHONPATH=cli python3 -m unittest discover -s cli/tests -v
+```
+
+To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 37c284576dc7073cbe9ec007105cc86269ca9a6a HEAD > patches/omarchy-m-test-gpu-benchmark-borealis.patch`.
+
+## mesa-g17s-cdm-pure-ssbo-weak.patch
+
+On `aurora-silicon/mesa` (`aurora-wip` `c28826ced2bd`), `AGX_CAP_CDM_PURE_SSBO_WEAK` was enabled on `G15S`, `G16G`, `G17P`, and `G17G` (PR `#2259`, with `G17C` open in PR `#2245`), leaving `G17S` (M5 Pro, 2-cluster `T6050`) emitting a full strong CDM visibility flush (`0xfffff`) on every pure compute-stream SSBO barrier.
+
+The patch sets `AGX_CAP_CDM_PURE_SSBO_WEAK` on `G17S` in `src/asahi/lib/agx_chip_caps.h`, updates `test_cdm_pure_ssbo_weak()` in `src/asahi/lib/tests/test-chip-caps.c` and the hardware-verified comment in `src/asahi/vulkan/hk_barrier.c`, and extends `test_m5_indirect_refit_visibility()` in `src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c` to cover `G17S` (`2` clusters, asserting deferred strong flush and in-place upgrade via `hk_agx3_prepare_cdm_dispatch_ex(..., needs_flush=true, false)`) alongside `G17C` (`4` clusters).
+
+Verified:
+- Host `meson test --suite asahi`: `285/287` OK, `0` fail, `2` skipped (including `asahi-agx-chip-caps` and `hk_cdm_barrier_stream`).
+- Live `m5pro14` (`Apple M5 Pro (G17S B1)`, `7.3.0-lab1a6388e5-0be4`, `j1210-120424-6b59`, `j1210-120901-3231`) with staged aarch64 `libvulkan_asahi.so` (`c1d5dc0b7c724a84...`):
+  - Cache-off (`MESA_SHADER_CACHE_DISABLE=true`) qualification: `13/13` PASS, `0` mismatches, `0` new kernel GPU faults across SSBO RAW ping-pong (`4 KiB`–`4 MiB`), WAW+WAR (`256 KiB`), cross-WG atomics (`256` bins × `32`), SSBO→UBO (`64` steps), SSBO→indirect dispatch (`32` steps), SSBO→`R32UI` storage+sampled image (`256×256`), aliased-VA `vkBindBufferMemory` (`256 KiB` × `64`), and SSBO→`vkCmdCopyBuffer` transfer (`4 MiB`).
+  - Negative control (`BRL_PERFTEST=nobarrier`): `1,328` mismatches on `256KiB_x512`, confirming two-cluster hardware dependency.
+  - Exact same-binary A/B (`Default` vs `BRL_PERFTEST=fullcdmbarrier`, median of 15 runs, `0` mismatches): `4KiB_x1024` `1.147 → 1.011 ms` (`-11.9%`, `-132.9 ns/barrier`), `16KiB_x1024` `1.166 → 1.029 ms` (`-11.7%`), `64KiB_x512` `0.674 → 0.602 ms` (`-10.7%`), `256KiB_x512` `0.811 → 0.750 ms` (`-7.5%`), `1MiB_x256` `0.692 → 0.659 ms` (`-4.8%`), `4MiB_x128` `2.142 → 2.123 ms` (`-0.9%`), `atomics_x64` `0.077 → 0.068 ms` (`-11.7%`).
+  - Interleaved `5/5` A/B on `gpu-benchmark-vulkan --workload compute`: median GPU `6.685 → 6.624 ms`, `submit_wait` `13.035 → 12.296 ms` (`-5.7%`); `vkmark` headless `35,585`.
+
+Apply and test against `aurora-silicon/mesa` (`aurora-wip`):
+
+```
+git clone https://github.com/aurora-silicon/mesa && cd mesa
+git checkout c28826ced2bdc2d00211ac67a4c2f8d1c4bc8fda
+git apply /path/to/omarchy-m4/patches/mesa-g17s-cdm-pure-ssbo-weak.patch
+meson test -C build --suite asahi --print-errorlogs
+```
+
+To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff c28826ced2bdc2d00211ac67a4c2f8d1c4bc8fda HEAD > patches/mesa-g17s-cdm-pure-ssbo-weak.patch`.

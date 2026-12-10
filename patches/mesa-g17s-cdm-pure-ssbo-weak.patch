@@ -1,0 +1,139 @@
+diff --git a/src/asahi/lib/agx_chip_caps.h b/src/asahi/lib/agx_chip_caps.h
+index 371cc299..df2af726 100644
+--- a/src/asahi/lib/agx_chip_caps.h
++++ b/src/asahi/lib/agx_chip_caps.h
+@@ -73,8 +73,8 @@ enum agx_chip_cap {
+     * writes, no open graphics/transfer/AS work) stay coherent under the weak
+     * 0x60000160 CDM ordering record while deferring strong visibility flushes
+     * to image, texel-buffer, indirect, transfer, meta, VA-alias, and
+-    * stream-end consumers. Hardware-verified on G17P, G16G, G15S, and G17G;
+-    * other chips emit a strong flush immediately until qualified. */
++    * stream-end consumers. Hardware-verified on G17P, G16G, G15S, G17G, and
++    * G17S; other chips emit a strong flush immediately until qualified. */
+    AGX_CAP_CDM_PURE_SSBO_WEAK = 1u << 10,
+ };
+ 
+@@ -134,7 +134,10 @@ enum agx_chip_cap {
+      AGX_CAPS_M5 | AGX_CAP_PBE_QUEUED_BUFFER_COPY |                            \
+         AGX_CAP_CDM_PURE_SSBO_WEAK,                                            \
+      __VA_ARGS__)                                                              \
+-   X(G17S, AGX_CAPS_M5 | AGX_CAP_PBE_QUEUED_BUFFER_COPY, __VA_ARGS__)          \
++   X(G17S,                                                                     \
++     AGX_CAPS_M5 | AGX_CAP_PBE_QUEUED_BUFFER_COPY |                            \
++        AGX_CAP_CDM_PURE_SSBO_WEAK,                                            \
++     __VA_ARGS__)                                                              \
+    X(G17C, AGX_CAPS_M5 | AGX_CAP_PBE_QUEUED_BUFFER_COPY, __VA_ARGS__)          \
+    X(G17D, AGX_CAPS_M5, __VA_ARGS__)                                           \
+    X(G18G, AGX_CAP_ZLS_FULL_RENDER_BOUNDS | AGX_CAP_NATIVE_MIXED_EPILOG,       \
+diff --git a/src/asahi/lib/tests/test-chip-caps.c b/src/asahi/lib/tests/test-chip-caps.c
+index 6a3e0a5c..d67e1a32 100644
+--- a/src/asahi/lib/tests/test-chip-caps.c
++++ b/src/asahi/lib/tests/test-chip-caps.c
+@@ -247,9 +247,10 @@ test_cdm_batched_indirect(void)
+    }
+ }
+ 
+-/* AGX_CAP_CDM_PURE_SSBO_WEAK is enabled on G15S, G16G, G17P, and G17G where
+- * pure compute-stream SSBO dependencies have been hardware-qualified under the
+- * weak 0x60000160 ordering record; other chips stay off until verified. */
++/* AGX_CAP_CDM_PURE_SSBO_WEAK is enabled on G15S, G16G, G17P, G17G, and G17S
++ * where pure compute-stream SSBO dependencies have been hardware-qualified
++ * under the weak 0x60000160 ordering record; other chips stay off until
++ * verified. */
+ static void
+ test_cdm_pure_ssbo_weak(void)
+ {
+@@ -257,7 +258,8 @@ test_cdm_pure_ssbo_weak(void)
+       const enum agx_chip c = (enum agx_chip)i;
+       CHECK_CHIP(agx_chip_has_cap(c, AGX_CAP_CDM_PURE_SSBO_WEAK) ==
+                     (c == AGX_CHIP_G15S || c == AGX_CHIP_G16G ||
+-                     c == AGX_CHIP_G17P || c == AGX_CHIP_G17G),
++                     c == AGX_CHIP_G17P || c == AGX_CHIP_G17G ||
++                     c == AGX_CHIP_G17S),
+                  c);
+    }
+ }
+diff --git a/src/asahi/vulkan/hk_barrier.c b/src/asahi/vulkan/hk_barrier.c
+index 359c8d3b..35ad7446 100644
+--- a/src/asahi/vulkan/hk_barrier.c
++++ b/src/asahi/vulkan/hk_barrier.c
+@@ -464,8 +464,8 @@ hk_dependency_is_compute_stream_ssbo(const VkDependencyInfo *dep)
+       VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR |
+       VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+    /* Hardware-verified on chips with AGX_CAP_CDM_PURE_SSBO_WEAK (G17P, G16G
+-    * including AGX_QUIRK_NATIVE_PREAMBLE, 2-cluster G15S, and G17G): same-VA
+-    * compute
++    * including AGX_QUIRK_NATIVE_PREAMBLE, 2-cluster G15S, G17G, and G17S):
++    * same-VA compute
+     * SSBO writes/atomics are coherent with subsequent SSBO reads/atomics and
+     * UBO reads (both main-program and native CProg preamble loads via
+     * agx_dev_native_compute_preamble()) under the weak 0x60000160 CDM ordering
+diff --git a/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c b/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c
+index 1ee0dfce..162bd67d 100644
+--- a/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c
++++ b/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c
+@@ -1152,27 +1152,47 @@ test_agx3_war_and_layout_barrier_flushes(void)
+ static void
+ test_m5_indirect_refit_visibility(void)
+ {
+-   struct fixture f;
+-   fixture_init(&f, AGX_CHIP_G17C, 17, 0);
+-   f.cmd.vk.base.type = VK_OBJECT_TYPE_COMMAND_BUFFER;
+-   list_inithead(&f.cmd.control_streams);
+-   f.dev.dev.params.num_clusters_total = 4;
+-   f.cs.stats.cmds = 1;
+-   f.cs.current = f.stream + AGX3_CDM_BARRIER_SIZE;
+-   f.cs.weak_barrier_end = f.cs.current;
++   static const struct {
++      enum agx_chip chip;
++      unsigned clusters;
++   } chips[] = {
++      {AGX_CHIP_G17S, 2},
++      {AGX_CHIP_G17C, 4},
++   };
+ 
+-   hk_CmdPipelineBarrier2(hk_cmd_buffer_to_handle(&f.cmd),
+-                          hk_m5_update_barrier_info());
++   for (unsigned i = 0; i < ARRAY_SIZE(chips); ++i) {
++      struct fixture f;
++      fixture_init(&f, chips[i].chip, 17, 0);
++      f.cmd.vk.base.type = VK_OBJECT_TYPE_COMMAND_BUFFER;
++      list_inithead(&f.cmd.control_streams);
++      f.dev.dev.params.num_clusters_total = chips[i].clusters;
++      f.cs.stats.cmds = 1;
++      f.cs.current = f.stream + AGX3_CDM_BARRIER_SIZE;
++      f.cs.weak_barrier_end = f.cs.current;
++
++      hk_CmdPipelineBarrier2(hk_cmd_buffer_to_handle(&f.cmd),
++                             hk_m5_update_barrier_info());
++
++      if (agx_chip_has_cap(chips[i].chip, AGX_CAP_CDM_PURE_SSBO_WEAK)) {
++         /* On M5 chips with AGX_CAP_CDM_PURE_SSBO_WEAK, the pure compute
++          * barrier defers the visibility flush until the indirect refit
++          * dispatch calls hk_agx3_prepare_cdm_dispatch_ex(...,
++          * needs_flush=true, ...), which upgrades the barrier word in place
++          * before the indirect grid fetch. */
++         assert(f.cs.pending_ssbo_barrier_end == f.cs.current);
++         assert(f.cs.pending_ssbo_image_flush);
++         hk_agx3_prepare_cdm_dispatch_ex(&f.cmd, &f.cs, true, false);
++      }
+ 
+-   uint8_t flush[AGX3_CDM_BARRIER_SIZE];
+-   assert(hk_cdm_pack_visibility_flush(&f.dev, false, flush));
+-   assert(f.cs.stats.flushes == 1 && f.cs.strong_flush_end == f.cs.current);
+-   assert(f.cs.current == f.stream + sizeof(flush));
+-   assert(memcmp(f.stream, flush, sizeof(flush)) == 0);
+-   fixture_fini(&f);
++      uint8_t flush[AGX3_CDM_BARRIER_SIZE];
++      assert(hk_cdm_pack_visibility_flush(&f.dev, false, flush));
++      assert(f.cs.stats.flushes == 1 && f.cs.strong_flush_end == f.cs.current);
++      assert(f.cs.current == f.stream + sizeof(flush));
++      assert(memcmp(f.stream, flush, sizeof(flush)) == 0);
++      fixture_fini(&f);
++   }
+ }
+ 
+-
+ static struct hk_cs *
+ alloc_g18g_cdm_cs(struct hk_cmd_buffer *cmd, uint8_t *buf, size_t cap,
+                   size_t used, uint32_t cmds)
