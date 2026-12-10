@@ -76,8 +76,8 @@ row below. A task whose fix lives only on the Mac isn't done.
 - `tools/j714s-gpu-bench.sh` is a read-only Apple Silicon (M5 Pro `J714s` / M4 Max `J616c`) GPU
   performance audit and optional live Vulkan microbenchmark helper (sysfs telemetry, Borealis
   `driverID=35` and `DRM_ASAHI_BIND_CACHED` pure `DEVICE_LOCAL` detection, `omarchy-m-test`
-  `gpu-benchmark` Borealis readiness, plus `--run-bench` / `--ab-weak-barrier` SSBO barrier chains
-  and `--with-vkmark`). Offline tests: `tools/tests/j714s-gpu-bench-test.sh` (29 cases).
+  `gpu-benchmark` Borealis readiness, plus `--run-bench` / `--ab-weak-barrier` SSBO and atomic
+  barrier chains and `--with-vkmark`). Offline tests: `tools/tests/j714s-gpu-bench-test.sh`.
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and

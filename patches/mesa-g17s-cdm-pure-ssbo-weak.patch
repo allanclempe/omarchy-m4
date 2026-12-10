@@ -69,10 +69,10 @@ index 359c8d3b..35ad7446 100644
      * UBO reads (both main-program and native CProg preamble loads via
      * agx_dev_native_compute_preamble()) under the weak 0x60000160 CDM ordering
 diff --git a/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c b/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c
-index 1ee0dfce..162bd67d 100644
+index 1ee0dfce..d0ca34d3 100644
 --- a/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c
 +++ b/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c
-@@ -1152,27 +1152,47 @@ test_agx3_war_and_layout_barrier_flushes(void)
+@@ -1152,24 +1152,48 @@ test_agx3_war_and_layout_barrier_flushes(void)
  static void
  test_m5_indirect_refit_visibility(void)
  {
@@ -113,9 +113,12 @@ index 1ee0dfce..162bd67d 100644
 +          * dispatch calls hk_agx3_prepare_cdm_dispatch_ex(...,
 +          * needs_flush=true, ...), which upgrades the barrier word in place
 +          * before the indirect grid fetch. */
++         assert(f.cs.stats.flushes == 0 && f.cs.strong_flush_end == NULL);
 +         assert(f.cs.pending_ssbo_barrier_end == f.cs.current);
 +         assert(f.cs.pending_ssbo_image_flush);
 +         hk_agx3_prepare_cdm_dispatch_ex(&f.cmd, &f.cs, true, false);
++         assert(f.cs.pending_ssbo_barrier_end == NULL);
++         assert(!f.cs.pending_ssbo_image_flush);
 +      }
  
 -   uint8_t flush[AGX3_CDM_BARRIER_SIZE];
@@ -133,7 +136,4 @@ index 1ee0dfce..162bd67d 100644
 +   }
  }
  
--
- static struct hk_cs *
- alloc_g18g_cdm_cs(struct hk_cmd_buffer *cmd, uint8_t *buf, size_t cap,
-                   size_t used, uint32_t cmds)
+ 
