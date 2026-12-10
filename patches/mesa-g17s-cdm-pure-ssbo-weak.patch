@@ -1,5 +1,5 @@
 diff --git a/src/asahi/lib/agx_chip_caps.h b/src/asahi/lib/agx_chip_caps.h
-index 6d19775b..70a92560 100644
+index 59045ec532b..6340d7e3ffe 100644
 --- a/src/asahi/lib/agx_chip_caps.h
 +++ b/src/asahi/lib/agx_chip_caps.h
 @@ -73,8 +73,8 @@ enum agx_chip_cap {
@@ -11,9 +11,9 @@ index 6d19775b..70a92560 100644
 +    * stream-end consumers. Hardware-verified on G17P, G16G, G15S, G17G, and
 +    * G17S; other chips emit a strong flush immediately until qualified. */
     AGX_CAP_CDM_PURE_SSBO_WEAK = 1u << 10,
- };
  
-@@ -134,7 +134,10 @@ enum agx_chip_cap {
+    /* Clean render passes ordered after an earlier clean render in the same
+@@ -142,7 +142,10 @@ enum agx_chip_cap {
       AGX_CAPS_M5 | AGX_CAP_PBE_QUEUED_BUFFER_COPY |                            \
          AGX_CAP_CDM_PURE_SSBO_WEAK,                                            \
       __VA_ARGS__)                                                              \
@@ -22,14 +22,14 @@ index 6d19775b..70a92560 100644
 +     AGX_CAPS_M5 | AGX_CAP_PBE_QUEUED_BUFFER_COPY |                            \
 +        AGX_CAP_CDM_PURE_SSBO_WEAK,                                            \
 +     __VA_ARGS__)                                                              \
-    X(G17C, AGX_CAPS_M5 | AGX_CAP_PBE_QUEUED_BUFFER_COPY, __VA_ARGS__)          \
-    X(G17D, AGX_CAPS_M5, __VA_ARGS__)                                           \
-    X(G18G,                                                                     \
+    X(G17C,                                                                     \
+      AGX_CAPS_M5 | AGX_CAP_PBE_QUEUED_BUFFER_COPY |                            \
+         AGX_CAP_VDM_USC_INVAL_ELIDE,                                           \
 diff --git a/src/asahi/lib/tests/test-chip-caps.c b/src/asahi/lib/tests/test-chip-caps.c
-index 412711fc..8f7580a3 100644
+index a54956363a8..6c599ea3582 100644
 --- a/src/asahi/lib/tests/test-chip-caps.c
 +++ b/src/asahi/lib/tests/test-chip-caps.c
-@@ -247,9 +247,10 @@ test_cdm_batched_indirect(void)
+@@ -249,9 +249,10 @@ test_cdm_batched_indirect(void)
     }
  }
  
@@ -43,7 +43,7 @@ index 412711fc..8f7580a3 100644
  static void
  test_cdm_pure_ssbo_weak(void)
  {
-@@ -257,7 +258,8 @@ test_cdm_pure_ssbo_weak(void)
+@@ -259,7 +260,8 @@ test_cdm_pure_ssbo_weak(void)
        const enum agx_chip c = (enum agx_chip)i;
        CHECK_CHIP(agx_chip_has_cap(c, AGX_CAP_CDM_PURE_SSBO_WEAK) ==
                      (c == AGX_CHIP_G15S || c == AGX_CHIP_G16G ||
@@ -54,7 +54,7 @@ index 412711fc..8f7580a3 100644
     }
  }
 diff --git a/src/asahi/vulkan/hk_barrier.c b/src/asahi/vulkan/hk_barrier.c
-index 359c8d3b..35ad7446 100644
+index 359c8d3b650..35ad7446f47 100644
 --- a/src/asahi/vulkan/hk_barrier.c
 +++ b/src/asahi/vulkan/hk_barrier.c
 @@ -464,8 +464,8 @@ hk_dependency_is_compute_stream_ssbo(const VkDependencyInfo *dep)
@@ -69,7 +69,7 @@ index 359c8d3b..35ad7446 100644
      * UBO reads (both main-program and native CProg preamble loads via
      * agx_dev_native_compute_preamble()) under the weak 0x60000160 CDM ordering
 diff --git a/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c b/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c
-index 1ee0dfce..d0ca34d3 100644
+index 1ee0dfcee32..d0ca34d34c9 100644
 --- a/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c
 +++ b/src/asahi/vulkan/tests/test-hk-cdm-barrier-stream.c
 @@ -1152,24 +1152,48 @@ test_agx3_war_and_layout_barrier_flushes(void)
