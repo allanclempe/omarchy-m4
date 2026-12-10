@@ -196,3 +196,26 @@ python3 -I tools/asahi/run-host-tests.py --only t6041-sleep-apcie-auto
 ```
 
 To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 403bd959de3818734301c445d1b524a853caa348 HEAD > patches/linux-t6041-sleep-wake-auto-apcie.patch`.
+
+## linux-t6041-opaque-x-restart.patch
+
+On macOS 27.2 (`26B123`) firmware, T6041 internal panels (`apple,t6041-dcp` on J614c and J616c) send the A352 opaque-X property (`0x4f`) once at boot (`apple-dcp 402e00000.dcp: opaque X property 0x4f set`), restoring `XR24`/`XB24` on the primary plane (`aurora-silicon/linux#4715`). On DPMS off/on, s2idle, or sleep wake, T6041 stops the internal DCP through `dcp_t6041_stop_dev()` and restarts it through `dcp_t6041_start_internal_hw()`, powering DISP0 off and warm-restarting RTKit. Unlike `dcp_s2r_warm_restart()` and `dcp_s2r_light_running()`, neither `dcp_t6041_start_internal_hw()` nor `dcp_t6041_stop_dev()`'s power-on unwind called `iomfb_opaque_x_restarted(dcp)`, leaving `dcp->iomfb.opaque_x_state` stuck at `IOMFB_OPAQUE_X_READY` so `0x4f` was never re-sent for the rest of the boot.
+
+The patch fixes this in `drivers/gpu/drm/apple/dcp.c` and adds a KUnit regression test in `drivers/gpu/drm/apple/dcp_t6041_wake_test.c`:
+
+- Calls `iomfb_opaque_x_restarted(dcp)` alongside `iomfb_v27_idle_cache_reset(dcp)` in `dcp_t6041_start_internal_hw()` (covering warm DPMS/s2idle/sleep restarts and cold hibernation restore before presentation is unpaused).
+- Calls `iomfb_opaque_x_restarted(dcp)` in `dcp_t6041_stop_dev()`'s `err_unwind` when `!external && powered_off`, before `iomfb_pause_presentation(dcp, false)` and `dcp_t6041_display_poweron(dcp)`.
+- Adds `dcp_t6041_start_internal_hw_resets_opaque_x` to `apple-dcp-t6041-wake` verifying `READY -> WAITING` on a firmware 27.2 panel while leaving non-panel and non-v27 pipes untouched.
+
+Sent upstream as [aurora-silicon/linux#5580](https://github.com/aurora-silicon/linux/pull/5580) (`0d48d02a9a86`). Verified at exact head `0d48d02a9a86` via KUnit `dcp-display` (`455 passed, 1 skipped, 0 failed`; `apple-dcp-t6041-wake` `6/6`) and live on J616c (`linux-aurora 7.3.0.aurora13oms95-1`, `7.3.0-13oms95-1-ARCH`, sha256 `3e082492299eb8cad821243fffb14318b610d2b85adf20ef4a95dd0fd52b4721`): `opaque X property 0x4f set` logged at boot (`0.890s`) and after 2/2 consecutive DPMS off/on cycles (`37.990s`, `52.275s`) with no `refused` and 0 failed units (JOURNEY 9.119). Apply and test against `aurora-silicon/linux` (`main`):
+
+```
+git clone https://github.com/aurora-silicon/linux && cd linux
+git checkout 9339a405c7e7e1f495aad7a4927be324c026b8fd
+git am /path/to/omarchy-m4/patches/linux-t6041-opaque-x-restart.patch
+./tools/testing/kunit/kunit.py run --arch=arm64 --make_options LLVM=1 \
+  --kunitconfig=drivers/gpu/drm/apple/tests/display.kunitconfig \
+  --build_dir=.kunit-dcp-display
+```
+
+To change it, apply it to a branch at `9339a405c7e7e1f495aad7a4927be324c026b8fd`, commit there, and regenerate it with `git format-patch -1 --stdout > patches/linux-t6041-opaque-x-restart.patch`.
