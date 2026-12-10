@@ -414,9 +414,10 @@ assert_contains "missing-dt fails fw_ispane" "FAIL  fw_ispane" "$out"
 echo "-- Case 11: --probe-frames offline tests (textured, flat wall, ffmpeg error)"
 cat > "$bin_dir/ffmpeg-textured" <<'EOF'
 #!/usr/bin/env python3
-import sys
+import sys, time
 W, H = 1920, 1080
-# Two frames with checkerboard high-frequency detail + slight frame delta + neutral UV
+# Simulate cold ISP / ffmpeg startup delay before frame 1, then 30 fps pacing
+time.sleep(0.35)
 row_a = bytes(([100, 160] * (W // 2)))
 row_b = bytes(([160, 100] * (W // 2)))
 y0 = (row_a + row_b) * (H // 2)
@@ -424,7 +425,12 @@ row_a1 = bytes(([102, 160] * (W // 2)))
 row_b1 = bytes(([160, 102] * (W // 2)))
 y1 = (row_a1 + row_b1) * (H // 2)
 uv = bytes([128] * (W * H // 2))
-sys.stdout.buffer.write(y0 + uv + y1 + uv)
+frames = [y0 + uv, y1 + uv, y0 + uv, y1 + uv]
+for idx, frame in enumerate(frames):
+    if idx > 0:
+        time.sleep(0.033)
+    sys.stdout.buffer.write(frame)
+    sys.stdout.buffer.flush()
 EOF
 cat > "$bin_dir/ffmpeg-flat" <<'EOF'
 #!/usr/bin/env python3
@@ -449,6 +455,9 @@ out=$(FFMPEG_CMD="$bin_dir/ffmpeg-textured" \
 assert_eq "probe-frames textured exit 0" "0" "$rc"
 assert_contains "probe-frames pass" "PASS  frame_probe" "$out"
 assert_contains "probe-frames has fps" "fps=" "$out"
+probe_fps=$(awk '/PASS[[:space:]]+frame_probe/{for(i=1;i<=NF;i++) if($i ~ /^fps=/){sub(/^fps=/,"",$i); print $i}}' <<< "$out")
+fps_ok=$(python3 -c "import sys; f=float(sys.argv[1]); print('yes' if 15.0 <= f <= 45.0 else f'no({f})')" "$probe_fps")
+assert_eq "probe-frames fps excludes startup delay" "yes" "$fps_ok"
 assert_contains "probe-frames has sharp_lap" "sharp_lap=" "$out"
 assert_contains "probe-frames has hf62_100" "hf62_100=" "$out"
 assert_contains "probe-frames has corner rgb" "bl_rg=" "$out"

@@ -522,28 +522,49 @@ import math, subprocess, sys, time
 dev, ffmpeg = sys.argv[1], sys.argv[2]
 W, H = 1920, 1080
 FSIZE = W * H * 3 // 2
-t0 = time.monotonic()
-cp = subprocess.run(
+proc = subprocess.Popen(
     ["timeout", "20", ffmpeg, "-v", "error", "-nostdin", "-f", "v4l2",
      "-video_size", f"{W}x{H}", "-input_format", "nv12",
      "-i", dev, "-frames:v", "30", "-pix_fmt", "nv12",
      "-f", "rawvideo", "-"],
-    capture_output=True
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
 )
-dt = max(time.monotonic() - t0, 1e-6)
-if cp.returncode != 0 or len(cp.stdout) < FSIZE * 2:
-    print(f"ERR rc={cp.returncode} bytes={len(cp.stdout)} stderr={cp.stderr.decode(errors='replace').strip()[:160]}")
+prev_frame = None
+last_frame = None
+N = 0
+total_bytes = 0
+t_first = None
+t_last = None
+while True:
+    buf = bytearray()
+    while len(buf) < FSIZE:
+        chunk = proc.stdout.read(FSIZE - len(buf))
+        if not chunk:
+            break
+        buf.extend(chunk)
+    total_bytes += len(buf)
+    if len(buf) < FSIZE:
+        break
+    now = time.monotonic()
+    N += 1
+    if t_first is None:
+        t_first = now
+    t_last = now
+    prev_frame = last_frame
+    last_frame = bytes(buf)
+stderr_bytes = proc.stderr.read()
+rc = proc.wait()
+if rc != 0 or N < 2 or prev_frame is None or last_frame is None:
+    print(f"ERR rc={rc} bytes={total_bytes} stderr={stderr_bytes.decode(errors='replace').strip()[:160]}")
     sys.exit(0)
 
-data = cp.stdout
-N = len(data) // FSIZE
-fps = N / dt
-b0 = (N - 2) * FSIZE
-b1 = (N - 1) * FSIZE
-y0 = data[b0 : b0 + W * H]
-uv0 = data[b0 + W * H : b0 + FSIZE]
-y1 = data[b1 : b1 + W * H]
-uv1 = data[b1 + W * H : b1 + FSIZE]
+dt = max(t_last - t_first, 1e-6)
+fps = (N - 1) / dt
+y0 = prev_frame[: W * H]
+uv0 = prev_frame[W * H : FSIZE]
+y1 = last_frame[: W * H]
+uv1 = last_frame[W * H : FSIZE]
 u0, v0 = uv0[0::2], uv0[1::2]
 u1, v1 = uv1[0::2], uv1[1::2]
 
