@@ -1,5 +1,5 @@
 diff --git a/installer/recipes/omarchy-aurora-firmware/PKGBUILD b/installer/recipes/omarchy-aurora-firmware/PKGBUILD
-index 6f4a9d5..f791eb5 100644
+index 6f4a9d5..9320b0c 100644
 --- a/installer/recipes/omarchy-aurora-firmware/PKGBUILD
 +++ b/installer/recipes/omarchy-aurora-firmware/PKGBUILD
 @@ -1,6 +1,6 @@
@@ -16,13 +16,13 @@ index 6f4a9d5..f791eb5 100644
              '5c1c020ca387fb1338f495354e06c28e20c01ea96336588ef37bb4e180d41f5f'
 -            '52ed437db809ed363b03da071d959b59c53d30688b64187adf3f66f7c9dcbbd9'
 -            '3d91c4be5f110df0b6703effdf82d637a93928b51467c45f775fd9ac68c59492'
-+            'c6110c44f2d9149691709d1df467779a8484e105d360887044f3b32189754828'
-+            '1073ad0f8a1f9683ac6d8aedf4f8a9cc63b1283cd5962ec925a02f74bc439934'
++            '8c1b3ea19192d07f21aa1b3302c6ae7f5a79db764ba2d92b5375649bad193019'
++            'eff0aa9512677afc1aa4dbe1a0b0989fd72d896c82ce6f01b5cf64b6e1def90f'
              '18eb3cf71c3a0614080263833fc020a6e2aa6af3bfa393bf5461b6c9ed4290d1'
              '52896ffa4716cea1aea7431455f5d721a06c285ccdf3ae53ac2009fe2aeb3e48'
              '2842c15467ea864a7a686590f9bbddbd68f750b3fc7146d6695b91549d837daf'
 diff --git a/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile b/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile
-index 6a05010..d5cf2af 100755
+index 6a05010..b6c60b2 100755
 --- a/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile
 +++ b/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile
 @@ -1,18 +1,21 @@
@@ -57,13 +57,14 @@ index 6a05010..d5cf2af 100755
  """
  import json, os, struct, subprocess, sys
  
-@@ -20,9 +23,16 @@ sys.dont_write_bytecode = True
+@@ -20,9 +23,17 @@ sys.dont_write_bytecode = True
  sys.path.insert(0, "/usr/lib/aurora-speaker-upgrade")
  OUT = "/usr/lib/firmware/updates/apple"
  DAEMON = "/usr/sbin/appleh16camerad"
 +ISP_ANE_SRC = "/System/Library/Isp/afpp/j714s/ispane.afpp"
 +ISP_ANE_DST = "ispane-j714s.afpp"
 +ISP_ANE_MAX_BYTES = 64 << 20
++STAMP_PATH = "/var/lib/omarchy-aurora/j714s-camera-setfile-ispane.stamp"
  APFS_GUID = "7c3457ef-0000-11aa-aa11-00306543ecac"
 -# magic -> (name, size): omarchy_isp IMX958_2224 and IMX958_2226
 -SETFILES = {0x22240106: ("2224_01XX", 0x6FF4), 0x22260201: ("2226_02XX", 0x6FF4)}
@@ -76,7 +77,7 @@ index 6a05010..d5cf2af 100755
  ALIGNMENT = 0x1000
  
  
-@@ -48,6 +58,23 @@ def extract(data):
+@@ -48,6 +59,23 @@ def extract(data):
      return found
  
  
@@ -100,11 +101,11 @@ index 6a05010..d5cf2af 100755
  def apfs_partitions():
      p = subprocess.run(["lsblk", "-J", "-p", "-o", "PATH,PARTTYPE"], capture_output=True, text=True)
      out = []
-@@ -62,6 +89,29 @@ def apfs_partitions():
+@@ -62,6 +90,36 @@ def apfs_partitions():
      return out
  
  
-+def collect_from_volume(volume, dev, out_dir=OUT, apfs_err=Exception):
++def collect_from_volume(volume, dev, out_dir=OUT, apfs_err=Exception, stamp_path=STAMP_PATH):
 +    files = extract(volume.read_file(volume.resolve(DAEMON)[0]))
 +    if "2226_02XX" not in files:
 +        raise ValueError(f"no IMX958 2226_02 setfile in {DAEMON}")
@@ -115,6 +116,7 @@ index 6a05010..d5cf2af 100755
 +        write_atomic(path, blob)
 +        print(f"{path}: {len(blob)} bytes from {dev} ({volume.name})")
 +        written.append(path)
++    ispane_state = "absent"
 +    try:
 +        ane_blob = read_ispane(volume)
 +    except (OSError, ValueError, KeyError, apfs_err) as e:
@@ -124,13 +126,19 @@ index 6a05010..d5cf2af 100755
 +        write_atomic(ane_path, ane_blob)
 +        print(f"{ane_path}: {len(ane_blob)} bytes from {dev} ({volume.name})")
 +        written.append(ane_path)
++        ispane_state = "collected"
++    if stamp_path:
++        stamp_dir = os.path.dirname(stamp_path)
++        if stamp_dir:
++            os.makedirs(stamp_dir, mode=0o755, exist_ok=True)
++        write_atomic(stamp_path, f"dev={dev}\nvolume={volume.name}\nispane={ispane_state}\n".encode())
 +    return written
 +
 +
  def main():
      try:
          from aurora_speaker_upgrade import apfs_ro
-@@ -78,20 +128,10 @@ def main():
+@@ -78,20 +136,10 @@ def main():
              continue
          for v in vols:
              try:
@@ -153,7 +161,7 @@ index 6a05010..d5cf2af 100755
      print("no camera setfile collected: " + ("; ".join(reasons) or "no APFS partition"), file=sys.stderr)
      return 1
 diff --git a/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile.service b/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile.service
-index 0fc1810..97eeb4d 100644
+index 0fc1810..6dde92c 100644
 --- a/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile.service
 +++ b/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile.service
 @@ -1,8 +1,9 @@
@@ -164,16 +172,16 @@ index 0fc1810..97eeb4d 100644
  After=local-fs.target
 -ConditionPathExists=!/usr/lib/firmware/updates/apple/isp_2226_02XX.dat
 +ConditionPathExists=|!/usr/lib/firmware/updates/apple/isp_2226_02XX.dat
-+ConditionPathExists=|!/usr/lib/firmware/updates/apple/ispane-j714s.afpp
++ConditionPathExists=|!/var/lib/omarchy-aurora/j714s-camera-setfile-ispane.stamp
  ConditionPathExists=/usr/lib/aurora-speaker-upgrade/aurora_speaker_upgrade/apfs_ro.py
  
  [Service]
 diff --git a/installer/recipes/omarchy-aurora-firmware/test-camera-setfile.py b/installer/recipes/omarchy-aurora-firmware/test-camera-setfile.py
 new file mode 100755
-index 0000000..c7b5838
+index 0000000..7af761a
 --- /dev/null
 +++ b/installer/recipes/omarchy-aurora-firmware/test-camera-setfile.py
-@@ -0,0 +1,121 @@
+@@ -0,0 +1,142 @@
 +#!/usr/bin/env python3
 +"""Offline tests for aurora-j714s-camera-setfile."""
 +import importlib.machinery
@@ -265,7 +273,10 @@ index 0000000..c7b5838
 +            },
 +        )
 +        with tempfile.TemporaryDirectory() as td:
-+            written = self.mod.collect_from_volume(vol, "/dev/nvme0n1p2", out_dir=td)
++            stamp = pathlib.Path(td, "state", "j714s-camera-setfile-ispane.stamp")
++            written = self.mod.collect_from_volume(
++                vol, "/dev/nvme0n1p2", out_dir=td, stamp_path=str(stamp)
++            )
 +            self.assertEqual(len(written), 4)
 +            self.assertEqual(pathlib.Path(td, "isp_2224_01XX.dat").read_bytes(), s2224)
 +            self.assertEqual(pathlib.Path(td, "isp_2226_01XX.dat").read_bytes(), s2226_1)
@@ -273,23 +284,41 @@ index 0000000..c7b5838
 +            ane_out = pathlib.Path(td, "ispane-j714s.afpp")
 +            self.assertEqual(ane_out.read_bytes(), ane_bytes)
 +            self.assertEqual(os.stat(ane_out).st_mode & 0o777, 0o644)
++            self.assertIn("ispane=collected\n", stamp.read_text())
 +
 +    def test_collect_succeeds_without_ispane_and_rejects_empty_ispane(self):
 +        s2226_2 = make_setfile(0x22260201, 0x6FF4, 0x33)
 +        vol_no_ane = FakeVolume("Macintosh HD", {self.mod.DAEMON: s2226_2})
 +        with tempfile.TemporaryDirectory() as td:
-+            written = self.mod.collect_from_volume(vol_no_ane, "/dev/nvme0n1p2", out_dir=td)
++            stamp = pathlib.Path(td, "state", "j714s-camera-setfile-ispane.stamp")
++            written = self.mod.collect_from_volume(
++                vol_no_ane, "/dev/nvme0n1p2", out_dir=td, stamp_path=str(stamp)
++            )
 +            self.assertEqual(len(written), 1)
 +            self.assertFalse(pathlib.Path(td, "ispane-j714s.afpp").exists())
++            self.assertIn("ispane=absent\n", stamp.read_text())
 +
 +        vol_empty = FakeVolume("Macintosh HD", {self.mod.DAEMON: s2226_2, self.mod.ISP_ANE_SRC: b""})
 +        with self.assertRaises(ValueError):
 +            self.mod.read_ispane(vol_empty)
 +
-+    def test_service_triggers_on_missing_setfile_or_ispane(self):
++    def test_collect_does_not_write_stamp_when_setfile_missing(self):
++        vol_bad = FakeVolume("Macintosh HD", {self.mod.DAEMON: b"\x00" * 0x4000})
++        with tempfile.TemporaryDirectory() as td:
++            stamp = pathlib.Path(td, "state", "j714s-camera-setfile-ispane.stamp")
++            with self.assertRaises(ValueError):
++                self.mod.collect_from_volume(
++                    vol_bad, "/dev/nvme0n1p2", out_dir=td, stamp_path=str(stamp)
++                )
++            self.assertFalse(stamp.exists())
++
++    def test_service_triggers_on_missing_setfile_or_stamp(self):
 +        text = SERVICE.read_text()
 +        self.assertIn("ConditionPathExists=|!/usr/lib/firmware/updates/apple/isp_2226_02XX.dat", text)
-+        self.assertIn("ConditionPathExists=|!/usr/lib/firmware/updates/apple/ispane-j714s.afpp", text)
++        self.assertIn(
++            "ConditionPathExists=|!/var/lib/omarchy-aurora/j714s-camera-setfile-ispane.stamp",
++            text,
++        )
 +        self.assertIn("ConditionPathExists=/usr/lib/aurora-speaker-upgrade/aurora_speaker_upgrade/apfs_ro.py", text)
 +
 +
