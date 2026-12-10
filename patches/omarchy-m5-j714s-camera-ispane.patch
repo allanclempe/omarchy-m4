@@ -1,0 +1,306 @@
+diff --git a/installer/recipes/omarchy-aurora-firmware/PKGBUILD b/installer/recipes/omarchy-aurora-firmware/PKGBUILD
+index 6f4a9d5..f791eb5 100644
+--- a/installer/recipes/omarchy-aurora-firmware/PKGBUILD
++++ b/installer/recipes/omarchy-aurora-firmware/PKGBUILD
+@@ -1,6 +1,6 @@
+ pkgname=omarchy-aurora-firmware
+ pkgver=20261014.j714s16
+-pkgrel=6
++pkgrel=7
+ pkgdesc='Order Apple peripheral admission after device firmware extraction'
+ arch=('aarch64')
+ groups=('omarchy-platform-apple-silicon')
+@@ -60,8 +60,8 @@ sha256sums=('e2d6d6008bfde44ba871da2fcaae22b409d52ea8695fcf672bc3b06d786f823e'
+             'de594b10c2fa0ebc814ae214f8d9a240989d662ead4119833362d14b339d9a83'
+             'c9e54f1e1d5938e47ad047599b4306c767c800a92fe52c0b35985f0f4d7647f1'
+             '5c1c020ca387fb1338f495354e06c28e20c01ea96336588ef37bb4e180d41f5f'
+-            '52ed437db809ed363b03da071d959b59c53d30688b64187adf3f66f7c9dcbbd9'
+-            '3d91c4be5f110df0b6703effdf82d637a93928b51467c45f775fd9ac68c59492'
++            'c6110c44f2d9149691709d1df467779a8484e105d360887044f3b32189754828'
++            '1073ad0f8a1f9683ac6d8aedf4f8a9cc63b1283cd5962ec925a02f74bc439934'
+             '18eb3cf71c3a0614080263833fc020a6e2aa6af3bfa393bf5461b6c9ed4290d1'
+             '52896ffa4716cea1aea7431455f5d721a06c285ccdf3ae53ac2009fe2aeb3e48'
+             '2842c15467ea864a7a686590f9bbddbd68f750b3fc7146d6695b91549d837daf'
+diff --git a/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile b/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile
+index 6a05010..d5cf2af 100755
+--- a/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile
++++ b/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile
+@@ -1,18 +1,21 @@
+ #!/usr/bin/python3 -I
+ # SPDX-License-Identifier: MIT
+-"""Collect the J714s front camera's IMX958 tuning (setfile) from this Mac's macOS.
+-
+-The apple_isp driver loads apple/isp_2226_02XX.dat (IMX958, build rev 2 module) and
+-apple/isp_2224_01XX.dat (the older module). They are Apple's, per macOS build, inside the
+-camera daemon /usr/sbin/appleh16camerad, so no image can carry them. The Omarchy installer
+-collects them for the MacBook Neo only; on a J714s this unit reads the daemon from a macOS
+-System volume on the internal disk, read only (aurora-speaker-upgrade's apfs_ro: the System
+-volume is not encrypted, it is never mounted or written), and writes the setfiles to
++"""Collect the J714s front camera's IMX958 tuning and ANE networks from this Mac's macOS.
++
++The apple_isp driver loads IMX958 setfiles (apple/isp_2224_01XX.dat,
++apple/isp_2226_01XX.dat, apple/isp_2226_02XX.dat) from /usr/sbin/appleh16camerad
++and the board's ISP-ANE MLVNR + face-detection networks
++(apple/ispane-j714s.afpp) from /System/Library/Isp/afpp/j714s/ispane.afpp.
++They are Apple's, per macOS build, so no image can carry them. On a J714s this
++unit reads them from a macOS System volume on the internal disk, read only
++(aurora-speaker-upgrade's apfs_ro: the System volume is not encrypted, it is
++never mounted or written), and writes them atomically to
+ /usr/lib/firmware/updates/apple/. The camera uses them from the next boot.
+ 
+ Setfile layout and the 4 KiB scan are the Omarchy installer's (Engine omarchy_isp.py, MIT,
+-edimoldovan's IMX958 entries). Nothing from another Mac is ever used; on any failure nothing
+-is written and the reason goes to the journal.
++edimoldovan's IMX958 entries) and aurora-silicon/aurora-installer (asahi_firmware/isp.py).
++Nothing from another Mac is ever used; on any failure nothing is written and the reason goes
++to the journal.
+ """
+ import json, os, struct, subprocess, sys
+ 
+@@ -20,9 +23,16 @@ sys.dont_write_bytecode = True
+ sys.path.insert(0, "/usr/lib/aurora-speaker-upgrade")
+ OUT = "/usr/lib/firmware/updates/apple"
+ DAEMON = "/usr/sbin/appleh16camerad"
++ISP_ANE_SRC = "/System/Library/Isp/afpp/j714s/ispane.afpp"
++ISP_ANE_DST = "ispane-j714s.afpp"
++ISP_ANE_MAX_BYTES = 64 << 20
+ APFS_GUID = "7c3457ef-0000-11aa-aa11-00306543ecac"
+-# magic -> (name, size): omarchy_isp IMX958_2224 and IMX958_2226
+-SETFILES = {0x22240106: ("2224_01XX", 0x6FF4), 0x22260201: ("2226_02XX", 0x6FF4)}
++# magic -> (name, size): omarchy_isp / aurora-installer IMX958 entries
++SETFILES = {
++    0x22240106: ("2224_01XX", 0x6FF4),
++    0x22260101: ("2226_01XX", 0x7024),
++    0x22260201: ("2226_02XX", 0x6FF4),
++}
+ ALIGNMENT = 0x1000
+ 
+ 
+@@ -48,6 +58,23 @@ def extract(data):
+     return found
+ 
+ 
++def read_ispane(volume, src=ISP_ANE_SRC):
++    """Read optional board ISP-ANE network blob from a read-only APFS System volume."""
++    ino, _ = volume.resolve(src)
++    blob = volume.read_file(ino)
++    if not blob or len(blob) > ISP_ANE_MAX_BYTES:
++        raise ValueError(f"invalid ispane size {len(blob)} for {src}")
++    return bytes(blob)
++
++
++def write_atomic(path, blob):
++    tmp = path + ".new"
++    with open(tmp, "wb") as f:
++        f.write(blob)
++    os.chmod(tmp, 0o644)
++    os.replace(tmp, path)
++
++
+ def apfs_partitions():
+     p = subprocess.run(["lsblk", "-J", "-p", "-o", "PATH,PARTTYPE"], capture_output=True, text=True)
+     out = []
+@@ -62,6 +89,29 @@ def apfs_partitions():
+     return out
+ 
+ 
++def collect_from_volume(volume, dev, out_dir=OUT, apfs_err=Exception):
++    files = extract(volume.read_file(volume.resolve(DAEMON)[0]))
++    if "2226_02XX" not in files:
++        raise ValueError(f"no IMX958 2226_02 setfile in {DAEMON}")
++    os.makedirs(out_dir, mode=0o755, exist_ok=True)
++    written = []
++    for name, blob in sorted(files.items()):
++        path = os.path.join(out_dir, f"isp_{name}.dat")
++        write_atomic(path, blob)
++        print(f"{path}: {len(blob)} bytes from {dev} ({volume.name})")
++        written.append(path)
++    try:
++        ane_blob = read_ispane(volume)
++    except (OSError, ValueError, KeyError, apfs_err) as e:
++        print(f"warning: {dev} {volume.name}: {ISP_ANE_SRC} not collected ({e})", file=sys.stderr)
++    else:
++        ane_path = os.path.join(out_dir, ISP_ANE_DST)
++        write_atomic(ane_path, ane_blob)
++        print(f"{ane_path}: {len(ane_blob)} bytes from {dev} ({volume.name})")
++        written.append(ane_path)
++    return written
++
++
+ def main():
+     try:
+         from aurora_speaker_upgrade import apfs_ro
+@@ -78,20 +128,10 @@ def main():
+             continue
+         for v in vols:
+             try:
+-                files = extract(v.read_file(v.resolve(DAEMON)[0]))
++                collect_from_volume(v, dev, apfs_err=apfs_ro.ApfsError)
+             except (OSError, apfs_ro.ApfsError, ValueError, KeyError) as e:
+                 reasons.append(f"{dev} {v.name}: {e}")
+                 continue
+-            if "2226_02XX" not in files:
+-                reasons.append(f"{dev} {v.name}: no IMX958 2226_02 setfile in {DAEMON}")
+-                continue
+-            os.makedirs(OUT, mode=0o755, exist_ok=True)
+-            for name, blob in sorted(files.items()):
+-                path = os.path.join(OUT, f"isp_{name}.dat")
+-                with open(path + ".new", "wb") as f:
+-                    f.write(blob)
+-                os.replace(path + ".new", path)
+-                print(f"{path}: {len(blob)} bytes from {dev} ({v.name})")
+             return 0
+     print("no camera setfile collected: " + ("; ".join(reasons) or "no APFS partition"), file=sys.stderr)
+     return 1
+diff --git a/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile.service b/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile.service
+index 0fc1810..97eeb4d 100644
+--- a/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile.service
++++ b/installer/recipes/omarchy-aurora-firmware/aurora-j714s-camera-setfile.service
+@@ -1,8 +1,9 @@
+ [Unit]
+-Description=Collect the J714s camera tuning from this Mac's macOS (read only)
++Description=Collect the J714s camera tuning and ANE networks from this Mac's macOS (read only)
+ Documentation=file:///usr/lib/omarchy-aurora/aurora-j714s-camera-setfile
+ After=local-fs.target
+-ConditionPathExists=!/usr/lib/firmware/updates/apple/isp_2226_02XX.dat
++ConditionPathExists=|!/usr/lib/firmware/updates/apple/isp_2226_02XX.dat
++ConditionPathExists=|!/usr/lib/firmware/updates/apple/ispane-j714s.afpp
+ ConditionPathExists=/usr/lib/aurora-speaker-upgrade/aurora_speaker_upgrade/apfs_ro.py
+ 
+ [Service]
+diff --git a/installer/recipes/omarchy-aurora-firmware/test-camera-setfile.py b/installer/recipes/omarchy-aurora-firmware/test-camera-setfile.py
+new file mode 100755
+index 0000000..c7b5838
+--- /dev/null
++++ b/installer/recipes/omarchy-aurora-firmware/test-camera-setfile.py
+@@ -0,0 +1,121 @@
++#!/usr/bin/env python3
++"""Offline tests for aurora-j714s-camera-setfile."""
++import importlib.machinery
++import importlib.util
++import os
++import pathlib
++import struct
++import tempfile
++import unittest
++
++HERE = pathlib.Path(__file__).resolve().parent
++SCRIPT = HERE / "aurora-j714s-camera-setfile"
++SERVICE = HERE / "aurora-j714s-camera-setfile.service"
++
++
++def load_module():
++    loader = importlib.machinery.SourceFileLoader("aurora_j714s_camera_setfile", str(SCRIPT))
++    spec = importlib.util.spec_from_loader(loader.name, loader)
++    mod = importlib.util.module_from_spec(spec)
++    loader.exec_module(mod)
++    return mod
++
++
++def make_setfile(magic, size, fill=0x5A):
++    padded = (size + 63) & ~63
++    buf = bytearray([fill]) * padded
++    struct.pack_into(">8I", buf, 0, magic, 0x1A560000, 0, 0, 0x20000000, 0x644B0000, 0, 0x03C00000)
++    return bytes(buf)
++
++
++class FakeVolume:
++    def __init__(self, name, files):
++        self.name = name
++        self._files = files
++
++    def resolve(self, path):
++        if path not in self._files:
++            raise KeyError(path)
++        return (path, 8)
++
++    def read_file(self, ino):
++        return self._files[ino]
++
++
++class CameraSetfileTest(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls):
++        cls.mod = load_module()
++
++    def test_extract_all_three_imx958_setfiles(self):
++        s2224 = make_setfile(0x22240106, 0x6FF4, 0x11)
++        s2226_1 = make_setfile(0x22260101, 0x7024, 0x22)
++        s2226_2 = make_setfile(0x22260201, 0x6FF4, 0x33)
++        blob = bytearray(0x20000)
++        blob[0x1000 : 0x1000 + len(s2224)] = s2224
++        blob[0x9000 : 0x9000 + len(s2226_1)] = s2226_1
++        blob[0x12000 : 0x12000 + len(s2226_2)] = s2226_2
++        found = self.mod.extract(bytes(blob))
++        self.assertEqual(sorted(found.keys()), ["2224_01XX", "2226_01XX", "2226_02XX"])
++        self.assertEqual(len(found["2224_01XX"]), 0x7000)
++        self.assertEqual(len(found["2226_01XX"]), 0x7040)
++        self.assertEqual(len(found["2226_02XX"]), 0x7000)
++
++    def test_extract_rejects_truncated_and_conflicting(self):
++        s2224 = make_setfile(0x22240106, 0x6FF4, 0x11)
++        with self.assertRaises(ValueError):
++            self.mod.extract(s2224[:0x4000])
++        s2224_b = make_setfile(0x22240106, 0x6FF4, 0x22)
++        blob = bytearray(0x12000)
++        blob[0x1000 : 0x1000 + len(s2224)] = s2224
++        blob[0x9000 : 0x9000 + len(s2224_b)] = s2224_b
++        with self.assertRaises(ValueError):
++            self.mod.extract(bytes(blob))
++
++    def test_collect_writes_setfiles_and_ispane(self):
++        s2224 = make_setfile(0x22240106, 0x6FF4, 0x11)
++        s2226_1 = make_setfile(0x22260101, 0x7024, 0x22)
++        s2226_2 = make_setfile(0x22260201, 0x6FF4, 0x33)
++        daemon = bytearray(0x20000)
++        daemon[0x1000 : 0x1000 + len(s2224)] = s2224
++        daemon[0x9000 : 0x9000 + len(s2226_1)] = s2226_1
++        daemon[0x12000 : 0x12000 + len(s2226_2)] = s2226_2
++        ane_bytes = b"AFPP" + b"\xAB" * 4096
++        vol = FakeVolume(
++            "Macintosh HD",
++            {
++                self.mod.DAEMON: bytes(daemon),
++                self.mod.ISP_ANE_SRC: ane_bytes,
++            },
++        )
++        with tempfile.TemporaryDirectory() as td:
++            written = self.mod.collect_from_volume(vol, "/dev/nvme0n1p2", out_dir=td)
++            self.assertEqual(len(written), 4)
++            self.assertEqual(pathlib.Path(td, "isp_2224_01XX.dat").read_bytes(), s2224)
++            self.assertEqual(pathlib.Path(td, "isp_2226_01XX.dat").read_bytes(), s2226_1)
++            self.assertEqual(pathlib.Path(td, "isp_2226_02XX.dat").read_bytes(), s2226_2)
++            ane_out = pathlib.Path(td, "ispane-j714s.afpp")
++            self.assertEqual(ane_out.read_bytes(), ane_bytes)
++            self.assertEqual(os.stat(ane_out).st_mode & 0o777, 0o644)
++
++    def test_collect_succeeds_without_ispane_and_rejects_empty_ispane(self):
++        s2226_2 = make_setfile(0x22260201, 0x6FF4, 0x33)
++        vol_no_ane = FakeVolume("Macintosh HD", {self.mod.DAEMON: s2226_2})
++        with tempfile.TemporaryDirectory() as td:
++            written = self.mod.collect_from_volume(vol_no_ane, "/dev/nvme0n1p2", out_dir=td)
++            self.assertEqual(len(written), 1)
++            self.assertFalse(pathlib.Path(td, "ispane-j714s.afpp").exists())
++
++        vol_empty = FakeVolume("Macintosh HD", {self.mod.DAEMON: s2226_2, self.mod.ISP_ANE_SRC: b""})
++        with self.assertRaises(ValueError):
++            self.mod.read_ispane(vol_empty)
++
++    def test_service_triggers_on_missing_setfile_or_ispane(self):
++        text = SERVICE.read_text()
++        self.assertIn("ConditionPathExists=|!/usr/lib/firmware/updates/apple/isp_2226_02XX.dat", text)
++        self.assertIn("ConditionPathExists=|!/usr/lib/firmware/updates/apple/ispane-j714s.afpp", text)
++        self.assertIn("ConditionPathExists=/usr/lib/aurora-speaker-upgrade/aurora_speaker_upgrade/apfs_ro.py", text)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/installer/recipes/omarchy-aurora-firmware/test.sh b/installer/recipes/omarchy-aurora-firmware/test.sh
+index df91a01..83f5687 100644
+--- a/installer/recipes/omarchy-aurora-firmware/test.sh
++++ b/installer/recipes/omarchy-aurora-firmware/test.sh
+@@ -9,3 +9,4 @@ else
+   echo "skip tests/aurora-firmware-ordering.py (not in this tree)"
+ fi
+ bash "$here/test-boot-guard.sh"
++python3 "$here/test-camera-setfile.py"
