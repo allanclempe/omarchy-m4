@@ -96,7 +96,7 @@ row below. A task whose fix lives only on the Mac isn't done.
   `aop_motion` OF compatibles, AOP platform subdevice bindings, IIO accelerometer gravity and
   gyroscope stillness, quaternion-only `aop-sensors-devmotion6` with opt-in `--probe-devmotion`,
   and installed `omarchy-m-test` `hwread.py`/`sensors.py` status). Offline tests:
-  `tools/tests/j714s-motion-check-test.sh` (44 checks).
+  `tools/tests/j714s-motion-check-test.sh` (53 checks).
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and

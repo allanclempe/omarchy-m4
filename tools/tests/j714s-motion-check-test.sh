@@ -59,8 +59,8 @@ make_fixture() {
   write_dt_strings "$dir/dt/soc/aop@291600000/compatible" "apple,t6050-aop2" "apple,aop2"
   write_dt_strings "$dir/dt/soc@200000000/aop@290c00000/compatible" "apple,t6050-aop" "apple,t8152-aop"
 
-  # Stage 2 binary carrying Aura #306 calibration copy strings (padded past 128 KiB to catch SIGPIPE regressions).
-  printf 'stub\0/arm-io/aop/iop-aop-nub\0apple,range-intrinsic-cal\0apple,nominal-extrinsic-cal\0apple,range-extrinsic-cal\0' \
+  # Stage 2 binary carrying Aura #306 calibration copy strings (both apple,range-intrinsic-cal and -aop NUL-terminated; padded past 128 KiB to catch SIGPIPE regressions).
+  printf 'stub\0/arm-io/aop/iop-aop-nub\0apple,range-intrinsic-cal\0apple,nominal-extrinsic-cal\0apple,range-extrinsic-cal\0-aop\0' \
     >"$dir/root/usr/lib/asahi-boot/m1n1.bin"
   dd if=/dev/zero bs=1024 count=256 status=none >>"$dir/root/usr/lib/asahi-boot/m1n1.bin"
 
@@ -158,8 +158,8 @@ alias:          of:N*T*Capple,aop-gyro
 EOF
 printf 'stock hwread\n' >"$d2/root/home/dev/.local/share/omarchy-m-test/omarchy_m_test/hwread.py"
 printf 'stock sensors\n' >"$d2/root/home/dev/.local/share/omarchy-m-test/omarchy_m_test/sensors.py"
-# Make in_rot_quaternion_raw unreadable to simulate ENODATA and ensure default run does not read it.
-chmod 000 "$d2/sys/bus/iio/devices/iio:device3/in_rot_quaternion_raw"
+# Leave in_rot_quaternion_raw empty to simulate ENODATA reliably under both root and non-root.
+: >"$d2/sys/bus/iio/devices/iio:device3/in_rot_quaternion_raw"
 
 set +e
 out2=$(bash "$script" --root "$d2/root" --dt-dir "$d2/dt" --sys-dir "$d2/sys" --modinfo-file "$d2/modinfo.txt" 2>&1)
@@ -288,6 +288,50 @@ set -e
 assert_eq "case8a_usage" "2" "$rc8a"
 assert_eq "case8b_modinfo" "2" "$rc8b"
 assert_eq "case8c_hwread" "2" "$rc8c"
+
+# Case 9: modinfo with zero of: aliases must NOT abort under pipefail; prints full RESULT.
+d9=$(make_fixture no_of_alias)
+printf 'filename: /lib/modules/test/aop_motion.ko\nalias: platform:iio_aop_motion\n' >"$d9/modinfo.txt"
+set +e
+out9=$(bash "$script" --root "$d9/root" --dt-dir "$d9/dt" --sys-dir "$d9/sys" --modinfo-file "$d9/modinfo.txt" 2>&1)
+rc9=$?
+set -e
+assert_eq "case9_rc" "0" "$rc9"
+assert_contains "case9_drv" "WARN  kernel_aop_motion_driver: aop_motion lacks apple,t6050-aop-accel / apple,t6050-aop-gyro (aliases: none;" "$out9"
+assert_contains "case9_res" "RESULT: PASS (" "$out9"
+
+# Case 10: Pre-#306 Stage 2 (has apple,range-intrinsic-cal without -aop) warns/fails; booted ESP beats package payload.
+d10=$(make_fixture legacy_stage2)
+mkdir -p "$d10/root/boot/efi/m1n1"
+printf 'stub\0apple,range-intrinsic-cal\0apple,t8112-aop\0' >"$d10/root/boot/efi/m1n1/boot-ctxr.bin"
+set +e
+out10=$(bash "$script" --root "$d10/root" --dt-dir "$d10/dt" --sys-dir "$d10/sys" --modinfo-file "$d2/modinfo.txt" --require-motion-ready 2>&1)
+rc10=$?
+set -e
+assert_eq "case10_rc" "1" "$rc10"
+assert_contains "case10_esp_pref" "FAIL  dt_aop_motion_cal: Stage 2 ($d10/root/boot/efi/m1n1/boot-ctxr.bin, booted ESP) carries legacy AOP calibration copy without Aura #306" "$out10"
+
+# Case 11: Scaled in_rot_quaternion_input and leading-whitespace raw Q30 pass --probe-devmotion.
+d11=$(make_fixture quat_input)
+add_ready_motion "$d11"
+rm -f "$d11/sys/bus/iio/devices/iio:device3/in_rot_quaternion_raw"
+printf '  1.0 0.0 0.0 0.0 \n' >"$d11/sys/bus/iio/devices/iio:device3/in_rot_quaternion_input"
+set +e
+out11=$(bash "$script" --root "$d11/root" --dt-dir "$d11/dt" --sys-dir "$d11/sys" --modinfo-file "$d11/modinfo.txt" --probe-devmotion 2>&1)
+rc11=$?
+set -e
+assert_eq "case11_rc" "0" "$rc11"
+assert_contains "case11_input" "PASS  iio_devmotion6: iio:device3 (aop-sensors-devmotion6): quaternion-only fusion live (norm=1.0000)" "$out11"
+
+d12=$(make_fixture quat_leading_ws)
+add_ready_motion "$d12"
+printf '  1073741824 0 0 0\n' >"$d12/sys/bus/iio/devices/iio:device3/in_rot_quaternion_raw"
+set +e
+out12=$(bash "$script" --root "$d12/root" --dt-dir "$d12/dt" --sys-dir "$d12/sys" --modinfo-file "$d12/modinfo.txt" --probe-devmotion 2>&1)
+rc12=$?
+set -e
+assert_eq "case12_rc" "0" "$rc12"
+assert_contains "case12_ws" "PASS  iio_devmotion6: iio:device3 (aop-sensors-devmotion6): quaternion-only fusion live (Q30 norm=1.0000)" "$out12"
 
 printf 'j714s-motion-check-test: %d passed, %d failed\n' "$pass_count" "$fail_count"
 ((fail_count == 0))
