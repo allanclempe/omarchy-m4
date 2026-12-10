@@ -91,7 +91,7 @@ index 84f34a6..3ea4fc8 100644
          if not any(x['role']=='implementation' for x in drivers) or any(not x['system_provider'] for x in drivers):raise ValueError('provider')
          expected=1 if negative else 0
 diff --git a/cli/tests/test_gpu_benchmark.py b/cli/tests/test_gpu_benchmark.py
-index 93b5b45..c7b35f4 100644
+index 93b5b45..f992149 100644
 --- a/cli/tests/test_gpu_benchmark.py
 +++ b/cli/tests/test_gpu_benchmark.py
 @@ -20,11 +20,11 @@ GPU='Apple M3 Pro (G15S C1)'
@@ -129,11 +129,71 @@ index 93b5b45..c7b35f4 100644
  
      def test_unequal_dispatch_work_is_rejected(self):
          p=probe('submit-batched');p['result']['operations']=4096
-@@ -213,4 +218,7 @@ class LauncherGuards(unittest.TestCase):
+@@ -213,4 +218,67 @@ class LauncherGuards(unittest.TestCase):
      def test_source_tree_without_native_binary_never_starts_a_probe(self):
          self.assertEqual(self.operation.run('compute'), {'status':'unsupported','reason':'helper-not-built'})
  
 +    def test_launcher_allows_honeykrisp_and_borealis_driver_ids(self):
-+        self.assertEqual(self.operation.NATIVE_DRIVER_IDS, (26, 35))
++        import hashlib, os, tempfile
++        from unittest import mock
++        op = self.operation
++        self.assertEqual(op.NATIVE_DRIVER_IDS, (26, 35))
++        with tempfile.TemporaryDirectory() as tmp:
++            root = Path(tmp)
++            bin_dir = root / 'bin'
++            bin_dir.mkdir()
++            src_names = ('benchmark.c', 'compute.comp', 'fullscreen.vert', 'raster.frag', 'texture.frag')
++            sources = {}
++            for name in src_names:
++                p = root / name
++                p.write_text(f'// {name}\n')
++                sources[name] = op.digest(p)
++            source_sha = hashlib.sha256(
++                json.dumps(sources, sort_keys=True, separators=(',', ':')).encode()
++            ).hexdigest()
++            binary = bin_dir / 'gpu-benchmark-vulkan'
++            # Minimal 20-byte ELF64 little-endian aarch64 header (e_machine=183)
++            binary.write_bytes(b'\x7fELF\x02\x01' + b'\x00' * 12 + (183).to_bytes(2, 'little'))
++            (bin_dir / 'gpu-benchmark-build.json').write_text(json.dumps({
++                'suite': 1, 'executable_sha256': op.digest(binary),
++                'sources': sources, 'source_sha256': source_sha,
++            }))
++            drivers = [
++                {'role': 'implementation', 'sha256': HASH, 'system_provider': True},
++                {'role': 'loader', 'sha256': HASH, 'system_provider': True},
++            ]
++            def run_with_driver_id(driver_id):
++                p = probe('compute', driver_id=driver_id)
++                id_rec = {'kind': 'identity', **p['identity'], 'source_sha256': source_sha}
++                res_rec = {'kind': 'result', 'workload': 'compute', **p['result']}
++                payload = (json.dumps(id_rec) + '\n' + json.dumps(res_rec) + '\n').encode()
++                r_out, w_out = os.pipe()
++                r_err, w_err = os.pipe()
++                os.write(w_out, payload); os.close(w_out); os.close(w_err)
++                fake_proc = mock.MagicMock()
++                fake_proc.pid = 4242
++                fake_proc.stdout = os.fdopen(r_out, 'rb', buffering=0)
++                fake_proc.stderr = os.fdopen(r_err, 'rb', buffering=0)
++                fake_proc.poll.return_value = 0
++                fake_proc.wait.return_value = 0
++                try:
++                    with mock.patch.object(op, 'ROOT', root), \
++                         mock.patch.object(op, 'snapshot', return_value=copy.deepcopy(HEALTH)), \
++                         mock.patch.object(op, 'fault_counts', return_value={'available': True, 'counts': {'gpu-fault': 0}}), \
++                         mock.patch.object(op, 'mappings', return_value=drivers), \
++                         mock.patch.object(op.subprocess, 'Popen', return_value=fake_proc):
++                        return op.run('compute')
++                finally:
++                    fake_proc.stdout.close()
++                    fake_proc.stderr.close()
++
++            for native_id in (26, 35):
++                res = run_with_driver_id(native_id)
++                self.assertEqual(res['status'], 'pass', native_id)
++                self.assertEqual(res['identity']['driver_id'], native_id)
++            for bad_id in (13, 14, 25, 34, 36):
++                res = run_with_driver_id(bad_id)
++                self.assertEqual(res['status'], 'fail', bad_id)
++                self.assertEqual(res['reason'], 'probe-protocol-or-correctness', bad_id)
 +
  if __name__=='__main__':unittest.main()
