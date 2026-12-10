@@ -1,5 +1,5 @@
 diff --git a/src/asahi/lib/agx_chip_caps.h b/src/asahi/lib/agx_chip_caps.h
-index 371cc299..df2af726 100644
+index 6d19775b..70a92560 100644
 --- a/src/asahi/lib/agx_chip_caps.h
 +++ b/src/asahi/lib/agx_chip_caps.h
 @@ -73,8 +73,8 @@ enum agx_chip_cap {
@@ -24,9 +24,9 @@ index 371cc299..df2af726 100644
 +     __VA_ARGS__)                                                              \
     X(G17C, AGX_CAPS_M5 | AGX_CAP_PBE_QUEUED_BUFFER_COPY, __VA_ARGS__)          \
     X(G17D, AGX_CAPS_M5, __VA_ARGS__)                                           \
-    X(G18G, AGX_CAP_ZLS_FULL_RENDER_BOUNDS | AGX_CAP_NATIVE_MIXED_EPILOG,       \
+    X(G18G,                                                                     \
 diff --git a/src/asahi/lib/tests/test-chip-caps.c b/src/asahi/lib/tests/test-chip-caps.c
-index 6a3e0a5c..d67e1a32 100644
+index 412711fc..8f7580a3 100644
 --- a/src/asahi/lib/tests/test-chip-caps.c
 +++ b/src/asahi/lib/tests/test-chip-caps.c
 @@ -247,9 +247,10 @@ test_cdm_batched_indirect(void)
