@@ -746,34 +746,30 @@ fi
 
 # --- 9. Installed omarchy-m-test compatibility (#70 prefixed LED, #91 aurora-kbd-light) ---
 find_mtest_dir() {
-  local -a home_cands=() sys_cands=() found=()
+  local -a home_eng=() home_std=() sys_eng=() sys_std=() found=()
   local cand
   shopt -s nullglob
-  home_cands=(
-    "$HOME/.local/share/omarchy-m-test/omarchy_m_test"
-    "$HOME/.local/share/lab/engine/"*/omarchy-m-test/omarchy_m_test
-  )
-  sys_cands=(
-    /home/*/.local/share/omarchy-m-test/omarchy_m_test
-    /home/*/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test
-  )
+  home_eng=("$HOME/.local/share/lab/engine/"*/omarchy-m-test/omarchy_m_test)
+  home_std=("$HOME/.local/share/omarchy-m-test/omarchy_m_test")
+  sys_eng=(/home/*/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test)
+  sys_std=(/home/*/.local/share/omarchy-m-test/omarchy_m_test)
   shopt -u nullglob
-  for cand in "${home_cands[@]}"; do
-    if [[ -d $cand && -r $cand/scripts.py && -r $cand/display.py ]]; then
-      found+=("$cand")
-    fi
-  done
-  if (( ${#found[@]} == 0 )); then
-    for cand in "${sys_cands[@]}"; do
+
+  # Prefer the newest lab/engine/<version> copy (which `lab test` runs), then standalone.
+  for group in home_eng home_std sys_eng sys_std; do
+    found=()
+    local -n arr="$group"
+    for cand in "${arr[@]}"; do
       if [[ -d $cand && -r $cand/scripts.py && -r $cand/display.py ]]; then
         found+=("$cand")
       fi
     done
-  fi
-  if (( ${#found[@]} == 0 )); then
-    return 1
-  fi
-  printf '%s\n' "${found[@]}" | sort -V | tail -n1
+    if (( ${#found[@]} > 0 )); then
+      printf '%s\n' "${found[@]}" | sort -V | tail -n1
+      return 0
+    fi
+  done
+  return 1
 }
 
 if (( hardware_only )); then

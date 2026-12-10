@@ -315,11 +315,14 @@ printf 'if "kbd_backlight" in name:\n    pass\n' >"$f7/mtest/display.py"
 out=$(run_check "$f7") && rc=0 || rc=$?
 assert_contains "j616c full #70 patched mtest passes" "omarchy_m_test: PASS (led_naming=prefixed prefixed_fix=yes aurora_fix=no)" "$out"
 
-# Auto-discovery of Mac Lab engine layout (~/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test)
+# Auto-discovery prefers newest lab/engine/*/omarchy-m-test over stale standalone omarchy-m-test
 f_eng="$work/f_eng"
 make_base_fixture "$f_eng"
-mkdir -p "$f_eng/home/.local/share/lab/engine/0.2.15/omarchy-m-test/omarchy_m_test" \
+mkdir -p "$f_eng/home/.local/share/omarchy-m-test/omarchy_m_test" \
+         "$f_eng/home/.local/share/lab/engine/0.2.15/omarchy-m-test/omarchy_m_test" \
          "$f_eng/home/.local/share/lab/engine/0.2.16/omarchy-m-test/omarchy_m_test"
+printf 'KEYBOARD = "kbd_backlight"\n' >"$f_eng/home/.local/share/omarchy-m-test/omarchy_m_test/display.py"
+printf 'KEYBOARD_AUTO = "omarchy-brightness-keyboard-auto"\n' >"$f_eng/home/.local/share/omarchy-m-test/omarchy_m_test/scripts.py"
 printf 'KEYBOARD = "kbd_backlight"\n' >"$f_eng/home/.local/share/lab/engine/0.2.15/omarchy-m-test/omarchy_m_test/display.py"
 printf 'KEYBOARD_AUTO = "omarchy-brightness-keyboard-auto"\n' >"$f_eng/home/.local/share/lab/engine/0.2.15/omarchy-m-test/omarchy_m_test/scripts.py"
 printf 'if "kbd_backlight" in name: pass\n' >"$f_eng/home/.local/share/lab/engine/0.2.16/omarchy-m-test/omarchy_m_test/display.py"
@@ -340,7 +343,7 @@ out=$(HOME="$f_eng/home" bash "$check_script" \
   --lid-closed-bin "$f_eng/bin/omarchy-hw-laptop-closed" \
   --session-locked-bin "$f_eng/bin/omarchy-hyprland-session-locked" \
   --busctl-bin "$f_eng/bin/busctl") && rc=0 || rc=$?
-assert_contains "lab/engine newest version auto-discovered" "omarchy_m_test: PASS (led_naming=legacy prefixed_fix=yes aurora_fix=yes)" "$out"
+assert_contains "lab/engine newest version preferred over stale standalone copy" "omarchy_m_test: PASS (led_naming=legacy prefixed_fix=yes aurora_fix=yes)" "$out"
 
 # --- Case 8: Runtime prerequisite issues (session-locked=2, missing user env, inactive seat, no flock) ---
 f8="$work/f8"
