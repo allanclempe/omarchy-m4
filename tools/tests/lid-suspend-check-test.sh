@@ -112,9 +112,11 @@ make_root "$root_ac"
 
 # Fake busctl stubs
 make_stub "$tmp/busctl-ac-ignore" 'printf "b false\ns \"suspend\"\ns \"ignore\"\ns \"ignore\"\nb true\nt 15000000\n"'
+make_stub "$tmp/busctl-ac-unset" 'printf "b false\ns \"suspend\"\ns \"ignore\"\ns \"\"\nb true\nt 15000000\n"'
 make_stub "$tmp/busctl-bat-suspend" 'printf "b false\ns \"suspend\"\ns \"ignore\"\ns \"ignore\"\nb false\nt 15000000\n"'
 make_stub "$tmp/busctl-docked" 'printf "b true\ns \"suspend\"\ns \"ignore\"\ns \"ignore\"\nb true\nt 15000000\n"'
 make_stub "$tmp/busctl-lid-ignore" 'printf "b false\ns \"ignore\"\ns \"ignore\"\ns \"ignore\"\nb false\nt 15000000\n"'
+make_stub "$tmp/busctl-fail" 'exit 1'
 
 # Fake systemd-inhibit stubs
 make_stub "$tmp/inhibit-ok" 'cat <<'\''EOF'\''
@@ -125,6 +127,13 @@ EOF'
 make_stub "$tmp/inhibit-block" 'cat <<'\''EOF'\''
 Omarchy 1000 dev 4000 systemd-inhibit handle-lid-switch External display in use block
 EOF'
+make_stub "$tmp/inhibit-comm-sleep-what-idle" 'cat <<'\''EOF'\''
+Omarchy Idle 1000 dev 4000 sleep idle Prevent screen idle block
+EOF'
+make_stub "$tmp/inhibit-who-idle-what-lid" 'cat <<'\''EOF'\''
+idle blocker 1000 dev 4001 myproc handle-lid-switch Keep lid awake block
+EOF'
+make_stub "$tmp/inhibit-fail" 'exit 1'
 
 # Fake journal fixtures
 cat >"$tmp/journal-m5pro14" <<'EOF'
@@ -240,14 +249,77 @@ expect_rc "journal with device suspend failure fails" 1 \
   bash "$checker" --root "$root_ac" --journal "$tmp/journal-suspend-fail" --sleep-py "$tmp/patched-sleep.py"
 expect_stdout_contains "fails on suspend_fail" "FAIL  journal_lid_suspend:"
 
-# 11. CLI error handling (exit 2)
+# 11. Unset HandleLidSwitchExternalPower ("") falls back to HandleLidSwitch on AC (F3)
+expect_rc "unset HandleLidSwitchExternalPower on AC falls back to HandleLidSwitch" 0 \
+  env BUSCTL_CMD="$tmp/busctl-ac-unset" INHIBIT_CMD="$tmp/inhibit-ok" \
+  bash "$checker" --root "$root_ac" --skip-journal --sleep-py "$tmp/patched-sleep.py" --require-battery-ready
+expect_stdout_contains "unset external-power prints fallback" "HandleLidSwitchExternalPower=unset OnExternalPower=true InhibitDelayMax=15s (effective now: external-power (unset) -> suspend)"
+
+# 12. Failing busctl fails under --require-battery-ready (F4)
+expect_rc "failing busctl fails under --require-battery-ready" 1 \
+  env BUSCTL_CMD="$tmp/busctl-fail" INHIBIT_CMD="$tmp/inhibit-ok" \
+  bash "$checker" --root "$root_ac" --skip-journal --sleep-py "$tmp/patched-sleep.py" --require-battery-ready
+expect_stdout_contains "failing busctl reports FAIL" "FAIL  logind_lid_policy: could not query org.freedesktop.login1.Manager"
+
+# 13. Failing systemd-inhibit warns instead of PASS (F5)
+expect_rc "failing systemd-inhibit warns instead of PASS" 0 \
+  env BUSCTL_CMD="$tmp/busctl-bat-suspend" INHIBIT_CMD="$tmp/inhibit-fail" \
+  bash "$checker" --root "$root_ac" --skip-journal --sleep-py "$tmp/patched-sleep.py"
+expect_stdout_contains "failing systemd-inhibit prints WARN" "WARN  sleep_inhibitors: could not query"
+
+# 14. systemd-inhibit awk column anchoring handles COMM=sleep/WHAT=idle and WHO="idle blocker"/WHAT=handle-lid-switch (F6)
+expect_rc "COMM=sleep with WHAT=idle does not false-fail" 0 \
+  env BUSCTL_CMD="$tmp/busctl-bat-suspend" INHIBIT_CMD="$tmp/inhibit-comm-sleep-what-idle" \
+  bash "$checker" --root "$root_ac" --skip-journal --sleep-py "$tmp/patched-sleep.py"
+expect_stdout_contains "COMM=sleep WHAT=idle passes sleep_inhibitors" "PASS  sleep_inhibitors: no sleep/lid block inhibitors"
+
+expect_rc "WHO containing idle with WHAT=handle-lid-switch is caught as FAIL" 1 \
+  env BUSCTL_CMD="$tmp/busctl-bat-suspend" INHIBIT_CMD="$tmp/inhibit-who-idle-what-lid" \
+  bash "$checker" --root "$root_ac" --skip-journal --sleep-py "$tmp/patched-sleep.py"
+expect_stdout_contains "WHO idle blocker caught" "FAIL  sleep_inhibitors: blocking lid/sleep inhibitor active: idle blocker(handle-lid-switch:block)"
+
+# 15. sleep.py auto-discovery isolates --root from host HOME, scans non-dev users and lab/engine copies, warns when absent (F7)
+host_fake_home=$tmp/host-fake-home
+mkdir -p "$host_fake_home/.local/share/omarchy-m-test/omarchy_m_test"
+printf 'HandleLidSwitchExternalPower OnExternalPower\n' >"$host_fake_home/.local/share/omarchy-m-test/omarchy_m_test/sleep.py"
+
+root_nondev=$tmp/root-nondev
+make_root "$root_nondev"
+rm -rf "$root_nondev/home/dev"
+mkdir -p "$root_nondev/home/clempe/.local/share/lab/engine/0.2.16/omarchy-m-test/omarchy_m_test"
+printf 'LOGIND_PROPERTIES = ("Docked", "HandleLidSwitch", "HandleLidSwitchDocked")\n' \
+  >"$root_nondev/home/clempe/.local/share/lab/engine/0.2.16/omarchy-m-test/omarchy_m_test/sleep.py"
+
+expect_rc "--root ignores patched host HOME and flags unpatched non-dev lab/engine sleep.py" 0 \
+  env HOME="$host_fake_home" BUSCTL_CMD="$tmp/busctl-bat-suspend" INHIBIT_CMD="$tmp/inhibit-ok" \
+  bash "$checker" --root "$root_nondev" --skip-journal
+expect_stdout_contains "detects lab/engine unpatched sleep.py under non-dev home" "WARN  omarchy_m_test_sleep: $root_nondev/home/clempe/.local/share/lab/engine/0.2.16/omarchy-m-test/omarchy_m_test/sleep.py ignores HandleLidSwitchExternalPower/OnExternalPower"
+
+root_nosleeppy=$tmp/root-nosleeppy
+make_root "$root_nosleeppy"
+rm -rf "$root_nosleeppy/home"
+expect_rc "missing sleep.py warns instead of PASS" 0 \
+  env HOME="$host_fake_home" BUSCTL_CMD="$tmp/busctl-bat-suspend" INHIBIT_CMD="$tmp/inhibit-ok" \
+  bash "$checker" --root "$root_nosleeppy" --skip-journal
+expect_stdout_contains "missing sleep.py prints WARN" "WARN  omarchy_m_test_sleep: omarchy-m-test sleep.py not found"
+
+# 16. User-only journal without systemd-logind entries warns instead of PASS (F8)
+cat >"$tmp/journal-user-only" <<'EOF'
+Dec 10 20:16:01 lab-m5-pro omarchy-shell[1880]: user session started
+EOF
+expect_rc "user-only journal without systemd-logind entries warns" 0 \
+  env BUSCTL_CMD="$tmp/busctl-bat-suspend" INHIBIT_CMD="$tmp/inhibit-ok" \
+  bash "$checker" --root "$root_ac" --journal "$tmp/journal-user-only" --sleep-py "$tmp/patched-sleep.py"
+expect_stdout_contains "warns system journal not readable" "WARN  journal_lid_suspend:"
+
+# 17. CLI error handling (exit 2)
 expect_rc "unreadable --journal exits 2" 2 bash "$checker" --journal "$tmp/missing"
 expect_stderr_contains "unreadable journal error" "journal file unreadable"
 expect_rc "unreadable --sleep-py exits 2" 2 bash "$checker" --sleep-py "$tmp/missing"
 expect_stderr_contains "unreadable sleep-py error" "sleep.py file unreadable"
 expect_rc "unknown flag exits 2" 2 bash "$checker" --bogus
 
-# 12. Patch sanity checks
+# 18. Patch sanity checks
 if [[ -s $patch ]]; then
   pass "patch file exists and is non-empty"
 else
@@ -257,6 +329,7 @@ for needle in \
   "diff --git a/cli/omarchy_m_test/sleep.py b/cli/omarchy_m_test/sleep.py" \
   "HandleLidSwitchExternalPower" \
   "OnExternalPower" \
+  "SUSPEND_UNPLUG_WARNING" \
   "UNPLUG_POWER_SCRIPT" \
   "lid.ended = t" \
   "diff --git a/cli/tests/test_sleep.py b/cli/tests/test_sleep.py" \

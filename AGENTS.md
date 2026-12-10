@@ -83,7 +83,7 @@ row below. A task whose fix lives only on the Mac isn't done.
   Omarchy 4.6.1+'s `HandleLidSwitchExternalPower=ignore` vs `OnExternalPower`, Hyprland Apple SMC
   lid bindings, `mem_sleep`, blocking inhibitors, installed `omarchy-m-test` `sleep.py` status, and
   boot journal suspend/resume history). Offline tests: `tools/tests/lid-suspend-check-test.sh`
-  (44 checks).
+  (61 checks).
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and
