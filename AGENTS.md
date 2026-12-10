@@ -97,6 +97,13 @@ row below. A task whose fix lives only on the Mac isn't done.
   gyroscope stillness, quaternion-only `aop-sensors-devmotion6` with opt-in `--probe-devmotion`,
   and installed `omarchy-m-test` `hwread.py`/`sensors.py` status). Offline tests:
   `tools/tests/j714s-motion-check-test.sh` (55 checks).
+- `tools/als-kbd-backlight-check.sh` is a read-only ambient-light keyboard-backlight readiness audit
+  for Apple Silicon Macs (`J714s` M5 Pro, `J616c` M4 Max, M1–M5): inspects IIO ALS lux/colour
+  temperature and expected `#142` curve, bare vs prefixed `*kbd_backlight*` LED and `brightnessctl`,
+  both `omarchy-brightness-keyboard-auto.service` (`omacom/omarchy-mac-pkgs#142`) and
+  `aurora-kbd-light.service` (`omacom/omarchy-maclab#91`), `wluma` screen-only status, `systemd --user`
+  session/lock/lid/`logind`/`flock` prerequisites, and installed `omarchy-m-test` compatibility
+  (`--require-auto-active`). Offline tests: `tools/tests/als-kbd-backlight-check-test.sh` (53 checks).
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and
