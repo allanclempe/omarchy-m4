@@ -303,7 +303,57 @@ expect_rc "missing sleep.py warns instead of PASS" 0 \
   bash "$checker" --root "$root_nosleeppy" --skip-journal
 expect_stdout_contains "missing sleep.py prints WARN" "WARN  omarchy_m_test_sleep: omarchy-m-test sleep.py not found"
 
-# 16. User-only journal without systemd-logind entries warns instead of PASS (F8)
+# 16. Newest lab/engine version wins over stale unpatched older engine directory (F11)
+mkdir -p "$root_nondev/home/clempe/.local/share/lab/engine/0.2.17/omarchy-m-test/omarchy_m_test"
+printf 'LOGIND_PROPERTIES = ("Docked", "HandleLidSwitch", "HandleLidSwitchDocked", "HandleLidSwitchExternalPower", "OnExternalPower")\n' \
+  >"$root_nondev/home/clempe/.local/share/lab/engine/0.2.17/omarchy-m-test/omarchy_m_test/sleep.py"
+expect_rc "newest patched lab/engine 0.2.17 supersedes stale unpatched 0.2.16" 0 \
+  env HOME="$host_fake_home" BUSCTL_CMD="$tmp/busctl-bat-suspend" INHIBIT_CMD="$tmp/inhibit-ok" \
+  bash "$checker" --root "$root_nondev" --skip-journal
+expect_stdout_contains "checks newest 0.2.17 engine and passes" "PASS  omarchy_m_test_sleep: $root_nondev/home/clempe/.local/share/lab/engine/0.2.17/omarchy-m-test/omarchy_m_test/sleep.py checks HandleLidSwitchExternalPower and OnExternalPower"
+
+# 17. Live JOURNALCTL_CMD path uses explicit OR filters (never -k combined with -t) and includes systemd-sleep (F10)
+make_stub "$tmp/journalctl-live" '
+has_k=0; has_t=0; has_kernel=0; has_logind=0; has_sleep=0; has_lab=0; has_plus=0
+for arg in "$@"; do
+  case "$arg" in
+    -k) has_k=1 ;;
+    -t) has_t=1 ;;
+    _TRANSPORT=kernel) has_kernel=1 ;;
+    SYSLOG_IDENTIFIER=systemd-logind) has_logind=1 ;;
+    SYSLOG_IDENTIFIER=systemd-sleep) has_sleep=1 ;;
+    SYSLOG_IDENTIFIER=lab-agent) has_lab=1 ;;
+    +) has_plus=1 ;;
+  esac
+done
+if [ "$has_k" = 1 ] && [ "$has_t" = 1 ]; then
+  echo "-- No entries --"
+  exit 0
+fi
+if [ "$has_kernel" = 1 ] && [ "$has_logind" = 1 ] && [ "$has_sleep" = 1 ] && [ "$has_lab" = 1 ] && [ "$has_plus" = 1 ]; then
+  cat <<'\''EOF'\''
+Dec 10 20:30:23 lab-m5-pro systemd-logind[1262]: Lid closed.
+Dec 10 20:30:23 lab-m5-pro systemd-logind[1262]: Suspending...
+Dec 10 20:30:27 lab-m5-pro kernel: PM: suspend entry (s2idle)
+Dec 11 06:37:19 lab-m5-pro systemd-logind[1262]: Lid opened.
+Dec 11 06:37:19 lab-m5-pro kernel: PM: suspend exit
+EOF
+  exit 0
+fi
+exit 1
+'
+expect_rc "live JOURNALCTL_CMD uses OR filter and passes --require-suspend-seen" 0 \
+  env BUSCTL_CMD="$tmp/busctl-bat-suspend" INHIBIT_CMD="$tmp/inhibit-ok" JOURNALCTL_CMD="$tmp/journalctl-live" \
+  bash "$checker" --root "$root_ac" --sleep-py "$tmp/patched-sleep.py" --require-suspend-seen
+expect_stdout_contains "live journalctl sees suspend entry" "PASS  journal_lid_suspend: source=journalctl -b lid_closed=1 lid_opened=1 logind_susp=1 suspend_entry=1(s2idle) suspend_exit=1 suspend_fail=0"
+
+make_stub "$tmp/journalctl-no-entries" 'echo "-- No entries --"'
+expect_rc "journalctl returning only -- No entries -- warns instead of passing" 0 \
+  env BUSCTL_CMD="$tmp/busctl-bat-suspend" INHIBIT_CMD="$tmp/inhibit-ok" JOURNALCTL_CMD="$tmp/journalctl-no-entries" \
+  bash "$checker" --root "$root_ac" --sleep-py "$tmp/patched-sleep.py"
+expect_stdout_contains "-- No entries -- treated as unreadable journal" "WARN  journal_lid_suspend: could not read boot journal"
+
+# 18. User-only journal without systemd-logind entries warns instead of PASS (F8)
 cat >"$tmp/journal-user-only" <<'EOF'
 Dec 10 20:16:01 lab-m5-pro omarchy-shell[1880]: user session started
 EOF
