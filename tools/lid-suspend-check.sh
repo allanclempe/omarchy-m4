@@ -316,27 +316,37 @@ fi
 
 # 6. Installed omarchy-m-test sleep.py awareness
 sleep_py_candidates=()
+add_sleep_py_cand() {
+  local cand=$1 prev
+  [[ -r $cand ]] || return 0
+  for prev in "${sleep_py_candidates[@]}"; do
+    [[ $prev == "$cand" ]] && return 0
+  done
+  sleep_py_candidates+=("$cand")
+}
+
+add_home_sleep_py() {
+  local home_dir=$1 newest=""
+  local engines=()
+  add_sleep_py_cand "$home_dir/.local/share/omarchy-m-test/omarchy_m_test/sleep.py"
+  shopt -s nullglob
+  engines=("$home_dir"/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test/sleep.py)
+  shopt -u nullglob
+  if ((${#engines[@]} > 0)); then
+    newest=$(printf '%s\n' "${engines[@]}" | sort -V | tail -n 1)
+    add_sleep_py_cand "$newest"
+  fi
+}
+
 if ((sleep_py_explicit)); then
   sleep_py_candidates=("$sleep_py")
 else
-  shopt -s nullglob
   if [[ -z $root && -n ${HOME:-} ]]; then
-    for cand in \
-      "$HOME/.local/share/omarchy-m-test/omarchy_m_test/sleep.py" \
-      "$HOME"/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test/sleep.py; do
-      [[ -r $cand ]] && sleep_py_candidates+=("$cand")
-    done
+    add_home_sleep_py "$HOME"
   fi
-  for cand in \
-    "$root"/home/*/.local/share/omarchy-m-test/omarchy_m_test/sleep.py \
-    "$root"/home/*/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test/sleep.py; do
-    if [[ -r $cand ]]; then
-      seen=0
-      for prev in "${sleep_py_candidates[@]}"; do
-        [[ $prev == "$cand" ]] && { seen=1; break; }
-      done
-      ((seen)) || sleep_py_candidates+=("$cand")
-    fi
+  shopt -s nullglob
+  for home_dir in "$root"/home/*; do
+    [[ -d $home_dir ]] && add_home_sleep_py "$home_dir"
   done
   shopt -u nullglob
 fi
@@ -371,8 +381,12 @@ if ((! skip_journal)); then
   if ((journal_explicit)); then
     journal_src=$journal_file
   elif command -v "$journalctl_cmd" >/dev/null 2>&1 &&
-       journal_text=$("$journalctl_cmd" -b -k -t systemd-logind -t lab-agent --no-pager 2>/dev/null) &&
-       [[ -n $journal_text ]]; then
+       journal_text=$("$journalctl_cmd" -b --no-pager \
+         _TRANSPORT=kernel + \
+         SYSLOG_IDENTIFIER=systemd-logind + \
+         SYSLOG_IDENTIFIER=systemd-sleep + \
+         SYSLOG_IDENTIFIER=lab-agent 2>/dev/null) &&
+       [[ -n $(grep -v '^-- No entries --$' <<<"$journal_text" || true) ]]; then
     journal_src="journalctl -b"
   fi
 
