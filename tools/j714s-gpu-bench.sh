@@ -300,9 +300,8 @@ check_borealis_c() {
 import re, sys
 from pathlib import Path
 txt = Path(sys.argv[1]).read_text(errors="replace")
-if re.search(r"""BENCH_DRIVER_ID_AURORA_BOREALIS""", txt):
-    raise SystemExit(0)
-if re.search(r"""driverID\s*==\s*(?:\(VkDriverId\)\s*)?35\b""", txt):
+# Require an actual driverID comparison against Borealis (35), not merely an unused macro definition
+if re.search(r"""driverID\s*==\s*(?:BENCH_DRIVER_ID_AURORA_BOREALIS|VK_DRIVER_ID_AURORA_BOREALIS|(?:\(\s*VkDriverId\s*\)\s*)?35\b)""", txt):
     raise SystemExit(0)
 raise SystemExit(1)
 PY
@@ -914,8 +913,9 @@ int main(int argc, char **argv) {
       }
     }
     qsort(gpus, 15, sizeof(double), cmp_d);
+    /* Timed region runs steps (64) atomic dispatches + 1 mid-chain copy_ab snapshot = steps + 1 dispatches (64 barriers). */
     printf("%-14s %10.3f  %10.3f  %11.1f  %u\n", "atomics_x64", gpus[7], gpus[0],
-           gpus[7] * 1e6 / (double)steps, bad);
+           gpus[7] * 1e6 / (double)(steps + 1u), bad);
     vkUnmapMemory(dev, m_bins); vkUnmapMemory(dev, m_snap);
     if (bad) { fprintf(stderr, "FAIL: atomics_x64 had %u mismatches\n", bad); return 1; }
   }

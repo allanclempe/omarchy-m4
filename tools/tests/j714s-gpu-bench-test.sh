@@ -54,7 +54,8 @@ trap 'rm -rf "$tmp"' EXIT
 make_fixture() {
   local dir=$1
   mkdir -p "$dir/gpu" "$dir/pkg-ok/gpu_native" "$dir/pkg-old/gpu_native" \
-           "$dir/pkg-stray35/gpu_native" "$dir/pkg-old-c/gpu_native"
+           "$dir/pkg-stray35/gpu_native" "$dir/pkg-old-c/gpu_native" \
+           "$dir/pkg-unused-macro-c/gpu_native"
   printf '2\n' >"$dir/gpu/idle_off_delay_ms"
   cat >"$dir/gpu/agx_stats" <<'EOF'
 pstate_status valid
@@ -146,6 +147,10 @@ PY
   cat >"$dir/pkg-ok/gpu_native/benchmark.c" <<'C'
 #define BENCH_DRIVER_ID_MESA_HONEYKRISP ((VkDriverId)26)
 #define BENCH_DRIVER_ID_AURORA_BOREALIS ((VkDriverId)35)
+static bool native_identity(const VkPhysicalDeviceDriverProperties *driver) {
+  return driver->driverID == BENCH_DRIVER_ID_MESA_HONEYKRISP ||
+         driver->driverID == BENCH_DRIVER_ID_AURORA_BOREALIS;
+}
 C
 
   # Unpatched install
@@ -176,6 +181,20 @@ PY
   cp "$dir/pkg-ok/gpu_native/launcher.py" "$dir/pkg-old-c/gpu_native/"
   cat >"$dir/pkg-old-c/gpu_native/benchmark.c" <<'C'
 #define BENCH_DRIVER_ID_MESA_HONEYKRISP ((VkDriverId)26)
+static bool native_identity(const VkPhysicalDeviceDriverProperties *driver) {
+  return driver->driverID == BENCH_DRIVER_ID_MESA_HONEYKRISP;
+}
+C
+
+  # Partial backport: benchmark.c defines Borealis macro without comparing driverID
+  cp "$dir/pkg-ok/gpu_benchmark.py" "$dir/pkg-unused-macro-c/"
+  cp "$dir/pkg-ok/gpu_native/launcher.py" "$dir/pkg-unused-macro-c/gpu_native/"
+  cat >"$dir/pkg-unused-macro-c/gpu_native/benchmark.c" <<'C'
+#define BENCH_DRIVER_ID_MESA_HONEYKRISP ((VkDriverId)26)
+#define BENCH_DRIVER_ID_AURORA_BOREALIS ((VkDriverId)35)
+static bool native_identity(const VkPhysicalDeviceDriverProperties *driver) {
+  return driver->driverID == BENCH_DRIVER_ID_MESA_HONEYKRISP;
+}
 C
 }
 
@@ -246,6 +265,16 @@ run_bench \
   --require-borealis-bench
 assert_eq "unpatched benchmark.c fail exit 1" "1" "$last_rc"
 assert_contains "unpatched benchmark.c fail msg" "missing-borealis-driver-id-35" "$last_out"
+
+# 4d. benchmark.c defining BENCH_DRIVER_ID_AURORA_BOREALIS without comparing driverID must fail
+run_bench \
+  --vk-probe-json "$tmp/fx/vk-m5-cached.json" \
+  --gpu-sysfs "$tmp/fx/gpu" \
+  --power-profile "$tmp/fx/profile" \
+  --pkg-dir "$tmp/fx/pkg-unused-macro-c" \
+  --require-borealis-bench
+assert_eq "unused macro benchmark.c fail exit 1" "1" "$last_rc"
+assert_contains "unused macro benchmark.c fail msg" "missing-borealis-driver-id-35" "$last_out"
 
 # 5. Missing omarchy-m-test install fails with --require-borealis-bench
 run_bench \
