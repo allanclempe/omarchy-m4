@@ -1,0 +1,131 @@
+diff --git a/arch/arm64/boot/dts/apple/t6050-j714s.dts b/arch/arm64/boot/dts/apple/t6050-j714s.dts
+index 19e1611a6..390b29710 100644
+--- a/arch/arm64/boot/dts/apple/t6050-j714s.dts
++++ b/arch/arm64/boot/dts/apple/t6050-j714s.dts
+@@ -540,82 +540,91 @@ fan-F1Ac {
+ #include "t6050-isp.dtsi"
+ 
+ /*
+- * The J714s camera sizes: sensor config 8 (the 3040x2880 frame binned 2x2 to 1520x1440)
+- * cropped and scaled by the ISP per size. Binning averages four pixels: indoors it shows
+- * a third to a fifth of the luma noise and about half the colour noise of the
+- * full-resolution configs (5, 6, 7 and 0), for some fine detail. Each crop is centred on
+- * the frame, where the lens covers it: the landscape sizes take two-thirds of its width,
+- * the portrait sizes the same length of its height and the square that side. The binned
+- * crops are too small for the driver to derive 1280x960 and 960x1280 from them without
+- * upscaling, so those two are listed as well.
++ * The ISP firmware runs MLVNR and face detection on the ANE (ane0's DAPF
++ * already opens the T6050 ISP peer doorbell 0x581668000..0x581668003).
++ *
++ * The J714s front camera is an IMX958: stream firmware configuration 6, two
++ * stacked 3040x2880 frames of which the ISP processes the first, matching
++ * isp-imx958.dtsi and macOS's framing. With ANE MLVNR and per-module NVM
++ * colour shading active, full-width config 6 recovers native 1080p spatial
++ * resolution and wider FOV instead of upscaling 2x2-binned config 8's
++ * 1012x570 crop.
+  */
+ &isp0 {
++	apple,ane = <&ane0>;
+ 	/delete-property/ apple,camera-indicator;
+ 	/delete-node/ sensor-presets;
+ 
+ 	sensor-presets {
+ 		/* 1920x1080 */
+ 		preset0 {
+-			apple,config-index = <8>;
+-			apple,input-size = <1520 1440>;
++			apple,config-index = <6>;
++			apple,input-size = <3040 5760>;
+ 			apple,output-size = <1920 1080>;
+-			apple,crop = <254 434 1012 570>;
++			apple,crop = <176 684 2688 1512>;
+ 		};
+ 		/* 640x480 */
+ 		preset1 {
+-			apple,config-index = <8>;
+-			apple,input-size = <1520 1440>;
++			apple,config-index = <6>;
++			apple,input-size = <3040 5760>;
+ 			apple,output-size = <640 480>;
+-			apple,crop = <254 340 1012 760>;
++			apple,crop = <176 432 2688 2016>;
+ 		};
+ 		/* 1280x720 */
+ 		preset2 {
+-			apple,config-index = <8>;
+-			apple,input-size = <1520 1440>;
++			apple,config-index = <6>;
++			apple,input-size = <3040 5760>;
+ 			apple,output-size = <1280 720>;
+-			apple,crop = <254 434 1012 570>;
++			apple,crop = <176 684 2688 1512>;
+ 		};
+ 		/* 1760x1328 */
+ 		preset3 {
+-			apple,config-index = <8>;
+-			apple,input-size = <1520 1440>;
++			apple,config-index = <6>;
++			apple,input-size = <3040 5760>;
+ 			apple,output-size = <1760 1328>;
+-			apple,crop = <254 338 1012 764>;
++			apple,crop = <176 426 2688 2028>;
+ 		};
+ 		/* 1328x1760 */
+ 		preset4 {
+-			apple,config-index = <8>;
+-			apple,input-size = <1520 1440>;
++			apple,config-index = <6>;
++			apple,input-size = <3040 5760>;
+ 			apple,output-size = <1328 1760>;
+-			apple,crop = <378 214 764 1012>;
++			apple,crop = <506 96 2028 2688>;
+ 		};
+ 		/* 1552x1552 */
+ 		preset5 {
+-			apple,config-index = <8>;
+-			apple,input-size = <1520 1440>;
++			apple,config-index = <6>;
++			apple,input-size = <3040 5760>;
+ 			apple,output-size = <1552 1552>;
+-			apple,crop = <254 214 1012 1012>;
++			apple,crop = <176 96 2688 2688>;
+ 		};
+ 		/* 1080x1920 */
+ 		preset6 {
+-			apple,config-index = <8>;
+-			apple,input-size = <1520 1440>;
++			apple,config-index = <6>;
++			apple,input-size = <3040 5760>;
+ 			apple,output-size = <1080 1920>;
+-			apple,crop = <474 214 570 1012>;
++			apple,crop = <764 96 1512 2688>;
+ 		};
+ 		/* 1280x960 */
+ 		preset7 {
+-			apple,config-index = <8>;
+-			apple,input-size = <1520 1440>;
++			apple,config-index = <6>;
++			apple,input-size = <3040 5760>;
+ 			apple,output-size = <1280 960>;
+-			apple,crop = <254 340 1012 760>;
++			apple,crop = <176 432 2688 2016>;
+ 		};
+ 		/* 960x1280 */
+ 		preset8 {
+-			apple,config-index = <8>;
+-			apple,input-size = <1520 1440>;
++			apple,config-index = <6>;
++			apple,input-size = <3040 5760>;
+ 			apple,output-size = <960 1280>;
+-			apple,crop = <380 214 760 1012>;
++			apple,crop = <512 96 2016 2688>;
++		};
++		/* 3040x2880 (full sensor) */
++		preset9 {
++			apple,config-index = <6>;
++			apple,input-size = <3040 5760>;
++			apple,output-size = <3040 2880>;
++			apple,crop = <0 0 3040 2880>;
+ 		};
+ 	};
+ };
