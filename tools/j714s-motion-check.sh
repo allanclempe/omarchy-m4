@@ -296,10 +296,9 @@ if ((dt_has_accel || dt_has_gyro)); then
     fail_check "dt_aop_motion_cal" "missing/empty bootloader calibration properties: ${cal_missing[*]}"
   fi
 else
+  m1n1_source="booted ESP"
   if ((!m1n1_explicit)); then
     for cand in \
-      "$root/usr/lib/asahi-boot/m1n1.bin" \
-      "$root/usr/lib/m1n1/m1n1.bin" \
       "$root/boot/efi/m1n1/boot-ctxr.bin" \
       "$root/boot/efi/m1n1/boot.bin"; do
       if [[ -r $cand ]]; then
@@ -307,12 +306,31 @@ else
         break
       fi
     done
+    if [[ -z $m1n1_bin ]]; then
+      for cand in \
+        "$root/usr/lib/asahi-boot/m1n1.bin" \
+        "$root/usr/lib/m1n1/m1n1.bin"; do
+        if [[ -r $cand ]]; then
+          m1n1_bin=$cand
+          m1n1_source="package payload; ESP unreadable"
+          break
+        fi
+      done
+    fi
+  else
+    m1n1_source="explicit"
   fi
   if [[ -n $m1n1_bin && -r $m1n1_bin ]]; then
-    if grep -aFq "apple,range-intrinsic-cal" "$m1n1_bin" 2>/dev/null; then
-      pass_check "dt_aop_motion_cal" "Stage 2 ($m1n1_bin) already carries Aura #306 calibration copy; waiting on #4441 DTB accel/gyro nodes"
+    has_cal_str=0
+    has_306_str=0
+    LC_ALL=C grep -aFzxq "apple,range-intrinsic-cal" "$m1n1_bin" 2>/dev/null && has_cal_str=1
+    LC_ALL=C grep -aFzxq -- "-aop" "$m1n1_bin" 2>/dev/null && has_306_str=1
+    if ((has_cal_str && has_306_str)); then
+      pass_check "dt_aop_motion_cal" "Stage 2 ($m1n1_bin, $m1n1_source) carries Aura #306 calibration copy; waiting on #4441 DTB accel/gyro nodes"
+    elif ((has_cal_str)); then
+      gap_check "dt_aop_motion_cal" "Stage 2 ($m1n1_bin, $m1n1_source) carries legacy AOP calibration copy without Aura #306 dt_find_aop (-aop) lookup"
     else
-      gap_check "dt_aop_motion_cal" "Stage 2 ($m1n1_bin) lacks Aura #306 calibration strings (apple,range-intrinsic-cal)"
+      gap_check "dt_aop_motion_cal" "Stage 2 ($m1n1_bin, $m1n1_source) lacks Aura #306 calibration strings (apple,range-intrinsic-cal)"
     fi
   else
     warn_check "dt_aop_motion_cal" "accel/gyro DT nodes absent and Stage 2 binary not readable to verify Aura #306"
@@ -339,7 +357,7 @@ if [[ -n $modinfo_out ]]; then
   if ((has_accel_alias && has_gyro_alias)); then
     pass_check "kernel_aop_motion_driver" "aop_motion advertises $expected_accel_compat and $expected_gyro_compat"
   else
-    aliases=$(grep -E '^alias:[[:space:]]+of:' <<<"$modinfo_out" | awk '{print $2}' | paste -sd',' -)
+    aliases=$(awk '/^alias:[[:space:]]+of:/ { printf "%s%s", (n++ ? "," : ""), $2 }' <<<"$modinfo_out")
     gap_check "kernel_aop_motion_driver" "aop_motion lacks $expected_accel_compat / $expected_gyro_compat (aliases: ${aliases:-none}; needs aurora-silicon/linux#4441)"
   fi
 else
@@ -497,23 +515,39 @@ if [[ -n $devm_dev ]]; then
   mname=$(tr -d '\r\n' <"$devm_dev/name" 2>/dev/null || echo "unnamed")
   if ((probe_devmotion)); then
     qfile="$devm_dev/in_rot_quaternion_raw"
-    [[ -r "$devm_dev/in_rot_quaternion_input" ]] && qfile="$devm_dev/in_rot_quaternion_input"
+    q_is_input=0
+    if [[ -r "$devm_dev/in_rot_quaternion_input" ]]; then
+      qfile="$devm_dev/in_rot_quaternion_input"
+      q_is_input=1
+    fi
+    qscale=""
+    if ((!q_is_input)) && [[ -r "$devm_dev/in_rot_quaternion_scale" ]]; then
+      qscale=$(tr -d ' \r\n' <"$devm_dev/in_rot_quaternion_scale" 2>/dev/null || true)
+    fi
     if qval=$(cat "$qfile" 2>/dev/null) && [[ -n $qval ]]; then
-      qnorm=$(awk -v q="$qval" 'BEGIN {
-        n = split(q, a, /[[:space:]]+/);
-        if (n < 4) { print "BAD 0"; exit }
-        s = 1073741824.0;
-        w = a[1]/s; x = a[2]/s; y = a[3]/s; z = a[4]/s;
+      qnorm=$(awk -v q="$qval" -v is_input="$q_is_input" -v qscale="$qscale" 'BEGIN {
+        n = split(q, a);
+        if (n < 4) { print "BAD 0 raw"; exit }
+        if (is_input == 1) {
+          s = 1.0; label = "norm";
+        } else if (qscale != "" && (qscale + 0) > 0) {
+          s = qscale + 0; label = "norm";
+        } else {
+          s = 1.0 / 1073741824.0; label = "Q30 norm";
+        }
+        w = a[1]*s; x = a[2]*s; y = a[3]*s; z = a[4]*s;
         norm = sqrt(w*w + x*x + y*y + z*z);
         ok = (norm >= 0.95 && norm <= 1.05) ? "OK" : "BAD";
-        printf "%s %.4f\n", ok, norm;
+        printf "%s %.4f %s\n", ok, norm, label;
       }')
       qok=${qnorm%% *}
-      qmag=${qnorm#* }
+      qrest=${qnorm#* }
+      qmag=${qrest%% *}
+      qlabel=${qrest#* }
       if [[ $qok == "OK" ]]; then
-        pass_check "iio_devmotion6" "$(basename "$devm_dev") ($mname): quaternion-only fusion live (Q30 norm=$qmag)"
+        pass_check "iio_devmotion6" "$(basename "$devm_dev") ($mname): quaternion-only fusion live ($qlabel=$qmag)"
       else
-        fail_check "iio_devmotion6" "$(basename "$devm_dev") ($mname): quaternion sample malformed or non-unit (raw='$qval', norm=$qmag)"
+        fail_check "iio_devmotion6" "$(basename "$devm_dev") ($mname): quaternion sample malformed or non-unit (raw='$qval', $qlabel=$qmag)"
       fi
     else
       warn_check "iio_devmotion6" "$(basename "$devm_dev") ($mname): quaternion-only fusion returned ENODATA/unreadable (expected while accel/gyro are uncalibrated)"
@@ -529,12 +563,13 @@ fi
 find_newest_py() {
   local rel=$1
   local best="" best_mtime=-1 f mtime
+  shopt -s nullglob
   local candidates=(
     "$root/home"/*/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test/"$rel"
     "$root/home"/*/.local/share/omarchy-m-test/omarchy_m_test/"$rel"
     "$root/usr/lib/python"*/site-packages/omarchy_m_test/"$rel"
   )
-  shopt -s nullglob
+  shopt -u nullglob
   for f in "${candidates[@]}"; do
     [[ -r $f ]] || continue
     mtime=$(stat -c '%Y' "$f" 2>/dev/null || echo 0)
@@ -543,7 +578,6 @@ find_newest_py() {
       best_mtime=$mtime
     fi
   done
-  shopt -u nullglob
   printf '%s\n' "$best"
 }
 
