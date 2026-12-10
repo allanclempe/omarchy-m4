@@ -3195,3 +3195,24 @@ Tested the upstream deep-sleep, external-display, and USB-C stack on the 16-inch
     - 2/2 consecutive deep sleeps with active fixed HDMI (`3a2e00000.dcp`, `dcp_fixed_hdmi_reconnect: DP2HDMI HPD connected:1` back cleanly after both wakes).
     - `systemctl --failed`: 0 failed units.
   - Opened standalone PR `aurora-silicon/linux#5004` (`e80cc2dc2c71` on `main` `403bd959de38`, adding `apcie_wake_late`/`gp_late` wake-timeout reporting on top of `f6433abb81a6`) with a compiled host regression test (`tools/asahi/t6041-sleep-apcie-auto-tests.{c,py}`, registered in `tools/asahi/run-host-tests.py`: 7/7 passing including `--ref 403bd959de38` and 5 mutations `no-save-wake`, `no-clk-wake`, `no-clear-poll`, `wrong-order`, `wake-gp-order`; 0 `checkpatch.pl --strict` errors/warnings), mirrored as `patches/linux-t6041-sleep-wake-auto-apcie.patch`. Open PR `aurora-silicon/linux#4741` (`d91a8dd583`) also adds a save-side `t6041_ps_clear_auto()` call on `ps_apcie_sys_gp`/`ps_apcie_phy_sw` and a wake-side call on `ps_apcie_sys_gp` alongside its broader T6041 auto-PM/idle-power DT changes (defining `t6041_ps_clear_auto()` as `void` vs `#5004`'s `int`), so whichever PR lands second will rebase onto the other. Exact-head `e80cc2dc2c71` boot and consecutive deep-sleep hardware row on J616c is still pending.
+
+### 9.123 GPU-zone `sustainable-power = <48000>` under 10 min of GPU load on the J616c (OMS-69, 2026-12-10)
+
+`aurora-silicon/linux#4071` (draft, `6e39bd6eb580`) carries 9.106's DT fix. RyanTheTide's batched regression run (2026-12-08) was clean on `J413`, `J616s` and `Neo`, but the T6041 it targets isn't in the lab, so this is the first run on a J614c/J616c.
+
+- **Method:** the J616c ran `linux-aurora` `7.3.0-1-4.4` (without #4071) in its Hyprland session. Instead of booting a new DTB, `sustainable_power` on `thermal_zone18..21` (`gpu0..3-thermal`) was written through sysfs (root, gone at reboot). `power_allocator` compares `tzp->sustainable_power` with its own copy on every pass and re-estimates its PID constants when it changes, so this is what the DT property does after bind. Load: `vkmark --size 1920x1080` looped for 600 s, `vkmark` installed for the test and removed after. A logger sampled every 2 s: the four GPU zone temperatures, `sustainable_power`, `k_po`/`k_pu`, `cur_state` of the zones' cooling devices (`cpufreq-cpu0`, `-cpu1`, `-cpu9`, the three CPU clusters) and each cluster's `scaling_cur_freq`. Both runs started from about 52 °C.
+- **Baseline (`0`):** idle shows `k_po=0 k_pu=0`. At t=92 s, the first pass above 90 °C, the zones estimate `sustainable_power=5694`, `k_po=530`, `k_pu=1060`: 9.106's minimum-OPP sum, now seen live. During the first spike (t=92–112 s, peak 105.2 °C) all three clusters drop to their deepest state within 6 s (`cur_state` 17/6/17; cpu0 and cpu9 at 1.8 GHz, cpu1 at 1.02 GHz) and are back at full clock by t=114 s. A second spike (t=222–232 s, 101.8 °C) throttles to 4.1 GHz. CPU throttled for about 32 s in total.
+- **With `48000`:** at t=93 s the zones re-estimate `k_po=4468`, `k_pu=8936`, as 9.106 predicted. The CPU clusters are never throttled (`cur_state` 0 throughout; lowest clocks 4.1/2.59/4.51 GHz, cpufreq's own choice).
+- **Comparison (600 s each):**
+
+  | | `0` (estimated `5694`) | `48000` |
+  | --- | --- | --- |
+  | GPU zone peak / mean | 105.2 / 76.1 °C | 104.4 / 75.7 °C |
+  | Time at or above 90 / 101 °C | about 44 / 8 s | about 44 / 6 s |
+  | CPU throttled | about 32 s, to 1.8/1.02/1.8 GHz | 0 s |
+  | vkmark scores (5 rounds) | 17784–20183 | 17302–19565 |
+  | Below the 118 °C critical trip by | about 13 °C | about 14 °C |
+
+- **Reading:** GPU temperatures are the same in both runs; the spikes follow vkmark's scene changes, not the CPU clocks. Under GPU-only load the estimated 5.7 W budget throttles the CPUs hard for no thermal gain, and 48 W stops that. #4071 behaves as intended on the J616c.
+- **Not covered:** a long combined CPU and GPU load, the case the 48 W budget matters for. The GPU itself is not a cooling device on these zones, so its peaks above the 101 °C trip are the same with or without #4071.
+- **Glitch:** two of about 1,200 temperature reads in the `48000` run came back empty (gpu0 at t=575 s, gpu1 at t=585 s, both at about 70 °C during cool-down). That's a sensor read glitch, not #4071's doing.
