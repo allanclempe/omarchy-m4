@@ -1,0 +1,89 @@
+From 627b4d76884d5ba89afc1153a373416714b7c4cf Mon Sep 17 00:00:00 2001
+From: Allan Clempe <allan.clempe@gmail.com>
+Date: Fri, 11 Dec 2026 08:11:32 +1000
+Subject: [PATCH 1/2] dt-bindings: media: apple,t6050-isp: document
+ apple,mlvnr-sensor-config
+
+Document the optional apple,mlvnr-sensor-config property on the T6050
+ISP binding, matching apple,isp.yaml and apple,t8140-isp.yaml so binned
+presets can switch to a full-resolution sensor configuration when ANE
+MLVNR is active.
+
+Signed-off-by: Allan Clempe <allan.clempe@gmail.com>
+---
+ .../devicetree/bindings/media/apple,t6050-isp.yaml   | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/media/apple,t6050-isp.yaml b/Documentation/devicetree/bindings/media/apple,t6050-isp.yaml
+index b79bfbfb0..0bdc27ba8 100644
+--- a/Documentation/devicetree/bindings/media/apple,t6050-isp.yaml
++++ b/Documentation/devicetree/bindings/media/apple,t6050-isp.yaml
+@@ -124,6 +124,18 @@ properties:
+       (MLVNR) and face detection on. The two coprocessors exchange messages on
+       rings in shared memory and ring each other's doorbells.
+ 
++  apple,mlvnr-sensor-config:
++    $ref: /schemas/types.yaml#/definitions/uint32-array
++    items:
++      - description: Default sensor configuration index to replace
++      - description: Sensor configuration index used when ANE MLVNR is active
++    description:
++      Optional. Pair of sensor configuration indices <from to>. When the ANE
++      peer endpoint is active for MLVNR, presets using configuration <from>
++      (such as a binned mode without MLVNR networks) switch to configuration
++      <to> with their crop rectangles scaled to <to>'s dimensions. Without
++      the ANE endpoint, the default presets on <from> are used.
++
+   apple,camera-indicator:
+     $ref: /schemas/types.yaml#/definitions/phandle
+     description:
+-- 
+2.56.1
+
+
+From d783e90a978e0c93f3af9a1949f993f0f5238b08 Mon Sep 17 00:00:00 2001
+From: Allan Clempe <allan.clempe@gmail.com>
+Date: Fri, 11 Dec 2026 08:11:32 +1000
+Subject: [PATCH 2/2] arm64: dts: apple: t6050-j714s: enable ISP ANE MLVNR
+ config switch
+
+Wire the T6050 ISP to ane0 and configure apple,mlvnr-sensor-config =
+<8 7> on J714s, matching J813 (t8142-j813-isp.dtsi).
+
+Keep binned config 8 (1520x1440) presets as the default so installs
+without apple/ispane-j714s.afpp do not regress dim-room noise. When the
+ANE peer endpoint comes up with ispane-j714s.afpp, apple-isp switches
+config 8 presets to full-resolution config 7 (3040x2880) with 2x-scaled
+crops (1012x570 -> 2024x1140 for 1920x1080) and enables ANE MLVNR and
+H17 face detection.
+
+Signed-off-by: Allan Clempe <allan.clempe@gmail.com>
+---
+ arch/arm64/boot/dts/apple/t6050-j714s.dts | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/apple/t6050-j714s.dts b/arch/arm64/boot/dts/apple/t6050-j714s.dts
+index 19e1611a6..49c56e42f 100644
+--- a/arch/arm64/boot/dts/apple/t6050-j714s.dts
++++ b/arch/arm64/boot/dts/apple/t6050-j714s.dts
+@@ -550,6 +550,17 @@ fan-F1Ac {
+  * upscaling, so those two are listed as well.
+  */
+ &isp0 {
++	/*
++	 * The ISP firmware runs MLVNR and H17 face detection on the ANE
++	 * (ane0's DAPF already opens the T6050 ISP peer doorbell
++	 * 0x581668000..0x581668003). When the ANE peer endpoint comes up with
++	 * apple/ispane-j714s.afpp, switch binned config 8 (1520x1440) presets
++	 * to full-resolution config 7 (3040x2880) with 2x-scaled crops
++	 * (1012x570 -> 2024x1140 for 1920x1080) for MLVNR, matching J813.
++	 * Without the .afpp file or if the endpoint fails, keep binned config 8.
++	 */
++	apple,ane = <&ane0>;
++	apple,mlvnr-sensor-config = <8 7>;
+ 	/delete-property/ apple,camera-indicator;
+ 	/delete-node/ sensor-presets;
+ 
+-- 
+2.56.1
+

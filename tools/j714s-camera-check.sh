@@ -5,20 +5,19 @@
 #
 # Checks:
 #   1. Board identity & apple-isp V4L2 video device discovery (/sys/class/video4linux)
-#   2. Device-tree sensor-presets/preset0 geometry (flags 2x2-binned config 8
-#      1012x570 upscaled 1.90x to 1920x1080 vs full-width config 6 2688x1512)
-#   3. Device-tree ISP<->ANE peer link (apple,ane) for MLVNR + H17 face detection AE
-#   4. Camera firmware files (IMX958 setfiles isp_2224_01XX.dat / isp_2226_01XX.dat
-#      / isp_2226_02XX.dat and board ANE networks ispane-<board>.afpp)
-#   5. V4L2 offered formats & controls (1920x1080 NV12, 3040x2880/2688x2688 full-width
-#      presets, face_detection, power_line_frequency, exposure_dynamic_framerate)
-#   6. Kernel log (apple-isp setfile load, per-module NVM LSC, ANE MLVNR/face-detection,
-#      and firmware/IPC error check)
-#   7. mpv /etc/mpv/mpv.conf and omarchy-m-test camera.py preview configuration
+#   2. Device-tree sensor-presets/preset0 geometry, apple,mlvnr-sensor-config,
+#      and ISP<->ANE peer link (apple,ane) for MLVNR + H17 face detection AE
+#   3. Kernel log (apple-isp setfile load, per-module NVM LSC, ANE MLVNR/endpoint,
+#      and firmware/IPC error check) with journalctl -> dmesg fallback
+#   4. Camera firmware files (non-empty IMX958 setfiles isp_2224_01XX.dat /
+#      isp_2226_01XX.dat / isp_2226_02XX.dat and board ANE networks
+#      ispane-<board>.afpp)
+#   5. V4L2 offered formats & controls (1920x1080 NV12, face_detection)
+#   6. mpv /etc/mpv/mpv.conf and omarchy-m-test camera.py preview configuration
 #      (flagging camera.py's --no-config bypass of /etc/mpv/mpv.conf)
-#   8. Optional --probe-frames: captures 30 live 1080p NV12 frames into memory (zero
-#      frames saved) and reports FPS, temporal RMS noise, center sharpness, 1D DFT
-#      high-frequency Nyquist power (detecting 570p upscaling), and corner RGB ratios
+#   7. Optional --probe-frames: captures 30 live 1080p NV12 frames into memory
+#      (zero frames saved) and reports FPS, temporal RMS noise, center Laplacian
+#      sharpness, 1D DFT high-frequency Nyquist power, and center/corner RGB ratios
 #
 # Usage:
 #   bash tools/j714s-camera-check.sh [--root DIR] [--dt-dir DIR] [--sys-dir DIR] \
@@ -164,7 +163,7 @@ if [[ -r "$dt_dir/compatible" ]]; then
   fi
   info "board" "board=$board soc=$soc"
 else
-  warn "board" "device-tree compatible not readable at $dt_dir/compatible"
+  quality_issue "board" "device-tree compatible not readable at $dt_dir/compatible"
 fi
 
 isp_node=""
@@ -196,7 +195,7 @@ else
   fail "isp_device" "no /sys/class/video4linux/video* bound to apple-isp under $v4l_dir"
 fi
 
-# 2. Locate ISP device-tree node and inspect preset0 & apple,ane
+# 2. Locate ISP device-tree node and inspect preset0, apple,ane, and apple,mlvnr-sensor-config
 isp_dt=""
 for cand in "$dt_dir/soc/isp@580000000" "$dt_dir/soc"/isp@* "$dt_dir"/isp@*; do
   if [[ -d $cand ]]; then
@@ -205,10 +204,31 @@ for cand in "$dt_dir/soc/isp@580000000" "$dt_dir/soc"/isp@* "$dt_dir"/isp@*; do
   fi
 done
 
+dt_has_ane=0
+dt_mlvnr_from=""
+dt_mlvnr_to=""
 if [[ -z $isp_dt ]]; then
-  warn "dt_isp_node" "no ISP device-tree node found under $dt_dir"
+  quality_issue "dt_isp_node" "no ISP device-tree node found under $dt_dir"
 else
   info "dt_isp_node" "$isp_dt"
+
+  if [[ -e "$isp_dt/apple,ane" ]]; then
+    dt_has_ane=1
+  fi
+
+  if [[ -r "$isp_dt/apple,mlvnr-sensor-config" ]]; then
+    mlvnr_pair=$(python3 - "$isp_dt/apple,mlvnr-sensor-config" <<'PYEOF'
+import pathlib, struct, sys
+b = pathlib.Path(sys.argv[1]).read_bytes()
+if len(b) >= 8:
+    f, t = struct.unpack(">2I", b[:8])
+    print(f"{f} {t}")
+PYEOF
+)
+    if [[ -n $mlvnr_pair ]]; then
+      read -r dt_mlvnr_from dt_mlvnr_to <<< "$mlvnr_pair"
+    fi
+  fi
 
   preset0="$isp_dt/sensor-presets/preset0"
   if [[ -d $preset0 && -r "$preset0/apple,config-index" && -r "$preset0/apple,input-size" && -r "$preset0/apple,crop" && -r "$preset0/apple,output-size" ]]; then
@@ -223,28 +243,64 @@ print(f"{cfg} {iw} {ih} {cx} {cy} {cw} {ch} {ow} {oh}")
 PYEOF
 )
     read -r cfg iw ih cx cy cw ch ow oh <<< "$preset_info"
-    if ((cw < ow || ch < oh)); then
-      quality_issue "dt_preset0" "config=$cfg in=${iw}x${ih} crop=${cw}x${ch}+${cx}+${cy} -> out=${ow}x${oh} (upscaled from ${cw}x${ch}; full-width config 6 2688x1512 recommended)"
-    else
+    if ((cw >= ow && ch >= oh)); then
       pass "dt_preset0" "config=$cfg in=${iw}x${ih} crop=${cw}x${ch}+${cx}+${cy} -> out=${ow}x${oh} (downscaled/native)"
+    elif [[ -n $dt_mlvnr_from && $dt_mlvnr_from == "$cfg" ]] && ((dt_has_ane)); then
+      pass "dt_preset0" "config=$cfg in=${iw}x${ih} crop=${cw}x${ch}+${cx}+${cy} -> out=${ow}x${oh} (binned fallback; apple,mlvnr-sensor-config=<${dt_mlvnr_from} ${dt_mlvnr_to}> switches to full-res when ANE MLVNR is active)"
+    else
+      quality_issue "dt_preset0" "config=$cfg in=${iw}x${ih} crop=${cw}x${ch}+${cx}+${cy} -> out=${ow}x${oh} (upscaled from ${cw}x${ch}; needs apple,mlvnr-sensor-config=<8 7> + apple,ane or native full-width presets)"
     fi
   else
-    warn "dt_preset0" "sensor-presets/preset0 incomplete or missing under $isp_dt"
+    quality_issue "dt_preset0" "sensor-presets/preset0 incomplete or missing under $isp_dt"
   fi
 
-  if [[ -e "$isp_dt/apple,ane" ]]; then
+  if ((dt_has_ane)); then
     pass "dt_isp_ane" "apple,ane phandle present (ANE MLVNR + H17 face detection enabled in DT)"
   else
     quality_issue "dt_isp_ane" "apple,ane missing on $isp_dt (no ANE MLVNR noise reduction or H17 face-detection AE)"
   fi
 fi
 
-# 3. Firmware files (IMX958 setfiles + board ispane-<board>.afpp)
+# 3. Kernel log (read early so firmware check can cross-check the loaded setfile)
+isp_lines=""
+logged_setfile=""
+log_readable=0
+if ((skip_dmesg == 0)); then
+  dmesg_out=""
+  if ((dmesg_explicit)); then
+    dmesg_out=$(cat "$dmesg_file")
+    log_readable=1
+  else
+    if command -v "$journalctl_cmd" >/dev/null 2>&1; then
+      j_rc=0
+      j_out=$("$journalctl_cmd" -b -k --no-pager 2>/dev/null) || j_rc=$?
+      if ((j_rc == 0)) && [[ -n $(grep -v '^-- No entries --$' <<< "$j_out" || true) ]]; then
+        dmesg_out=$j_out
+        log_readable=1
+      fi
+    fi
+    if ((log_readable == 0)) && command -v "$dmesg_cmd" >/dev/null 2>&1; then
+      d_rc=0
+      d_out=$("$dmesg_cmd" 2>/dev/null) || d_rc=$?
+      if ((d_rc == 0)) && [[ -n $d_out ]]; then
+        dmesg_out=$d_out
+        log_readable=1
+      fi
+    fi
+  fi
+
+  if ((log_readable)); then
+    isp_lines=$(grep -iE 'apple-isp|580000000\.isp' <<< "$dmesg_out" || true)
+    logged_setfile=$(grep -oE 'apple/isp_[0-9A-Za-z_]+\.dat' <<< "$isp_lines" | tail -n 1 || true)
+  fi
+fi
+
+# 4. Firmware files (non-empty IMX958 setfiles + board ispane-<board>.afpp)
 find_fw() {
   local rel=$1
   local base
   for base in "$root/usr/lib/firmware/updates" "$root/usr/lib/firmware" "$root/usr/lib/firmware/vendor"; do
-    if [[ -f "$base/$rel" && -r "$base/$rel" ]]; then
+    if [[ -f "$base/$rel" && -r "$base/$rel" && -s "$base/$rel" ]]; then
       printf '%s\n' "$base/$rel"
       return 0
     fi
@@ -256,14 +312,28 @@ fw_2224=$(find_fw "apple/isp_2224_01XX.dat" || true)
 fw_2226_1=$(find_fw "apple/isp_2226_01XX.dat" || true)
 fw_2226_2=$(find_fw "apple/isp_2226_02XX.dat" || true)
 
+present_setfiles=()
 if [[ -n $fw_2224 ]]; then
-  sz_2224=$(wc -c < "$fw_2224")
-  extras=""
-  [[ -n $fw_2226_1 ]] && extras+=", 2226_01XX"
-  [[ -n $fw_2226_2 ]] && extras+=", 2226_02XX"
-  pass "fw_setfile" "isp_2224_01XX.dat present ($fw_2224, ${sz_2224} B${extras})"
+  present_setfiles+=("isp_2224_01XX.dat ($(wc -c < "$fw_2224") B)")
+fi
+if [[ -n $fw_2226_1 ]]; then
+  present_setfiles+=("isp_2226_01XX.dat ($(wc -c < "$fw_2226_1") B)")
+fi
+if [[ -n $fw_2226_2 ]]; then
+  present_setfiles+=("isp_2226_02XX.dat ($(wc -c < "$fw_2226_2") B)")
+fi
+
+if [[ -n $logged_setfile ]]; then
+  fw_logged=$(find_fw "$logged_setfile" || true)
+  if [[ -n $fw_logged ]]; then
+    pass "fw_setfile" "$logged_setfile present ($fw_logged, $(wc -c < "$fw_logged") B; all: ${present_setfiles[*]})"
+  else
+    fail "fw_setfile" "kernel-logged $logged_setfile missing or empty under ${root}/usr/lib/firmware/{updates/,}apple/"
+  fi
+elif ((${#present_setfiles[@]} > 0)); then
+  pass "fw_setfile" "non-empty IMX958 setfile(s) present: ${present_setfiles[*]}"
 else
-  fail "fw_setfile" "apple/isp_2224_01XX.dat missing under ${root}/usr/lib/firmware/{updates/,}apple/"
+  fail "fw_setfile" "no non-empty IMX958 setfile (isp_2224_01XX.dat / isp_2226_01XX.dat / isp_2226_02XX.dat) under ${root}/usr/lib/firmware/{updates/,}apple/"
 fi
 
 if [[ $board != "unknown" ]]; then
@@ -273,19 +343,29 @@ if [[ $board != "unknown" ]]; then
     sz_ane=$(wc -c < "$fw_ane")
     pass "fw_ispane" "$ane_rel present ($fw_ane, ${sz_ane} B)"
   else
-    quality_issue "fw_ispane" "$ane_rel missing under ${root}/usr/lib/firmware/{updates/,}apple/ (required by apple-isp for ANE MLVNR + face detection)"
+    quality_issue "fw_ispane" "$ane_rel missing or empty under ${root}/usr/lib/firmware/{updates/,}apple/ (required by apple-isp for ANE MLVNR + face detection)"
   fi
+else
+  quality_issue "fw_ispane" "board unknown (cannot verify apple/ispane-<board>.afpp)"
 fi
 
-# 4. V4L2 formats and controls
+# 5. V4L2 formats and controls
 v4l2_out=""
+v4l2_rc=0
+v4l2_ran=0
 if ((v4l2_explicit)); then
   v4l2_out=$(cat "$v4l2_file")
+  v4l2_ran=1
 elif [[ -n $isp_node ]] && command -v "$v4l2_cmd" >/dev/null 2>&1; then
-  v4l2_out=$("$v4l2_cmd" -d "/dev/$isp_node" --list-formats-ext 2>&1 || true)
+  v4l2_ran=1
+  v4l2_out=$("$v4l2_cmd" -d "/dev/$isp_node" --list-formats-ext 2>&1) || v4l2_rc=$?
 fi
 
-if [[ -n $v4l2_out ]]; then
+if ((v4l2_ran == 0)); then
+  quality_issue "v4l2_formats" "v4l2-ctl format list unavailable"
+elif ((v4l2_rc != 0)); then
+  fail "v4l2_formats" "v4l2-ctl --list-formats-ext failed (rc=$v4l2_rc): ${v4l2_out%%$'\n'*}"
+elif [[ -n $v4l2_out ]]; then
   has_nv12=0; has_1080p=0; has_full_sensor=0
   grep -q "'NV12'" <<< "$v4l2_out" && has_nv12=1
   grep -q "1920x1080" <<< "$v4l2_out" && has_1080p=1
@@ -302,40 +382,44 @@ if [[ -n $v4l2_out ]]; then
     fail "v4l2_formats" "expected NV12 1920x1080 not advertised on /dev/${isp_node:-video?}"
   fi
 else
-  warn "v4l2_formats" "v4l2-ctl format list unavailable"
+  quality_issue "v4l2_formats" "v4l2-ctl returned empty format list"
 fi
 
 ctrls_out=""
+ctrls_rc=0
+ctrls_ran=0
 if ((ctrls_explicit)); then
   ctrls_out=$(cat "$ctrls_file")
+  ctrls_ran=1
 elif [[ -n $isp_node ]] && command -v "$v4l2_cmd" >/dev/null 2>&1; then
-  ctrls_out=$("$v4l2_cmd" -d "/dev/$isp_node" --list-ctrls-menus 2>&1 || true)
+  ctrls_ran=1
+  ctrls_out=$("$v4l2_cmd" -d "/dev/$isp_node" --list-ctrls-menus 2>&1) || ctrls_rc=$?
 fi
 
-if [[ -n $ctrls_out ]]; then
+if ((ctrls_ran == 0)); then
+  quality_issue "v4l2_face_detection" "v4l2-ctl controls unavailable"
+elif ((ctrls_rc != 0)); then
+  quality_issue "v4l2_face_detection" "v4l2-ctl --list-ctrls-menus failed (rc=$ctrls_rc): ${ctrls_out%%$'\n'*}"
+elif [[ -n $ctrls_out ]]; then
   if grep -qiE 'face_detection|face detection' <<< "$ctrls_out"; then
     pass "v4l2_face_detection" "face_detection control exposed by apple-isp"
   else
     quality_issue "v4l2_face_detection" "face_detection V4L2 control absent (needs kernel #4631 + apple,ane + ispane-${board}.afpp)"
   fi
 else
-  warn "v4l2_face_detection" "v4l2-ctl controls unavailable"
+  quality_issue "v4l2_face_detection" "v4l2-ctl returned empty controls list"
 fi
 
-# 5. Kernel log (apple-isp setfile, per-module NVM LSC, ANE MLVNR, errors)
+# 6. Kernel log checks (apple-isp errors, per-module NVM LSC, ANE MLVNR/endpoint)
 if ((skip_dmesg == 0)); then
-  dmesg_out=""
-  if ((dmesg_explicit)); then
-    dmesg_out=$(cat "$dmesg_file")
-  elif command -v "$journalctl_cmd" >/dev/null 2>&1; then
-    dmesg_out=$("$journalctl_cmd" -b -k --no-pager 2>/dev/null || true)
-  elif command -v "$dmesg_cmd" >/dev/null 2>&1; then
-    dmesg_out=$("$dmesg_cmd" 2>/dev/null || true)
-  fi
-
-  isp_lines=$(grep -iE 'apple-isp|580000000\.isp' <<< "$dmesg_out" || true)
-  if [[ -z $isp_lines ]]; then
-    info "kernel_isp_log" "no apple-isp lines in current boot log yet (camera opens lazily)"
+  if ((log_readable == 0)); then
+    quality_issue "kernel_isp_log" "kernel boot log unreadable (try sudo or pass --dmesg-file)"
+  elif [[ -z $isp_lines ]]; then
+    if ((require_full_quality)); then
+      fail "kernel_isp_log" "no apple-isp lines in current boot log yet (open camera first to verify LSC/MLVNR)"
+    else
+      info "kernel_isp_log" "no apple-isp lines in current boot log yet (camera opens lazily)"
+    fi
   else
     if grep -qiE 'setfile .* missing|setfile .* load failed|firmware assert|ipc_error|failed to alloc' <<< "$isp_lines"; then
       err_line=$(grep -iE 'setfile .* missing|setfile .* load failed|firmware assert|ipc_error|failed to alloc' <<< "$isp_lines" | tail -n 1)
@@ -351,18 +435,23 @@ if ((skip_dmesg == 0)); then
       quality_issue "kernel_nvm_lsc" "no per-module NVM LSC line in kernel log (kernel predates #3929/#3930 or sensor unopened)"
     fi
 
-    if grep -qiE 'mlvnr|ispane' <<< "$isp_lines"; then
-      mlvnr_line=$(grep -iE 'mlvnr|ispane' <<< "$isp_lines" | tail -n 1)
-      if grep -qiE 'unavailable|failed|missing|without' <<< "$mlvnr_line"; then
-        quality_issue "kernel_isp_mlvnr" "$mlvnr_line"
+    mlvnr_lines=$(grep -iE 'ANE endpoint|MLVNR|ispane' <<< "$isp_lines" || true)
+    if [[ -n $mlvnr_lines ]]; then
+      mlvnr_last=$(tail -n 1 <<< "$mlvnr_lines")
+      if grep -qiE 'no MLVNR|no ANE endpoint|refused|not up yet|unavailable|failed|missing|without' <<< "$mlvnr_last"; then
+        quality_issue "kernel_isp_mlvnr" "$mlvnr_last"
+      elif grep -qiE 'ANE endpoint set|MLVNR sensor config .* -> ' <<< "$mlvnr_last"; then
+        pass "kernel_isp_mlvnr" "$mlvnr_last"
       else
-        pass "kernel_isp_mlvnr" "$mlvnr_line"
+        quality_issue "kernel_isp_mlvnr" "$mlvnr_last"
       fi
+    else
+      quality_issue "kernel_isp_mlvnr" "no ANE endpoint / MLVNR line in apple-isp kernel log"
     fi
   fi
 fi
 
-# 6. mpv & omarchy-m-test camera.py preview config audit
+# 7. mpv & omarchy-m-test camera.py preview config audit
 mpv_conf="$root/etc/mpv/mpv.conf"
 if [[ -r $mpv_conf ]]; then
   vo_val=$(awk -F= '/^[[:space:]]*vo[[:space:]]*=/{v=$2} END{gsub(/[[:space:]]/,"",v); print v}' "$mpv_conf")
@@ -372,27 +461,55 @@ else
   warn "mpv_conf" "$mpv_conf not found"
 fi
 
-if [[ -z $camera_py ]]; then
-  for cand in \
-    "$root/home/dev/.local/share/omarchy-m-test/omarchy_m_test/camera.py" \
-    "$root/home/clempe/.local/share/omarchy-m-test/omarchy_m_test/camera.py" \
-    "${HOME:-/root}/.local/share/omarchy-m-test/omarchy_m_test/camera.py"; do
-    if [[ -r $cand ]]; then
-      camera_py=$cand
-      break
+camera_py_candidates=()
+add_camera_py_cand() {
+  local cand=$1 prev
+  [[ -r $cand ]] || return 0
+  for prev in "${camera_py_candidates[@]}"; do
+    [[ $prev == "$cand" ]] && return 0
+  done
+  camera_py_candidates+=("$cand")
+}
+
+add_home_camera_py() {
+  local home_dir=$1 newest=""
+  local engines=()
+  add_camera_py_cand "$home_dir/.local/share/omarchy-m-test/omarchy_m_test/camera.py"
+  shopt -s nullglob
+  engines=("$home_dir"/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test/camera.py)
+  shopt -u nullglob
+  if ((${#engines[@]} > 0)); then
+    newest=$(printf '%s\n' "${engines[@]}" | sort -V | tail -n 1)
+    add_camera_py_cand "$newest"
+  fi
+}
+
+if ((camera_py_explicit)); then
+  camera_py_candidates=("$camera_py")
+else
+  if [[ -z $root && -n ${HOME:-} ]]; then
+    add_home_camera_py "$HOME"
+  fi
+  shopt -s nullglob
+  for home_dir in "$root"/home/*; do
+    [[ -d $home_dir ]] && add_home_camera_py "$home_dir"
+  done
+  shopt -u nullglob
+fi
+
+if ((${#camera_py_candidates[@]} > 0)); then
+  for cand in "${camera_py_candidates[@]}"; do
+    if grep -q -- '--no-config' "$cand"; then
+      info "omarchy_m_test_camera" "$cand passes --no-config (ignores /etc/mpv/mpv.conf; uses mpv default vo=gpu-next / waylandvk)"
+    else
+      pass "omarchy_m_test_camera" "$cand honours /etc/mpv/mpv.conf"
     fi
   done
+else
+  info "omarchy_m_test_camera" "omarchy-m-test camera.py not found"
 fi
 
-if [[ -n $camera_py && -r $camera_py ]]; then
-  if grep -q -- '--no-config' "$camera_py"; then
-    info "omarchy_m_test_camera" "$camera_py passes --no-config (ignores /etc/mpv/mpv.conf; uses mpv default vo=gpu-next / waylandvk)"
-  else
-    pass "omarchy_m_test_camera" "$camera_py honours /etc/mpv/mpv.conf"
-  fi
-fi
-
-# 7. Optional live frame probe (zero frames kept; numeric metrics only)
+# 8. Optional live frame probe (zero frames kept; numeric metrics only)
 if ((probe_frames)); then
   if [[ -z $isp_node ]]; then
     fail "frame_probe" "cannot probe frames: no apple-isp device found"
@@ -413,13 +530,14 @@ cp = subprocess.run(
      "-f", "rawvideo", "-"],
     capture_output=True
 )
-dt = time.monotonic() - t0
+dt = max(time.monotonic() - t0, 1e-6)
 if cp.returncode != 0 or len(cp.stdout) < FSIZE * 2:
     print(f"ERR rc={cp.returncode} bytes={len(cp.stdout)} stderr={cp.stderr.decode(errors='replace').strip()[:160]}")
     sys.exit(0)
 
 data = cp.stdout
 N = len(data) // FSIZE
+fps = N / dt
 b0 = (N - 2) * FSIZE
 b1 = (N - 1) * FSIZE
 y0 = data[b0 : b0 + W * H]
@@ -436,36 +554,92 @@ rms_y = math.sqrt(sum(x*x for x in dy) / len(dy))
 rms_u = math.sqrt(sum(x*x for x in du) / len(du))
 rms_v = math.sqrt(sum(x*x for x in dv) / len(dv))
 
-# High-frequency DFT power in bands b5..b7 (62.5%..100% Nyquist)
-def hf_power(strips):
+# Center 128x128 Laplacian RMS sharpness
+lap_sq = 0.0
+lap_n = 0
+for row in range(H // 2 - 64, H // 2 + 64, 2):
+    r_prev = (row - 1) * W
+    r_cur = row * W
+    r_next = (row + 1) * W
+    for col in range(W // 2 - 64, W // 2 + 64, 2):
+        val = (4 * y1[r_cur + col]
+               - y1[r_cur + col - 1] - y1[r_cur + col + 1]
+               - y1[r_prev + col] - y1[r_next + col])
+        lap_sq += val * val
+        lap_n += 1
+sharp_lap = math.sqrt(lap_sq / max(lap_n, 1))
+
+# 1D DFT power: mid-band b2..b3 (25..50% Nyquist) vs high-band b5..b7 (62.5..100% Nyquist)
+def dft_bands(strips):
     M = len(strips[0])
+    p_mid = 0.0
+    n_mid = 0
     p_hi = 0.0
-    cnt = 0
+    n_hi = 0
     for s in strips:
         mean = sum(s) / M
         ws = [(s[n] - mean) * (0.5 - 0.5 * math.cos(2 * math.pi * n / (M - 1))) for n in range(M)]
+        for k in range(32, 64):
+            ang = -2.0 * math.pi * k / M
+            re = sum(ws[n] * math.cos(ang * n) for n in range(M))
+            im = sum(ws[n] * math.sin(ang * n) for n in range(M))
+            p_mid += (re*re + im*im) / (M * M)
+            n_mid += 1
         for k in range(80, 128):
             ang = -2.0 * math.pi * k / M
             re = sum(ws[n] * math.cos(ang * n) for n in range(M))
             im = sum(ws[n] * math.sin(ang * n) for n in range(M))
             p_hi += (re*re + im*im) / (M * M)
-            cnt += 1
-    return p_hi / max(cnt, 1)
+            n_hi += 1
+    return p_mid / max(n_mid, 1), p_hi / max(n_hi, 1)
 
 h_strips = [y1[(H//2 - 32 + i*8)*W + (W//2 - 128) : (H//2 - 32 + i*8)*W + (W//2 + 128)] for i in range(8)]
-hf = hf_power(h_strips)
-print(f"OK frames={N} dt={dt:.2f}s dY={rms_y:.2f} dU={rms_u:.2f} dV={rms_v:.2f} hf62_100={hf:.5f}")
+mid_p, hf_p = dft_bands(h_strips)
+hf_ratio = hf_p / mid_p if mid_p > 1e-9 else 0.0
+
+# NV12 -> BT.709 RGB region ratios (center and four corners) for NVM LSC tracking
+def region_rgb_ratios(x0, y0_px, rw, rh):
+    rs = gs = bs = 0.0
+    cnt = 0
+    for row in range(y0_px, y0_px + rh, 4):
+        uv_row = (row // 2) * (W // 2)
+        y_row = row * W
+        for col in range(x0, x0 + rw, 4):
+            yv = y1[y_row + col]
+            uv_idx = uv_row + (col // 2)
+            u = u1[uv_idx] - 128.0
+            v = v1[uv_idx] - 128.0
+            r = max(0.0, min(255.0, yv + 1.5748 * v))
+            g = max(0.0, min(255.0, yv - 0.1873 * u - 0.4681 * v))
+            b = max(0.0, min(255.0, yv + 1.8556 * u))
+            rs += r; gs += g; bs += b
+            cnt += 1
+    gm = gs / max(cnt, 1)
+    if gm < 1e-6:
+        return 0.0, 0.0
+    return (rs / cnt) / gm, (bs / cnt) / gm
+
+c_rg, c_bg = region_rgb_ratios(W // 2 - 128, H // 2 - 128, 256, 256)
+tl_rg, tl_bg = region_rgb_ratios(32, 32, 160, 160)
+tr_rg, tr_bg = region_rgb_ratios(W - 192, 32, 160, 160)
+bl_rg, bl_bg = region_rgb_ratios(32, H - 192, 160, 160)
+br_rg, br_bg = region_rgb_ratios(W - 192, H - 192, 160, 160)
+corner_rg_dev = max(abs(x - c_rg) for x in (tl_rg, tr_rg, bl_rg, br_rg))
+
+print(
+    f"OK frames={N} fps={fps:.2f} dt={dt:.2f}s "
+    f"dY={rms_y:.2f} dU={rms_u:.2f} dV={rms_v:.2f} "
+    f"sharp_lap={sharp_lap:.2f} hf62_100={hf_p:.5f} hf_mid_ratio={hf_ratio:.4f} "
+    f"center_rg={c_rg:.3f} center_bg={c_bg:.3f} "
+    f"bl_rg={bl_rg:.3f} bl_bg={bl_bg:.3f} corner_rg_dev={corner_rg_dev:.3f}"
+)
 PYEOF
 )
     if [[ $probe_out == ERR* ]]; then
       fail "frame_probe" "$probe_out"
     else
-      hf_val=$(awk '{for(i=1;i<=NF;i++) if($i ~ /^hf62_100=/){sub(/^hf62_100=/,"",$i); print $i}}' <<< "$probe_out")
-      if python3 -c "import sys; sys.exit(0 if float(sys.argv[1]) >= 0.002 else 1)" "$hf_val"; then
-        pass "frame_probe" "$probe_out (native 1080p high-frequency detail present)"
-      else
-        quality_issue "frame_probe" "$probe_out (near-zero energy above 62% Nyquist — likely upscaled binned crop)"
-      fi
+      pass "frame_probe" "$probe_out"
+      info "frame_probe_note" "sharpness, hf62_100, and corner RGB ratios are scene-dependent diagnostics; compare identical scenes before/after DT + kernel updates"
     fi
   fi
 fi
