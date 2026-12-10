@@ -201,13 +201,59 @@ assert_contains "off toggle reported" "off_toggle=yes" "$out"
 assert_contains "off toggle reason" "auto_daemon: FAIL (provider=none reason=disabled_by_off_toggle)" "$out"
 rm -f "$f2/state/omarchy/toggles/keyboard-light-auto-off"
 
-# --- Case 4: Masked user unit ---
+# --- Case 4: Masked user unit (via ~/.config symlink AND via runtime/etc mask reported by systemd) ---
 ln -s /dev/null "$f2/config/systemd/user/omarchy-brightness-keyboard-auto.service"
 out=$(OM_LOAD=masked OM_ENABLED=masked OM_ACTIVE=inactive OM_SUB=dead \
   run_check "$f2" --require-auto-active) && rc=0 || rc=$?
 assert_eq "masked unit fails --require-auto-active" "1" "$rc"
 assert_contains "masked reason" "auto_daemon: FAIL (provider=none reason=unit_masked)" "$out"
 rm -f "$f2/config/systemd/user/omarchy-brightness-keyboard-auto.service"
+
+# Runtime mask (no ~/.config symlink, only LoadState=masked / UnitFileState=masked-runtime)
+out=$(OM_LOAD=masked OM_ENABLED=masked-runtime OM_ACTIVE=inactive OM_SUB=dead \
+  run_check "$f2" --require-auto-active) && rc=0 || rc=$?
+assert_eq "runtime-masked unit fails --require-auto-active" "1" "$rc"
+assert_contains "runtime-masked sets masked=yes" "masked=yes" "$out"
+assert_contains "runtime-masked reports unit_masked" "auto_daemon: FAIL (provider=none reason=unit_masked)" "$out"
+
+# Installed binary but unreachable user systemd (e.g. root lab_exec) or missing unit file
+out=$(OM_LOAD=unavailable OM_ENABLED=unavailable OM_ACTIVE=unavailable OM_SUB=unavailable \
+  run_check "$f2" --require-auto-active) && rc=0 || rc=$?
+assert_eq "available bin with unreachable user systemd fails --require-auto-active" "1" "$rc"
+assert_contains "unreachable user systemd reports user_systemd_unavailable" "auto_daemon: FAIL (provider=none reason=user_systemd_unavailable)" "$out"
+
+out=$(OM_LOAD=not-found OM_ENABLED= OM_ACTIVE=inactive OM_SUB=dead \
+  run_check "$f2" --require-auto-active) && rc=0 || rc=$?
+assert_eq "available bin with not-found unit fails --require-auto-active" "1" "$rc"
+assert_contains "not-found unit reports omarchy_unit_not_loaded:not-found" "auto_daemon: FAIL (provider=none reason=omarchy_unit_not_loaded:not-found)" "$out"
+
+# Custom XDG_STATE_HOME still checks $HOME/.local/state/omarchy/toggles/keyboard-light-auto-off (F9)
+f_xdg="$work/f_xdg"
+make_base_fixture "$f_xdg"
+mkdir -p "$f_xdg/home/.local/state/omarchy/toggles" "$f_xdg/xdg-state/omarchy"
+touch "$f_xdg/home/.local/state/omarchy/toggles/keyboard-light-auto-off"
+printf '#!/bin/bash\n[[ $1 == --available ]] && exit 0\n' >"$f_xdg/bin/omarchy-brightness-keyboard-auto"
+chmod +x "$f_xdg/bin/omarchy-brightness-keyboard-auto"
+out=$(HOME="$f_xdg/home" XDG_STATE_HOME="$f_xdg/xdg-state" OM_LOAD=loaded OM_ACTIVE=inactive \
+  bash "$check_script" \
+    --dt-dir "$f_xdg/dt" \
+    --iio-dir "$f_xdg/iio" \
+    --leds-dir "$f_xdg/leds" \
+    --auto-bin "$f_xdg/bin/omarchy-brightness-keyboard-auto" \
+    --kbd-bin "$f_xdg/bin/omarchy-brightness-keyboard" \
+    --unit-path "$f_xdg/systemd/user/omarchy-brightness-keyboard-auto.service" \
+    --wants-path "$f_xdg/systemd/user/graphical-session.target.wants/omarchy-brightness-keyboard-auto.service" \
+    --user-config-dir "$f_xdg/config" \
+    --omarchy-m-test-dir "$f_xdg/mtest" \
+    --systemctl-bin "$f_xdg/bin/systemctl" \
+    --brightnessctl-bin "$f_xdg/bin/brightnessctl" \
+    --apple-silicon-bin "$f_xdg/bin/omarchy-hw-apple-silicon" \
+    --lid-closed-bin "$f_xdg/bin/omarchy-hw-laptop-closed" \
+    --session-locked-bin "$f_xdg/bin/omarchy-hyprland-session-locked" \
+    --busctl-bin "$f_xdg/bin/busctl" \
+    --require-auto-active) && rc=0 || rc=$?
+assert_eq "custom XDG_STATE_HOME still sees HOME off toggle" "1" "$rc"
+assert_contains "custom XDG_STATE_HOME reports disabled_by_off_toggle" "auto_daemon: FAIL (provider=none reason=disabled_by_off_toggle)" "$out"
 
 # --- Case 5: aurora-kbd-light.service active + unpatched omarchy-m-test (#91) + wluma/display-light conflict ---
 f5="$work/f5"
@@ -227,11 +273,16 @@ assert_eq "aurora-kbd-light with #91 patched passes cleanly" "0" "$rc"
 assert_contains "mtest aurora_fix=yes" "omarchy_m_test: PASS (led_naming=legacy prefixed_fix=no aurora_fix=yes)" "$out"
 assert_contains "aurora + #91 zero warnings" "result: PASS (0 fail, 0 warn)" "$out"
 
-# --- Case 6: Both daemons active simultaneously -> WARN ---
+# --- Case 6: Both daemons active simultaneously -> WARN (suppressed under --hardware-only) ---
 out=$(OM_LOAD=loaded OM_ACTIVE=active AURORA_LOAD=loaded AURORA_ACTIVE=active \
   run_check "$f2") && rc=0 || rc=$?
 assert_eq "both daemons active exits 0 with WARN" "0" "$rc"
 assert_contains "competing daemons warned" "auto_daemon: WARN (both omarchy-brightness-keyboard-auto.service and aurora-kbd-light.service are active" "$out"
+
+out=$(OM_LOAD=loaded OM_ACTIVE=active AURORA_LOAD=loaded AURORA_ACTIVE=active AURORA_DISP_ACTIVE=active WLUMA_ACTIVE=active \
+  run_check "$f2" --hardware-only) && rc=0 || rc=$?
+assert_eq "--hardware-only suppresses competing daemon and wluma/mtest warnings" "0" "$rc"
+assert_contains "--hardware-only yields 0 fail 0 warn even with software conflicts" "result: PASS (0 fail, 0 warn)" "$out"
 
 # --- Case 7: Prefixed LED (M4 Max J616c apple::kbd_backlight) + raw/scale ALS + #70 check ---
 f7="$work/f7"
@@ -246,16 +297,50 @@ printf '200\n' >"$f7/iio/iio:device1/in_illuminance_raw"
 printf '0.25\n' >"$f7/iio/iio:device1/in_illuminance_scale"
 printf 'apple,j616c\0apple,t6041\0' >"$f7/dt/compatible"
 
+# Unrelated 'in name' in display.py must NOT falsely count as #70 patched
+printf 'KEYBOARD = "kbd_backlight"\n# unrelated check: "x" in name\n' >"$f7/mtest/display.py"
 out=$(run_check "$f7") && rc=0 || rc=$?
 assert_eq "j616c prefixed LED exits 0" "0" "$rc"
-assert_contains "j616c raw+scale ALS lux=50.000" "als: PASS (device=iio:device1 name=aop-sensors-als compatible=apple,t6050-aop-als,apple,aop-als channel=in_illuminance_raw lux=50.000 expected_kbd_pct=18% dark_end=25%[default] scale=0.25)" "$out"
+assert_contains "j616c raw+scale matches #142 raw lux=200 -> 0% with scaled_lux note" "als: PASS (device=iio:device1 name=aop-sensors-als compatible=apple,t6050-aop-als,apple,aop-als channel=in_illuminance_raw lux=200 expected_kbd_pct=0% dark_end=25%[default] scaled_lux=50.000 scale=0.25 note=scale_ignored_by_142)" "$out"
 assert_contains "j616c prefixed LED detected" "kbd_led: PASS (name=apple::kbd_backlight naming=prefixed brightness=64/255 pct=25% trigger=none brightnessctl=ok)" "$out"
-assert_contains "j616c unpatched mtest warns maclab#70" "prefixed_led_needs_maclab_70" "$out"
+assert_contains "j616c unpatched mtest warns maclab#70 even with unrelated in name" "prefixed_led_needs_maclab_70" "$out"
 
-# With patched omarchy-m-test (#70), mtest passes
+# Partial #70 (scripts.py only, unpatched display.py) must still warn
 printf 'def _has_named_kbd_backlight(): pass\n' >"$f7/mtest/scripts.py"
 out=$(run_check "$f7") && rc=0 || rc=$?
-assert_contains "j616c patched mtest passes" "omarchy_m_test: PASS (led_naming=prefixed prefixed_fix=yes aurora_fix=no)" "$out"
+assert_contains "j616c partial #70 (scripts.py only) still warns" "prefixed_led_needs_maclab_70" "$out"
+
+# Full #70 (both scripts.py and display.py) passes
+printf 'if "kbd_backlight" in name:\n    pass\n' >"$f7/mtest/display.py"
+out=$(run_check "$f7") && rc=0 || rc=$?
+assert_contains "j616c full #70 patched mtest passes" "omarchy_m_test: PASS (led_naming=prefixed prefixed_fix=yes aurora_fix=no)" "$out"
+
+# Auto-discovery of Mac Lab engine layout (~/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test)
+f_eng="$work/f_eng"
+make_base_fixture "$f_eng"
+mkdir -p "$f_eng/home/.local/share/lab/engine/0.2.15/omarchy-m-test/omarchy_m_test" \
+         "$f_eng/home/.local/share/lab/engine/0.2.16/omarchy-m-test/omarchy_m_test"
+printf 'KEYBOARD = "kbd_backlight"\n' >"$f_eng/home/.local/share/lab/engine/0.2.15/omarchy-m-test/omarchy_m_test/display.py"
+printf 'KEYBOARD_AUTO = "omarchy-brightness-keyboard-auto"\n' >"$f_eng/home/.local/share/lab/engine/0.2.15/omarchy-m-test/omarchy_m_test/scripts.py"
+printf 'if "kbd_backlight" in name: pass\n' >"$f_eng/home/.local/share/lab/engine/0.2.16/omarchy-m-test/omarchy_m_test/display.py"
+printf 'def _has_named_kbd_backlight(): pass\nAURORA = "aurora-kbd-light.service"\n' >"$f_eng/home/.local/share/lab/engine/0.2.16/omarchy-m-test/omarchy_m_test/scripts.py"
+out=$(HOME="$f_eng/home" bash "$check_script" \
+  --dt-dir "$f_eng/dt" \
+  --iio-dir "$f_eng/iio" \
+  --leds-dir "$f_eng/leds" \
+  --auto-bin "$f_eng/bin/omarchy-brightness-keyboard-auto" \
+  --kbd-bin "$f_eng/bin/omarchy-brightness-keyboard" \
+  --unit-path "$f_eng/systemd/user/omarchy-brightness-keyboard-auto.service" \
+  --wants-path "$f_eng/systemd/user/graphical-session.target.wants/omarchy-brightness-keyboard-auto.service" \
+  --user-config-dir "$f_eng/config" \
+  --user-state-dir "$f_eng/state" \
+  --systemctl-bin "$f_eng/bin/systemctl" \
+  --brightnessctl-bin "$f_eng/bin/brightnessctl" \
+  --apple-silicon-bin "$f_eng/bin/omarchy-hw-apple-silicon" \
+  --lid-closed-bin "$f_eng/bin/omarchy-hw-laptop-closed" \
+  --session-locked-bin "$f_eng/bin/omarchy-hyprland-session-locked" \
+  --busctl-bin "$f_eng/bin/busctl") && rc=0 || rc=$?
+assert_contains "lab/engine newest version auto-discovered" "omarchy_m_test: PASS (led_naming=legacy prefixed_fix=yes aurora_fix=yes)" "$out"
 
 # --- Case 8: Runtime prerequisite issues (session-locked=2, missing user env, inactive seat, no flock) ---
 f8="$work/f8"
@@ -279,6 +364,14 @@ assert_contains "missing WAYLAND_DISPLAY warned" "user_env_WAYLAND_DISPLAY=missi
 assert_contains "missing HYPRLAND_INSTANCE_SIGNATURE warned" "user_env_HYPRLAND_INSTANCE_SIGNATURE=missing" "$out"
 assert_contains "inactive seat warned" "logind_session_auto=inactive" "$out"
 assert_contains "no_flock warned" "omarchy-brightness-keyboard=no_flock" "$out"
+
+# Hanging session-locked helper times out via timeout 2 instead of blocking (F4)
+printf '#!/bin/bash\nsleep 5\n' >"$f8/bin/omarchy-hyprland-session-locked"
+chmod +x "$f8/bin/omarchy-hyprland-session-locked"
+out=$(run_check "$f8") && rc=0 || rc=$?
+assert_eq "hanging session-locked times out cleanly" "0" "$rc"
+assert_contains "timeout reported as undetermined:timeout" "lock=undetermined:timeout" "$out"
+assert_contains "timeout issue listed" "session-locked=timeout" "$out"
 
 # --- Case 9: Hardware failures (missing ALS, invalid LED, missing LED) ---
 f9="$work/f9"
@@ -304,6 +397,8 @@ out=$(bash "$check_script" --unknown-flag 2>&1) && rc=0 || rc=$?
 assert_eq "unknown option exits 2" "2" "$rc"
 out=$(bash "$check_script" --omarchy-m-test-dir "$work/no-such-dir" 2>&1) && rc=0 || rc=$?
 assert_eq "unreadable explicit mtest dir exits 2" "2" "$rc"
+out=$(bash "$check_script" --hardware-only --require-auto-active 2>&1) && rc=0 || rc=$?
+assert_eq "mutually exclusive --hardware-only and --require-auto-active exit 2" "2" "$rc"
 
 printf '\nSummary: %d passed, %d failed\n' "$pass_count" "$fail_count"
 (( fail_count == 0 ))

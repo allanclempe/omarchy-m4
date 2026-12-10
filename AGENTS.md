@@ -103,7 +103,7 @@ row below. A task whose fix lives only on the Mac isn't done.
   both `omarchy-brightness-keyboard-auto.service` (`omacom/omarchy-mac-pkgs#142`) and
   `aurora-kbd-light.service` (`omacom/omarchy-maclab#91`), `wluma` screen-only status, `systemd --user`
   session/lock/lid/`logind`/`flock` prerequisites, and installed `omarchy-m-test` compatibility
-  (`--require-auto-active`). Offline tests: `tools/tests/als-kbd-backlight-check-test.sh` (53 checks).
+  (`--require-auto-active`). Offline tests: `tools/tests/als-kbd-backlight-check-test.sh` (70 checks).
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and

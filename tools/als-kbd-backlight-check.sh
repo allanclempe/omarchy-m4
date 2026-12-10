@@ -22,8 +22,8 @@
 #   bash tools/als-kbd-backlight-check.sh \
 #     [--dt-dir PATH] [--iio-dir PATH] [--leds-dir PATH] \
 #     [--auto-bin PATH] [--kbd-bin PATH] [--unit-path PATH] [--wants-path PATH] \
-#     [--user-config-dir PATH] [--user-state-dir PATH] [--omarchy-m-test-dir PATH] \
-#     [--systemctl-bin PATH] [--brightnessctl-bin PATH] \
+#     [--user-config-dir PATH] [--user-state-dir PATH] [--off-toggle-path PATH] \
+#     [--omarchy-m-test-dir PATH] [--systemctl-bin PATH] [--brightnessctl-bin PATH] \
 #     [--apple-silicon-bin PATH] [--lid-closed-bin PATH] \
 #     [--session-locked-bin PATH] [--busctl-bin PATH] \
 #     [--hardware-only] [--require-auto-active]
@@ -44,7 +44,12 @@ kbd_bin=${KBD_BIN:-/usr/bin/omarchy-brightness-keyboard}
 unit_path=${AUTO_UNIT_PATH:-/usr/lib/systemd/user/omarchy-brightness-keyboard-auto.service}
 wants_path=${AUTO_WANTS_PATH:-/usr/lib/systemd/user/graphical-session.target.wants/omarchy-brightness-keyboard-auto.service}
 user_config_dir=${USER_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}}
+user_config_explicit=0
+[[ -n ${USER_CONFIG_DIR:-} ]] && user_config_explicit=1
 user_state_dir=${USER_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}}
+user_state_explicit=0
+[[ -n ${USER_STATE_DIR:-} ]] && user_state_explicit=1
+off_toggle_path=${OFF_TOGGLE_PATH:-}
 mtest_dir=${OMARCHY_M_TEST_DIR:-}
 mtest_dir_explicit=0
 [[ -n $mtest_dir ]] && mtest_dir_explicit=1
@@ -67,8 +72,8 @@ usage() {
   cat >&2 <<'EOF'
 usage: als-kbd-backlight-check.sh [--dt-dir PATH] [--iio-dir PATH] [--leds-dir PATH]
          [--auto-bin PATH] [--kbd-bin PATH] [--unit-path PATH] [--wants-path PATH]
-         [--user-config-dir PATH] [--user-state-dir PATH] [--omarchy-m-test-dir PATH]
-         [--systemctl-bin PATH] [--brightnessctl-bin PATH]
+         [--user-config-dir PATH] [--user-state-dir PATH] [--off-toggle-path PATH]
+         [--omarchy-m-test-dir PATH] [--systemctl-bin PATH] [--brightnessctl-bin PATH]
          [--apple-silicon-bin PATH] [--lid-closed-bin PATH]
          [--session-locked-bin PATH] [--busctl-bin PATH]
          [--hardware-only] [--require-auto-active]
@@ -117,11 +122,18 @@ while (($#)); do
     --user-config-dir)
       (($# >= 2)) || usage
       user_config_dir=$2
+      user_config_explicit=1
       shift
       ;;
     --user-state-dir)
       (($# >= 2)) || usage
       user_state_dir=$2
+      user_state_explicit=1
+      shift
+      ;;
+    --off-toggle-path)
+      (($# >= 2)) || usage
+      off_toggle_path=$2
       shift
       ;;
     --omarchy-m-test-dir)
@@ -177,11 +189,26 @@ while (($#)); do
   shift
 done
 
+if (( hardware_only && require_auto_active )); then
+  printf 'als-kbd-backlight-check: --hardware-only and --require-auto-active are mutually exclusive\n' >&2
+  exit 2
+fi
+
 dt_dir=${dt_dir%/}
 iio_dir=${iio_dir%/}
 leds_dir=${leds_dir%/}
 user_config_dir=${user_config_dir%/}
 user_state_dir=${user_state_dir%/}
+
+# Match #142's unit ConditionPathExists=!%h/.local/state/omarchy/toggles/keyboard-light-auto-off
+# regardless of XDG_STATE_HOME, unless --off-toggle-path or explicit --user-state-dir was given.
+if [[ -z $off_toggle_path ]]; then
+  if (( user_state_explicit )); then
+    off_toggle_path="$user_state_dir/omarchy/toggles/keyboard-light-auto-off"
+  else
+    off_toggle_path="$HOME/.local/state/omarchy/toggles/keyboard-light-auto-off"
+  fi
+fi
 
 if (( mtest_dir_explicit )) && [[ ! -d $mtest_dir ]]; then
   printf 'als-kbd-backlight-check: omarchy-m-test dir unreadable (%s)\n' "$mtest_dir" >&2
@@ -193,6 +220,16 @@ warns=0
 
 add_fail() { fails=$((fails + 1)); }
 add_warn() { warns=$((warns + 1)); }
+
+run_with_timeout() {
+  local secs=$1
+  shift
+  if command -v timeout >/dev/null 2>&1; then
+    timeout "$secs" "$@"
+  else
+    "$@"
+  fi
+}
 
 read_first_line() {
   local path=$1 line=""
@@ -266,7 +303,7 @@ als_path=""
 als_compat=""
 als_raw=""
 als_scale=""
-als_lux=""
+als_scaled_lux=""
 als_lux_int=""
 als_colortemp=""
 
@@ -324,27 +361,30 @@ if find_als_device; then
   als_raw=${als_raw//[[:space:]]/}
 
   if [[ $als_raw =~ ^(\.[0-9]+|[0-9]+(\.[0-9]+)?)$ ]]; then
-    als_lux=$als_raw
+    # Match #142's read_lux(): evaluate expected_kbd_pct directly from the channel file.
+    if [[ $als_raw =~ ^\.[0-9]+$ ]]; then
+      als_lux_int=0
+    else
+      als_lux_int=${als_raw%%.*}
+    fi
+    expected_pct=$(lux_to_percent "$als_lux_int")
+    extra_als=""
     if [[ $als_channel == "in_illuminance_raw" && -r $iio_dir/$als_dev/in_illuminance_scale ]]; then
       als_scale=$(read_first_line "$iio_dir/$als_dev/in_illuminance_scale" || true)
       als_scale=${als_scale//[[:space:]]/}
       if [[ $als_scale =~ ^(\.[0-9]+|[0-9]+(\.[0-9]+)?)$ ]]; then
-        als_lux=$(awk -v r="$als_raw" -v s="$als_scale" 'BEGIN { printf "%.3f\n", r * s }')
+        als_scaled_lux=$(awk -v r="$als_raw" -v s="$als_scale" 'BEGIN { printf "%.3f\n", r * s }')
+        extra_als+=" scaled_lux=$als_scaled_lux scale=$als_scale"
+        if awk -v s="$als_scale" 'BEGIN { exit ((s + 0) != 1 ? 0 : 1) }'; then
+          extra_als+=" note=scale_ignored_by_142"
+        fi
       else
-        als_scale="invalid"
+        extra_als+=" scale=invalid"
       fi
     fi
-    if [[ $als_lux =~ ^\.[0-9]+$ ]]; then
-      als_lux_int=0
-    else
-      als_lux_int=${als_lux%%.*}
-    fi
-    expected_pct=$(lux_to_percent "$als_lux_int")
-    extra_als=""
-    [[ -n $als_scale ]] && extra_als+=" scale=$als_scale"
     [[ -n $als_colortemp ]] && extra_als+=" colortemp_k=$als_colortemp"
     printf 'als: PASS (device=%s name=%s compatible=%s channel=%s lux=%s expected_kbd_pct=%s%% dark_end=%s%%[%s]%s)\n' \
-      "$als_dev" "$als_name" "$als_compat" "$als_channel" "$als_lux" "$expected_pct" "$dark_percent" "$state_source" "$extra_als"
+      "$als_dev" "$als_name" "$als_compat" "$als_channel" "$als_raw" "$expected_pct" "$dark_percent" "$state_source" "$extra_als"
   else
     printf 'als: FAIL (device=%s name=%s channel=%s value=%s reason=unreadable_or_non_numeric)\n' \
       "$als_dev" "$als_name" "$als_channel" "${als_raw:-empty}"
@@ -427,7 +467,7 @@ fi
 
 auto_bin_state="missing"
 if [[ -n $resolved_auto_bin && -x $resolved_auto_bin ]]; then
-  if OMARCHY_IIO_DEVICES_DIR="$iio_dir" OMARCHY_LEDS_DIR="$leds_dir" "$resolved_auto_bin" --available >/dev/null 2>&1; then
+  if OMARCHY_IIO_DEVICES_DIR="$iio_dir" OMARCHY_LEDS_DIR="$leds_dir" run_with_timeout 5 "$resolved_auto_bin" --available >/dev/null 2>&1; then
     auto_bin_state="available"
   else
     auto_bin_state="unavailable"
@@ -440,7 +480,6 @@ unit_file_present="no"
 wants_link_present="no"
 [[ -L $wants_path ]] && wants_link_present="yes"
 
-off_toggle_path="$user_state_dir/omarchy/toggles/keyboard-light-auto-off"
 off_toggle="no"
 [[ -e $off_toggle_path ]] && off_toggle="yes"
 
@@ -456,7 +495,7 @@ om_active="unavailable"
 om_sub="unavailable"
 
 if command -v "$systemctl_bin" >/dev/null 2>&1; then
-  show_out=$("$systemctl_bin" --user show "$unit_name" \
+  show_out=$(run_with_timeout 5 "$systemctl_bin" --user show "$unit_name" \
     --property=LoadState,UnitFileState,ActiveState,SubState 2>/dev/null || true)
   if [[ -n $show_out ]]; then
     while IFS='=' read -r key val; do
@@ -468,6 +507,10 @@ if command -v "$systemctl_bin" >/dev/null 2>&1; then
       esac
     done <<<"$show_out"
   fi
+fi
+
+if [[ $om_load == "masked" || $om_enabled == masked* ]]; then
+  unit_masked="yes"
 fi
 
 omarchy_auto_ok=0
@@ -485,7 +528,7 @@ aurora_load="unavailable"
 aurora_active="unavailable"
 aurora_display_active="unavailable"
 if command -v "$systemctl_bin" >/dev/null 2>&1; then
-  show_out=$("$systemctl_bin" show aurora-kbd-light.service --property=LoadState,ActiveState 2>/dev/null || true)
+  show_out=$(run_with_timeout 5 "$systemctl_bin" show aurora-kbd-light.service --property=LoadState,ActiveState 2>/dev/null || true)
   if [[ -n $show_out ]]; then
     while IFS='=' read -r key val; do
       case $key in
@@ -494,7 +537,7 @@ if command -v "$systemctl_bin" >/dev/null 2>&1; then
       esac
     done <<<"$show_out"
   fi
-  show_out=$("$systemctl_bin" --user show aurora-display-light.service --property=ActiveState 2>/dev/null || true)
+  show_out=$(run_with_timeout 5 "$systemctl_bin" --user show aurora-display-light.service --property=ActiveState 2>/dev/null || true)
   if [[ -n $show_out ]]; then
     while IFS='=' read -r key val; do
       case $key in
@@ -515,15 +558,23 @@ else
 fi
 
 # --- 6. Combined automatic keyboard-backlight verdict ---
-if (( omarchy_auto_ok && aurora_auto_ok )); then
+if (( hardware_only )); then
+  provider="none"
+  if (( omarchy_auto_ok && aurora_auto_ok )); then
+    provider="both"
+  elif (( omarchy_auto_ok )); then
+    provider="omarchy-brightness-keyboard-auto"
+  elif (( aurora_auto_ok )); then
+    provider="aurora-kbd-light"
+  fi
+  printf 'auto_daemon: INFO (provider=%s hardware_only=yes)\n' "$provider"
+elif (( omarchy_auto_ok && aurora_auto_ok )); then
   printf 'auto_daemon: WARN (both omarchy-brightness-keyboard-auto.service and aurora-kbd-light.service are active; disable one to avoid competing writes)\n'
   add_warn
 elif (( omarchy_auto_ok )); then
   printf 'auto_daemon: PASS (provider=omarchy-brightness-keyboard-auto)\n'
 elif (( aurora_auto_ok )); then
   printf 'auto_daemon: PASS (provider=aurora-kbd-light)\n'
-elif (( hardware_only )); then
-  printf 'auto_daemon: INFO (provider=none hardware_only=yes)\n'
 else
   reason="no_daemon_installed_awaiting_omarchy_mac_pkgs_142"
   if [[ $off_toggle == "yes" ]]; then
@@ -532,6 +583,10 @@ else
     reason="unit_masked"
   elif [[ $auto_bin_state == "available" && $om_load == "loaded" ]]; then
     reason="omarchy_unit_not_active:$om_active"
+  elif [[ $auto_bin_state == "available" && $om_load == "unavailable" ]]; then
+    reason="user_systemd_unavailable"
+  elif [[ $auto_bin_state == "available" ]]; then
+    reason="omarchy_unit_not_loaded:$om_load"
   elif [[ $auto_bin_state == "unavailable" ]]; then
     reason="omarchy_auto_available_failed"
   elif [[ $aurora_load == "loaded" ]]; then
@@ -550,7 +605,7 @@ fi
 wluma_active="unavailable"
 wluma_enabled="unavailable"
 if command -v "$systemctl_bin" >/dev/null 2>&1; then
-  show_out=$("$systemctl_bin" --user show wluma.service --property=UnitFileState,ActiveState 2>/dev/null || true)
+  show_out=$(run_with_timeout 5 "$systemctl_bin" --user show wluma.service --property=UnitFileState,ActiveState 2>/dev/null || true)
   if [[ -n $show_out ]]; then
     while IFS='=' read -r key val; do
       case $key in
@@ -574,7 +629,7 @@ if [[ -r $wluma_cfg ]]; then
     wluma_kbd="enabled_or_default"
   fi
 fi
-if [[ $wluma_active == "active" && $aurora_display_active == "active" ]]; then
+if (( ! hardware_only )) && [[ $wluma_active == "active" && $aurora_display_active == "active" ]]; then
   printf 'wluma_screen_auto: WARN (wluma=%s enabled=%s config_kbd=%s conflict=aurora-display-light.service_also_active)\n' \
     "$wluma_active" "$wluma_enabled" "$wluma_kbd"
   add_warn
@@ -588,9 +643,13 @@ if (( hardware_only )); then
   printf 'runtime_prereqs: INFO (skipped hardware_only=yes)\n'
 else
   prereq_warns=()
+  if (( EUID == 0 && ! user_config_explicit && ! user_state_explicit )) && [[ $om_load == "unavailable" ]]; then
+    prereq_warns+=("running_as_root_use_runuser_for_user_session")
+  fi
+
   apple_state="missing"
   if command -v "$apple_silicon_bin" >/dev/null 2>&1; then
-    if "$apple_silicon_bin" >/dev/null 2>&1; then
+    if run_with_timeout 5 "$apple_silicon_bin" >/dev/null 2>&1; then
       apple_state="ok"
     else
       apple_state="false"
@@ -602,7 +661,7 @@ else
 
   lid_state="missing"
   if command -v "$lid_closed_bin" >/dev/null 2>&1; then
-    if "$lid_closed_bin" >/dev/null 2>&1; then
+    if run_with_timeout 5 "$lid_closed_bin" >/dev/null 2>&1; then
       lid_state="closed"
     else
       lid_state="open"
@@ -614,10 +673,14 @@ else
   lock_state="missing"
   if command -v "$session_locked_bin" >/dev/null 2>&1; then
     rc=0
-    "$session_locked_bin" >/dev/null 2>&1 || rc=$?
+    run_with_timeout 2 "$session_locked_bin" >/dev/null 2>&1 || rc=$?
     case $rc in
       0) lock_state="locked" ;;
       1) lock_state="unlocked" ;;
+      124)
+        lock_state="undetermined:timeout"
+        prereq_warns+=("session-locked=timeout")
+        ;;
       *)
         lock_state="undetermined:$rc"
         prereq_warns+=("session-locked=rc_$rc")
@@ -630,7 +693,7 @@ else
   user_wayland="unknown"
   user_hypr="unknown"
   if command -v "$systemctl_bin" >/dev/null 2>&1; then
-    env_out=$("$systemctl_bin" --user show-environment 2>/dev/null || true)
+    env_out=$(run_with_timeout 5 "$systemctl_bin" --user show-environment 2>/dev/null || true)
     if [[ -n $env_out ]]; then
       user_wayland="missing"
       user_hypr="missing"
@@ -647,7 +710,7 @@ else
 
   seat_state="unknown"
   if command -v "$busctl_bin" >/dev/null 2>&1; then
-    seat_out=$("$busctl_bin" get-property org.freedesktop.login1 /org/freedesktop/login1/session/auto \
+    seat_out=$(run_with_timeout 5 "$busctl_bin" get-property org.freedesktop.login1 /org/freedesktop/login1/session/auto \
       org.freedesktop.login1.Session Active 2>/dev/null || true)
     if [[ $seat_out == "b true" ]]; then
       seat_state="active"
@@ -682,43 +745,72 @@ else
 fi
 
 # --- 9. Installed omarchy-m-test compatibility (#70 prefixed LED, #91 aurora-kbd-light) ---
-if [[ -z $mtest_dir ]]; then
-  for cand in "$HOME/.local/share/omarchy-m-test/omarchy_m_test" /home/*/.local/share/omarchy-m-test/omarchy_m_test; do
+find_mtest_dir() {
+  local -a home_cands=() sys_cands=() found=()
+  local cand
+  shopt -s nullglob
+  home_cands=(
+    "$HOME/.local/share/omarchy-m-test/omarchy_m_test"
+    "$HOME/.local/share/lab/engine/"*/omarchy-m-test/omarchy_m_test
+  )
+  sys_cands=(
+    /home/*/.local/share/omarchy-m-test/omarchy_m_test
+    /home/*/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test
+  )
+  shopt -u nullglob
+  for cand in "${home_cands[@]}"; do
     if [[ -d $cand && -r $cand/scripts.py && -r $cand/display.py ]]; then
-      mtest_dir=$cand
-      break
+      found+=("$cand")
     fi
   done
-fi
+  if (( ${#found[@]} == 0 )); then
+    for cand in "${sys_cands[@]}"; do
+      if [[ -d $cand && -r $cand/scripts.py && -r $cand/display.py ]]; then
+        found+=("$cand")
+      fi
+    done
+  fi
+  if (( ${#found[@]} == 0 )); then
+    return 1
+  fi
+  printf '%s\n' "${found[@]}" | sort -V | tail -n1
+}
 
-if [[ -n $mtest_dir && -r $mtest_dir/scripts.py && -r $mtest_dir/display.py ]]; then
-  has_prefixed_fix="no"
-  if grep -Fq '_has_named_kbd_backlight' "$mtest_dir/scripts.py" || {
-    grep -Fq 'kbd_backlight' "$mtest_dir/display.py" && grep -Fq 'in name' "$mtest_dir/display.py"
-  }; then
-    has_prefixed_fix="yes"
-  fi
-  has_aurora_fix="no"
-  if grep -Fq 'aurora-kbd-light.service' "$mtest_dir/scripts.py"; then
-    has_aurora_fix="yes"
-  fi
-  mtest_issues=()
-  if [[ $kbd_naming == "prefixed" && $has_prefixed_fix == "no" ]]; then
-    mtest_issues+=("prefixed_led_needs_maclab_70")
-  fi
-  if (( aurora_auto_ok && ! omarchy_auto_ok )) && [[ $has_aurora_fix == "no" ]]; then
-    mtest_issues+=("aurora_service_needs_maclab_91")
-  fi
-  if (( ${#mtest_issues[@]} == 0 )); then
-    printf 'omarchy_m_test: PASS (led_naming=%s prefixed_fix=%s aurora_fix=%s)\n' \
-      "$kbd_naming" "$has_prefixed_fix" "$has_aurora_fix"
-  else
-    printf 'omarchy_m_test: WARN (led_naming=%s prefixed_fix=%s aurora_fix=%s issues=%s)\n' \
-      "$kbd_naming" "$has_prefixed_fix" "$has_aurora_fix" "${mtest_issues[*]}"
-    add_warn
-  fi
+if (( hardware_only )); then
+  printf 'omarchy_m_test: INFO (skipped hardware_only=yes)\n'
 else
-  printf 'omarchy_m_test: INFO (not_installed)\n'
+  if [[ -z $mtest_dir ]]; then
+    mtest_dir=$(find_mtest_dir || true)
+  fi
+
+  if [[ -n $mtest_dir && -r $mtest_dir/scripts.py && -r $mtest_dir/display.py ]]; then
+    has_prefixed_fix="no"
+    if grep -Fq '_has_named_kbd_backlight' "$mtest_dir/scripts.py" &&
+       grep -Eq '["'\'']kbd_backlight["'\''][[:space:]]+in[[:space:]]+name\b' "$mtest_dir/display.py"; then
+      has_prefixed_fix="yes"
+    fi
+    has_aurora_fix="no"
+    if grep -Fq 'aurora-kbd-light.service' "$mtest_dir/scripts.py"; then
+      has_aurora_fix="yes"
+    fi
+    mtest_issues=()
+    if [[ $kbd_naming == "prefixed" && $has_prefixed_fix == "no" ]]; then
+      mtest_issues+=("prefixed_led_needs_maclab_70")
+    fi
+    if (( aurora_auto_ok && ! omarchy_auto_ok )) && [[ $has_aurora_fix == "no" ]]; then
+      mtest_issues+=("aurora_service_needs_maclab_91")
+    fi
+    if (( ${#mtest_issues[@]} == 0 )); then
+      printf 'omarchy_m_test: PASS (led_naming=%s prefixed_fix=%s aurora_fix=%s)\n' \
+        "$kbd_naming" "$has_prefixed_fix" "$has_aurora_fix"
+    else
+      printf 'omarchy_m_test: WARN (led_naming=%s prefixed_fix=%s aurora_fix=%s issues=%s)\n' \
+        "$kbd_naming" "$has_prefixed_fix" "$has_aurora_fix" "${mtest_issues[*]}"
+      add_warn
+    fi
+  else
+    printf 'omarchy_m_test: INFO (not_installed)\n'
+  fi
 fi
 
 if (( fails == 0 )); then

@@ -40,10 +40,10 @@ index aec48d9..9d3ac93 100644
  - Touch ID readiness: the four `diag` attributes and their values follow the Secure Enclave driver's ABI document, omacom/linux-aurora `Documentation/ABI/testing/sysfs-driver-apple-sep` (Ryan Murray, Chris Kearney). Recording them in a status file for the runtime's detector is new.
 diff --git a/omarchy-mac/bin/omarchy-brightness-keyboard-auto b/omarchy-mac/bin/omarchy-brightness-keyboard-auto
 new file mode 100755
-index 0000000..6d2d1ba
+index 0000000..964f592
 --- /dev/null
 +++ b/omarchy-mac/bin/omarchy-brightness-keyboard-auto
-@@ -0,0 +1,378 @@
+@@ -0,0 +1,386 @@
 +#!/bin/bash
 +
 +# omarchy:summary=Drive keyboard backlight from the ambient light sensor
@@ -115,8 +115,12 @@ index 0000000..6d2d1ba
 +
 +# Sets pct, the keyboard level in percent for a lux reading (no subshell).
 +lux_to_percent() {
-+  local lux=$1
-+  (( lux < 0 )) && lux=0
++  local raw=$1 lux
++  if [[ $raw == -* ]]; then
++    lux=0
++  else
++    lux=$(( 10#$raw ))
++  fi
 +
 +  if (( lux <= DARK_LUX )); then
 +    pct=$dark_percent
@@ -250,9 +254,13 @@ index 0000000..6d2d1ba
 +read_lux() {
 +  local raw=""
 +  read -r raw <"$als_path" 2>/dev/null || [[ -n $raw ]] || return 1
-+  raw=${raw%%.*}
-+  [[ $raw =~ ^[0-9]+$ ]] || return 1
-+  lux=$raw
++  [[ $raw =~ ^(\.[0-9]+|[0-9]+(\.[0-9]+)?)$ ]] || return 1
++  if [[ $raw == .* ]]; then
++    raw=0
++  else
++    raw=${raw%%.*}
++  fi
++  lux=$(( 10#$raw ))
 +}
 +
 +# Sets level from the LED (no subshell).
@@ -424,10 +432,10 @@ index 0000000..6d2d1ba
 +done
 diff --git a/omarchy-mac/test/brightness-keyboard-auto-test.sh b/omarchy-mac/test/brightness-keyboard-auto-test.sh
 new file mode 100755
-index 0000000..311b6ff
+index 0000000..cb4d063
 --- /dev/null
 +++ b/omarchy-mac/test/brightness-keyboard-auto-test.sh
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,330 @@
 +#!/bin/bash
 +# shellcheck disable=SC2034 # the state variables are read by the functions taken from the helper
 +set -euo pipefail
@@ -484,8 +492,8 @@ index 0000000..311b6ff
 +: >"$CALLS"
 +
 +# With no level ever set by hand the dark end is 25 %, macOS's own dark point, not full.
-+[[ $("$auto" --map-lux 0) == 25 && $("$auto" --map-lux 8) == 25 && $("$auto" --map-lux 94) == 12 && $("$auto" --map-lux 400) == 0 ]] ||
-+  fail "lux line" "$("$auto" --map-lux 0) $("$auto" --map-lux 8) $("$auto" --map-lux 94) $("$auto" --map-lux 400)"
++[[ $("$auto" --map-lux 0) == 25 && $("$auto" --map-lux 8) == 25 && $("$auto" --map-lux 08) == 25 && $("$auto" --map-lux 010) == 24 && $("$auto" --map-lux 94) == 12 && $("$auto" --map-lux 400) == 0 ]] ||
++  fail "lux line" "$("$auto" --map-lux 0) $("$auto" --map-lux 8) $("$auto" --map-lux 08) $("$auto" --map-lux 010) $("$auto" --map-lux 94) $("$auto" --map-lux 400)"
 +"$auto" --map-lux >/dev/null 2>&1 && fail "map-lux without a value should fail"
 +mkdir -p "${state%/*}"; echo "60 0" >"$state"
 +[[ $("$auto" --map-lux 0) == 60 && $("$auto" --map-lux 94) == 30 ]] || fail "the saved dark end moves the line" "$("$auto" --map-lux 0) $("$auto" --map-lux 94)"
@@ -748,6 +756,16 @@ index 0000000..311b6ff
 +[[ -z $auto_level && ! -e $state ]] ||
 +  fail "failed brightnessctl write must not save unchanged level as auto_level" "auto_level=$auto_level state=$(cat "$state" 2>/dev/null || echo none)"
 +pass "a failed brightnessctl write is not recorded as the loop's own level"
++
++# Leading-dot decimals (.5) and leading-zero lux values (08.4, 010) parse in base 10.
++lux ".5"; read_lux || fail "read_lux accepts .5"
++(( lux == 0 )) || fail ".5 parses as 0 lux" "got $lux"
++lux "08.4"; read_lux || fail "read_lux accepts 08.4"
++(( lux == 8 )) || fail "08.4 parses as 8 lux" "got $lux"
++lux "010"; read_lux || fail "read_lux accepts 010"
++(( lux == 10 )) || fail "010 parses as 10 lux (decimal, not octal 8)" "got $lux"
++lux "12.3.4"; read_lux && fail "read_lux rejects malformed decimal"
++pass "read_lux parses leading-dot and leading-zero values in base 10"
 diff --git a/omarchy-mac/vendor/systemd/user/graphical-session.target.wants/omarchy-brightness-keyboard-auto.service b/omarchy-mac/vendor/systemd/user/graphical-session.target.wants/omarchy-brightness-keyboard-auto.service
 new file mode 120000
 index 0000000..caa859d
