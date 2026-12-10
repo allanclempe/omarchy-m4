@@ -532,6 +532,20 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
   - Added read-only audit and benchmark script [`tools/j714s-gpu-bench.sh`](tools/j714s-gpu-bench.sh) with `47` offline assertions (when `gcc` and `glslangValidator` are installed; `43` without) in [`tools/tests/j714s-gpu-bench-test.sh`](tools/tests/j714s-gpu-bench-test.sh), verified read-only on live `m4-max-16` (`Apple M4 Max (G16C B1)`), where it also confirmed `omarchy-m-test`'s Borealis `driverID=35` bug and noted `omarchy-mlx 0.7.40-4` (`2026-11-10`, predating `G16S` direct matmul rows) running `bf16 NT 4096` at `6.64 TFLOPS` vs `f16 NT 4096` at `10.76–11.22 TFLOPS` (candidate for `G16C` / `G17S` `matmul_direct_select.h` calibration once updated to current `omarchy-mlx`).
 - Sent upstream after review and risk assessment as [omacom/omarchy-maclab#98](https://github.com/omacom/omarchy-maclab/pull/98) and [aurora-silicon/mesa#2285](https://github.com/aurora-silicon/mesa/pull/2285).
 
+### M5.16 Exact-head verification and Vulkan CTS A/B for `aurora-silicon/mesa#2285` (2026-12-10)
+
+- **Forward-merge onto `aurora-wip` (`24ab9e0c9f2c`):** resolved the adjacent `G17S`/`G17C` row conflict in `src/asahi/lib/agx_chip_caps.h` (keeping `AGX_CAP_CDM_PURE_SSBO_WEAK` on `G17S` and `aurora-wip`'s `AGX_CAP_VDM_USC_INVAL_ELIDE` on `G17C`) as plain merge commit `720ae3b4530ccd2ed902b0d5914193933bcb0740` (no force push) and regenerated [`patches/mesa-g17s-cdm-pure-ssbo-weak.patch`](patches/mesa-g17s-cdm-pure-ssbo-weak.patch).
+- **Host tests (`meson test --suite asahi` at `720ae3b4530`):** `289/291` OK (`0` fail, `2` skipped, including `asahi-agx-chip-caps`, `asahi-agx-cdm-barrier-word`, and `hk_cdm_barrier_stream`).
+- **Live exact-head `m5pro14` qualification & perf A/B (`7.3.0-lab1a6388e5-0be4`, `j1210-184500-bdb6`, `boot_id=72f6d580-c33f-4257-83bf-4baeb0b422c2`):**
+  - Cross-compiled both exact-head (`git-720ae3b453`, `libvulkan_asahi.so` sha256 `d0cc4c83389307fa...`) and exact-base (`git-24ab9e0c9f`, sha256 `ff09ef265e15a809...`) aarch64 Borealis overlays and verified both live via `driverInfo` (`Mesa 27.0.0-devel`, `apiVersion=1.4.370`, `driverID=35`).
+  - Cache-off (`MESA_SHADER_CACHE_DISABLE=true`) qualification: `13/13` PASS, `0` mismatches, `0` GPU faults. Negative control (`BRL_PERFTEST=nobarrier`, cache-off): `3,968` mismatches on `16KiB_x1024`.
+  - Same-binary perf A/B (`BRL_PERFTEST=fullcdmbarrier` → `Default`, median of 15, `0` mismatches): `4KiB_x1024` `1.156 → 1.014 ms` (`-12.3%`, `-139.5 ns/barrier`), `16KiB_x1024` `1.182 → 1.032 ms` (`-12.7%`), `64KiB_x512` `0.678 → 0.611 ms` (`-9.9%`), `256KiB_x512` `0.817 → 0.755 ms` (`-7.6%`), `1MiB_x256` `0.694 → 0.663 ms` (`-4.5%`), `4MiB_x128` `2.150 → 2.127 ms` (`-1.1%`), `atomics_x64` `0.077 → 0.068 ms` (`-11.7%`).
+  - Interleaved 5-pair `gpu-benchmark-vulkan --workload compute` A/B: `submit_wait` median `13.283 → 12.103 ms` (`-8.9%`, `4/5` pairs faster), `gpu_timestamp` `6.918 → 6.877 ms`, `0` mismatches (`texture` 3-pair control flat: `40.86` vs `41.31 ms`).
+- **Live cache-off Vulkan CTS A/B (`vulkan-cts-1.4.6.2`, `DEQP_TARGET=vulkan_headless`, `j1210-185152-92b9`, `boot_id=5f817df2-efd6-4061-aa29-aae691903438`, `52 s` total for `50,524` runs across 6 workers):**
+  - `dEQP-VK.synchronization2.*` compute/smoke/basic (`7,962` cases, including all `48` `write_copy_buffer_read_ssbo_compute*` `copy→SSBO` cases): `7,956` Pass / `6` NotSupported / `0` Fail / `0` Crash / `0` Timeout on both base `24ab9e0c9f` and head `720ae3b4530` (**`0` diffs**).
+  - `dEQP-VK.memory_model.*` (`17,300` mustpass cases): `4,020` Pass / `13,280` NotSupported / `0` Fail / `0` Crash / `0` Timeout on both base `24ab9e0c9f` and head `720ae3b4530` (**`0` diffs**).
+  - Post-run `dmesg` audit: `0` new GPU faults/timeouts/warnings. Posted exact-head verification and updated PR body on [aurora-silicon/mesa#2285](https://github.com/aurora-silicon/mesa/pull/2285).
+
 ---
 
 ## 4. Open work for owning the M5 Pro build
