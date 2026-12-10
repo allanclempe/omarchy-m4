@@ -323,6 +323,9 @@ else
   if [[ -n $m1n1_bin && -r $m1n1_bin ]]; then
     has_cal_str=0
     has_306_str=0
+    # Heuristic verified against m1n1-aurora 1.6.1.aurora25.v272-1: Aura #306
+    # adds no new long printf, only dt_find_aop()'s "-aop" suffix literal (note:
+    # aggressive linker string tail-merging on a future build could fold it).
     LC_ALL=C grep -aFzxq "apple,range-intrinsic-cal" "$m1n1_bin" 2>/dev/null && has_cal_str=1
     LC_ALL=C grep -aFzxq -- "-aop" "$m1n1_bin" 2>/dev/null && has_306_str=1
     if ((has_cal_str && has_306_str)); then
@@ -527,7 +530,7 @@ if [[ -n $devm_dev ]]; then
     if qval=$(cat "$qfile" 2>/dev/null) && [[ -n $qval ]]; then
       qnorm=$(awk -v q="$qval" -v is_input="$q_is_input" -v qscale="$qscale" 'BEGIN {
         n = split(q, a);
-        if (n < 4) { print "BAD 0 raw"; exit }
+        if (n < 4) { printf "BAD %d fields\n", n; exit }
         if (is_input == 1) {
           s = 1.0; label = "norm";
         } else if (qscale != "" && (qscale + 0) > 0) {

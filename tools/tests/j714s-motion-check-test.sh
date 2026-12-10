@@ -333,5 +333,16 @@ set -e
 assert_eq "case12_rc" "0" "$rc12"
 assert_contains "case12_ws" "PASS  iio_devmotion6: iio:device3 (aop-sensors-devmotion6): quaternion-only fusion live (Q30 norm=1.0000)" "$out12"
 
+# Case 13: Truncated quaternion (<4 fields) reports fields=<n>, not raw=0.
+d13=$(make_fixture quat_short)
+add_ready_motion "$d13"
+printf '1073741824 0 0\n' >"$d13/sys/bus/iio/devices/iio:device3/in_rot_quaternion_raw"
+set +e
+out13=$(bash "$script" --root "$d13/root" --dt-dir "$d13/dt" --sys-dir "$d13/sys" --modinfo-file "$d13/modinfo.txt" --probe-devmotion 2>&1)
+rc13=$?
+set -e
+assert_eq "case13_rc" "1" "$rc13"
+assert_contains "case13_fields" "FAIL  iio_devmotion6: iio:device3 (aop-sensors-devmotion6): quaternion sample malformed or non-unit (raw='1073741824 0 0', fields=3)" "$out13"
+
 printf 'j714s-motion-check-test: %d passed, %d failed\n' "$pass_count" "$fail_count"
 ((fail_count == 0))
