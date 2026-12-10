@@ -522,7 +522,7 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
 - **Patch #1 — [`patches/omarchy-m-test-gpu-benchmark-borealis.patch`](patches/omarchy-m-test-gpu-benchmark-borealis.patch) (`omacom/omarchy-maclab` `37c284576dc7`):**
   - Teaches `benchmark.c`, `launcher.py`, and `gpu_benchmark.py` to accept `VK_DRIVER_ID_AURORA_BOREALIS` (`35`) alongside `VK_DRIVER_ID_MESA_HONEYKRISP` (`26`), fixing both `J714s` and `J616c`.
   - Verified: `985/985` `cli` unit tests (`0` fail, `5` skipped), `check_boundary.py` (`56` files), aarch64 `mini` build (`b1210-113832-7df7`), and live `m5pro14` end-to-end `gpu_benchmark.execute(RealHost(), block=1, seed=0, repetitions=5)` returning `status="pass"`, `schema_errors=[]`, `integer_document=True`, and `driver_id=35` (`j1210-120424-6b59`).
-- **Patch #2 — [`patches/mesa-g17s-cdm-pure-ssbo-weak.patch`](patches/mesa-g17s-cdm-pure-ssbo-weak.patch) (`aurora-silicon/mesa` `aurora-wip` `c28826ced2bd`):**
+- **Patch #2 — [`patches/mesa-g17s-cdm-pure-ssbo-weak.patch`](patches/mesa-g17s-cdm-pure-ssbo-weak.patch) (`aurora-silicon/mesa` `aurora-wip` `c5519c9e0690`, qualified at `c28826ced2bd`):**
   - Enables `AGX_CAP_CDM_PURE_SSBO_WEAK` on `G17S` (M5 Pro, matching merged `G17G` `#2259` and open `G17C` `#2245`) and extends `test-chip-caps.c` and `test-hk-cdm-barrier-stream.c` (`test_m5_indirect_refit_visibility` covering `G17S` 2-cluster deferred strong-flush upgrade).
   - Verified: host `meson test --suite asahi` `285/287` OK (`0` fail, `2` skipped, including `asahi-agx-chip-caps` and `hk_cdm_barrier_stream`); live `m5pro14` staged aarch64 `libvulkan_asahi.so` (`c1d5dc0b7c724a84...`, `j1210-120424-6b59`, `j1210-120901-3231`):
     - Cache-off (`MESA_SHADER_CACHE_DISABLE=true`) qualification: `13/13` PASS, `0` mismatches, `0` new kernel GPU faults (SSBO RAW `4 KiB`–`4 MiB`, WAW+WAR, atomics, SSBO→UBO, SSBO→indirect dispatch, SSBO→`R32UI` storage+sampled image, aliased-VA `vkBindBufferMemory`, SSBO→`vkCmdCopyBuffer`). Negative control `BRL_PERFTEST=nobarrier` produced `1,328` mismatches on `256KiB_x512`.
@@ -530,7 +530,7 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
     - Interleaved 5-pair A/B on `gpu-benchmark-vulkan --workload compute`: `Default` won `5/5` pairs on GPU time (`6.685 → 6.624 ms` med) and cut `submit_wait` `13.035 → 12.296 ms` (`-5.7%`); `texture` (`3/3` pairs) was flat (`32.88` vs `33.01 ms`).
 - **Tooling & M4 Max cross-check:**
   - Added read-only audit and benchmark script [`tools/j714s-gpu-bench.sh`](tools/j714s-gpu-bench.sh) with `47` offline assertions (when `gcc` and `glslangValidator` are installed; `43` without) in [`tools/tests/j714s-gpu-bench-test.sh`](tools/tests/j714s-gpu-bench-test.sh), verified read-only on live `m4-max-16` (`Apple M4 Max (G16C B1)`), where it also confirmed `omarchy-m-test`'s Borealis `driverID=35` bug and noted `omarchy-mlx 0.7.40-4` (`2026-11-10`, predating `G16S` direct matmul rows) running `bf16 NT 4096` at `6.64 TFLOPS` vs `f16 NT 4096` at `10.76–11.22 TFLOPS` (candidate for `G16C` / `G17S` `matmul_direct_select.h` calibration once updated to current `omarchy-mlx`).
-- Both patches are staged in this repo awaiting review and explicit go-ahead before opening upstream PRs (`omacom/omarchy-maclab` and `aurora-silicon/mesa`).
+- Sent upstream after review and risk assessment as [omacom/omarchy-maclab#98](https://github.com/omacom/omarchy-maclab/pull/98) and [aurora-silicon/mesa#2285](https://github.com/aurora-silicon/mesa/pull/2285).
 
 ---
 
