@@ -131,6 +131,19 @@ row below. A task whose fix lives only on the Mac isn't done.
   `BandModifier6GHz=0.0` (`omacom/omarchy-mac-pkgs#101`), and AST inspection of `omarchy-m-test`
   `changes.py` + sibling `network.py` (`--require-reload-ready`, `--require-patched-test`). Offline
   tests: `tools/tests/j714s-wifi-check-test.sh`.
+- `tools/j714s-usbc-dock-check.sh` is a read-only, privacy-safe USB-C and docking-station readiness
+  audit for M5 Pro (`J714s`, `T6050`) and Apple Silicon Macs (`OMS-94`, `JOURNEY-M5 M5.24`): checks
+  board identity and `mem_sleep` mode, separates power-only MagSafe 3 (`port0`) from USB-C ports,
+  flags disabled Left-back `ATC0` / `/firmware/atc0-handoff` alongside `m1n1.bin` `aura#574` and
+  route-writer readiness, summarizes attached partner PD VID/PID and alt modes (`ff01` DisplayPort
+  vs `8087` Thunderbolt / `usb4`), checks `acio`/`thunderbolt-apple-nhi` on-demand domains, checks
+  external `DP-*`/`HDMI-A-*` connectors (flagging unlit displays and DP-alt-without-HPD dark
+  screens, plus Dell WD19 MST single-stream limits), probes `appledrm` (`.ko`/`.zst`/`.xz`/`.gz`)
+  for `dcp_typec_probe_dropped` (`aurora-silicon/linux#4516` post-`v272-28` dock fix batch), checks
+  `rtl_nic/rtl8153b-2.fw` (`core/linux-firmware-realtek`) for `r8152` dock Ethernet, and runs a
+  count-only kernel boot-log signature scan (`--require-all-ports`, `--require-dock-fixes`,
+  `--require-realtek-fw`, `--require-dock-display`). Offline tests:
+  `tools/tests/j714s-usbc-dock-check-test.sh`.
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and
