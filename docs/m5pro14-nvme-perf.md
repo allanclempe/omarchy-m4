@@ -43,11 +43,11 @@ Additional measurements on the same `m5pro14`:
 
 ## Root Causes and Optimizations
 
-Built on top of the OMS-97 foundation (`125caee563a4`, based on `aurora-silicon/linux` `main` `903fd5d7c50c`), six T6050 / M5 Pro bottlenecks were identified and fixed in `m5pro14/nvme-perf-final` (`66a090ebd1ca`):
+Built on top of the OMS-97 foundation (`125caee563a4`, based on `aurora-silicon/linux` `main` `903fd5d7c50c`), six T6050 / M5 Pro bottlenecks were identified and fixed in `m5pro14/nvme-perf-final` (`66a090ebd1ca`, refined to `d8c1c3d60474` after M2 Max cross-generation testing):
 
 1. **15-core heterogeneous fast-core worker admission (`drivers/md/dm-crypt.c`):**
    - OMS-97 admitted only CPUs with `cap > smallest`, which on T6050 excluded all 10 M5-M cores (`cap=754`, 10.83 GB/s AES-XTS each) and left only 5 `kcryptd_pc` workers (`cpu10–14`), collapsing 8×128 KiB reads to `3,186 MB/s`.
-   - Admitting `cap * 2 >= largest` keeps low-capacity M1–M4 E-cores out while admitting all 15 T6050 fast cores, with `pcore_prefer_top` (`is_top` for `cap == largest`) scheduling idle M5-S cores first (`+1,020 MB/s` measured A/B).
+   - Admitting `cap >= DIV_ROUND_UP(largest * 2, 3)` (`>= 683` for `largest = 1024`) admits all 15 T6050 fast cores (`754` and `1024`) while cleanly excluding M1–M4 E-cores — including M2 Max (`t6021`) E-cores, which report `cpu_capacity = 522` (`> 50%` of `1024`). `pcore_prefer_top` (`is_top` for `cap == largest`) schedules idle M5-S cores first (`+1,020 MB/s` measured A/B).
    - Keeping `pcore_small_io=N` avoids contending pinned bulk workers against 32 random-4K threads (`+24.8 kIOPS` measured A/B).
 2. **Last-only inline decrypt in `blk_bdev_poll_wait()` (`block/blk-core.c`, `drivers/md/dm-crypt.c`, `include/linux/blk-bdev-poll.h`):**
    - Previously `blk_bdev_poll_wait()` flushed `dm_crypt_poll_deferred_read` synchronously on every poll iteration that found a CQE. Because NVMe delivers 8×128 KiB CQEs spaced ~8.5 µs apart, the polling core serially decrypted 4–5 chunks inline instead of offloading chunks `0..6` immediately to idle M5 cores.
@@ -73,14 +73,27 @@ Built on top of the OMS-97 foundation (`125caee563a4`, based on `aurora-silicon/
 - **`verify_read_tail_kb=64`:** Splitting 1 MiB into 9 chunks (`7×128K + 2×64K`) lost `-297 MB/s` vs uniform `8×128K` (`11,141` vs `11,438 MB/s`) on 8 GiB `mq-deadline`. Kept at `128`.
 - **Uncapped `alloc_chunk_before_commit`:** Grew real `Metadata, DUP` allocation to `18.25 GiB` during 30 s 4K `randwrite`. Replaced by bounded `meta_overcommit_shift=2` (`max 6 GiB`) + `2 GiB` real-chunk cap.
 
+## Cross-Generation Verification on M2 Max (`m2-max`, J416c / T6021)
+
+Verified on lab `m2-max` (`Apple MacBook Pro 16-inch, M2 Max, 2023`, 12 cores: 4 E-cores `cpu0–3` at `cpu_capacity=522` + 8 P-cores `cpu4–11` at `1024`, 92% full / 25 GiB free, LUKS2 AES-256-XTS + btrfs CRC32C, `fincore=0`, 4-way cross-checksums bit-exact, zero new kernel errors):
+
+- Initial run (`66a090ebd1ca`, `j1211-200234-21dd`) caught that M2 Max E-cores report `cap = 522` (`> 50%` of `1024`), spawning `kcryptd_pc` workers on `cpu0–3` as well.
+- Raising the threshold to `>= 2/3` (`d8c1c3d60474`, build `b1211-200907-21b2`, job `j1211-201906-937d`) confirmed `kcryptd_pc` workers run strictly on P-cores `cpu4–11` and boosted `sched=none` 4K `randread` from `176.09 → 198.67 kIOPS` (`+12.8%`, beating macOS `197 kIOPS`) and `fio-seq-write` to `5,005.8 MB/s`.
+
+| Workload (`bench-3`, `m2-max` / `j416c`) | macOS 27.2.1 (lab published) | Stock `7.3.0-11` (`mq-deadline`) | Final `d8c1c3d6` (`mq-deadline`, 8 GiB / 30 s) | Final `d8c1c3d6` (`none`, 2 GiB / 15 s) | Linux Final vs macOS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `fio-seq-read` (1M QD1) | 3,315 MB/s | 1,361.3 MB/s | **2,718.3 MB/s** (`2.00×` stock) | **2,933.7 MB/s** (`2.16×` stock) | **82% / 88.5%** (up from 41%) |
+| `fio-seq-write` (1M QD1) | 4,598 MB/s | 3,173.2 MB/s | **4,743.2 MB/s** (`1.49×` stock) | **5,005.8 MB/s** (`1.58×` stock) | **1.03× / 1.09×** |
+| `fio-rand-read-4k` (32j) | 197 kIOPS | 179.77 kIOPS | **178.49 kIOPS** (`150.5 µs` p50) | **198.67 kIOPS** (`136.2 µs` p50) | **91% / 1.01×** |
+| `fio-rand-write-4k` (32j) | 36.6 kIOPS | 32.64 kIOPS | **59.89 kIOPS** (`1.83×` stock, `44.8 µs` p50) | **71.06 kIOPS** (`2.18×` stock, `41.7 µs` p50) | **1.64× / 1.94×** |
+
+Encrypted `io_uring` QD8 on `m2-max` reached **6,468.3 MB/s** read / **6,690.0 MB/s** write (`j1211-200234-21dd`).
+
 ## Verification
 
 - **Patches:**
-  - `patches/linux-m5pro14-nvme-storage-perf.patch` (full patch against `aurora-silicon/linux` `main` `903fd5d7c50c5fc7ff26e981833f03724464b3d8`)
-  - `patches/linux-m5pro14-nvme-delta-over-oms97.patch` (delta against `oms97/nvme-perf-final` `125caee563a4`, `scripts/checkpatch.pl --no-tree`: 0 errors, 0 warnings across 764 lines)
-- **Lab jobs on `m5pro14` (`7.3.0-lab66a090eb-9d73`, build `b1211-175335-758c`, job `j1211-175527-28bd`):**
-  - `boot-health`: PASS
-  - `new_kernel_errors`: None (zero NVMe, dm-crypt, or btrfs warnings/errors in `dmesg`)
-  - 4-way 64 MiB cross-checksum (`fast_xts=1` vs `0`, DIO vs buffered): bit-exact match
-  - `fincore` on 8 GiB scratch file: `0`
-  - `omarchy-m-test`: same pre-existing `main` vs `v272-28` audio/unit diffs observed on unmodified `origin/main` (`j1211-164654-63cd`), zero storage regressions
+  - `patches/linux-m5pro14-nvme-storage-perf.patch` (full patch against `aurora-silicon/linux` `main` `903fd5d7c50c5fc7ff26e981833f03724464b3d8` to `d8c1c3d60474`)
+  - `patches/linux-m5pro14-nvme-delta-over-oms97.patch` (delta against `oms97/nvme-perf-final` `125caee563a4` to `d8c1c3d60474`, `scripts/checkpatch.pl --no-tree`: 0 errors, 0 warnings across 765 lines)
+- **Lab jobs:**
+  - `m5pro14` (`7.3.0-lab66a090eb-9d73`, build `b1211-175335-758c`, job `j1211-175527-28bd`): `boot-health` PASS, `new_kernel_errors`: None, 4-way 64 MiB cross-checksum bit-exact, `fincore=0`, `omarchy-m-test` zero storage regressions (same pre-existing `main` vs `v272-28` audio/unit diffs as `j1211-164654-63cd`).
+  - `m2-max` (`7.3.0-labd8c1c3d6-3a9e`, build `b1211-200907-21b2`, job `j1211-201906-937d`): `boot-health` PASS, `new_kernel_errors`: None, `kcryptd_pc` workers verified on `cpu4–11` only, `fincore=0` (4-way cross-checksum bit-exact in `j1211-200234-21dd`).

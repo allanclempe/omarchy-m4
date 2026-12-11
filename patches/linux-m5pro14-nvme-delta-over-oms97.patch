@@ -109,7 +109,7 @@ index 5ee39a0ac63b..183f4e50f398 100644
  				}
  				spins = 0;
 diff --git a/drivers/md/dm-crypt.c b/drivers/md/dm-crypt.c
-index d782d469264c..ef7823371e8e 100644
+index d782d469264c..60b48edddc10 100644
 --- a/drivers/md/dm-crypt.c
 +++ b/drivers/md/dm-crypt.c
 @@ -166,6 +166,7 @@ struct kcryptd_pcore_worker {
@@ -321,7 +321,7 @@ index d782d469264c..ef7823371e8e 100644
  	unsigned int cpu, count = 0, idx = 0;
  
  	if (test_bit(DM_CRYPT_SAME_CPU, &cc->flags))
-@@ -3554,11 +3625,21 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
+@@ -3554,11 +3625,22 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
  		smallest = min(smallest, cap);
  		largest = max(largest, cap);
  	}
@@ -330,14 +330,15 @@ index d782d469264c..ef7823371e8e 100644
  		return;
  
 +	/*
-+	 * Include every high-capacity core (>= 50% of peak capacity). This
-+	 * keeps slow efficiency cores excluded on big.LITTLE SoCs while
-+	 * admitting all performance/middle + super cores on multi-tier chips
-+	 * such as Apple M5 Pro/Max (e.g. cap 754 + 1024).
++	 * Include every high-capacity core (>= 2/3 of peak capacity). This
++	 * keeps efficiency cores excluded on big.LITTLE SoCs (e.g. Apple M2
++	 * E-cores at cap 522/1024) while admitting all middle + super cores
++	 * on multi-tier performance chips such as Apple M5 Pro/Max (cap 754
++	 * + 1024).
 +	 */
-+	min_cap = (smallest < largest) ? max(smallest + 1, largest >> 1) : largest;
-+	if (smallest * 2 >= largest)
-+		min_cap = smallest;
++	min_cap = DIV_ROUND_UP(largest * 2, 3);
++	if (smallest < largest && smallest * 3 < largest * 2)
++		min_cap = max(min_cap, smallest + 1);
 +
  	for_each_possible_cpu(cpu) {
 -		if (arch_scale_cpu_capacity(cpu) > smallest)
@@ -345,7 +346,7 @@ index d782d469264c..ef7823371e8e 100644
  			count++;
  	}
  	if (!count)
-@@ -3575,9 +3656,10 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
+@@ -3575,9 +3657,10 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
  
  		for_each_possible_cpu(cpu) {
  			struct kthread_worker *kw;
@@ -357,7 +358,7 @@ index d782d469264c..ef7823371e8e 100644
  				continue;
  			snprintf(name, sizeof(name), "kcryptd_pc/%u", cpu);
  			kw = kthread_create_worker_on_cpu(cpu, 0, name);
-@@ -3594,6 +3676,7 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
+@@ -3594,6 +3677,7 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
  			cc->pcore_workers[idx].worker = kw;
  			cc->pcore_workers[idx].cpu = cpu;
  			cc->pcore_workers[idx].applied_util_min = util_min;

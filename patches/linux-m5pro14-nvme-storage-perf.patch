@@ -421,7 +421,7 @@ index 196bccf27f58..183f4e50f398 100644
   * Helper to implement file_operations.iopoll.  Requires the bio to be stored
   * in iocb->private, and cleared before freeing the bio.
 diff --git a/drivers/md/dm-crypt.c b/drivers/md/dm-crypt.c
-index d22ec336fab8..ef7823371e8e 100644
+index d22ec336fab8..60b48edddc10 100644
 --- a/drivers/md/dm-crypt.c
 +++ b/drivers/md/dm-crypt.c
 @@ -8,8 +8,11 @@
@@ -956,7 +956,7 @@ index d22ec336fab8..ef7823371e8e 100644
  	crypt_calculate_pages_per_client();
  	spin_unlock(&dm_crypt_clients_lock);
  
-@@ -3176,6 +3563,127 @@ static int crypt_report_zones(struct dm_target *ti,
+@@ -3176,6 +3563,128 @@ static int crypt_report_zones(struct dm_target *ti,
  #define crypt_report_zones NULL
  #endif
  
@@ -1026,14 +1026,15 @@ index d22ec336fab8..ef7823371e8e 100644
 +		return;
 +
 +	/*
-+	 * Include every high-capacity core (>= 50% of peak capacity). This
-+	 * keeps slow efficiency cores excluded on big.LITTLE SoCs while
-+	 * admitting all performance/middle + super cores on multi-tier chips
-+	 * such as Apple M5 Pro/Max (e.g. cap 754 + 1024).
++	 * Include every high-capacity core (>= 2/3 of peak capacity). This
++	 * keeps efficiency cores excluded on big.LITTLE SoCs (e.g. Apple M2
++	 * E-cores at cap 522/1024) while admitting all middle + super cores
++	 * on multi-tier performance chips such as Apple M5 Pro/Max (cap 754
++	 * + 1024).
 +	 */
-+	min_cap = (smallest < largest) ? max(smallest + 1, largest >> 1) : largest;
-+	if (smallest * 2 >= largest)
-+		min_cap = smallest;
++	min_cap = DIV_ROUND_UP(largest * 2, 3);
++	if (smallest < largest && smallest * 3 < largest * 2)
++		min_cap = max(min_cap, smallest + 1);
 +
 +	for_each_possible_cpu(cpu) {
 +		if (arch_scale_cpu_capacity(cpu) >= min_cap)
@@ -1084,7 +1085,7 @@ index d22ec336fab8..ef7823371e8e 100644
  /*
   * Construct an encryption mapping:
   * <cipher> [<key>|:<key_size>:<user|logon>:<key_description>] <iv_offset> <dev_path> <start>
-@@ -3216,6 +3724,8 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
+@@ -3216,6 +3725,8 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
  
  	spin_lock(&dm_crypt_clients_lock);
  	dm_crypt_clients_n++;
@@ -1093,7 +1094,7 @@ index d22ec336fab8..ef7823371e8e 100644
  	crypt_calculate_pages_per_client();
  	spin_unlock(&dm_crypt_clients_lock);
  
-@@ -3392,6 +3902,11 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
+@@ -3392,6 +3903,11 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
  		goto bad;
  	}
  
@@ -1105,7 +1106,7 @@ index d22ec336fab8..ef7823371e8e 100644
  	spin_lock_init(&cc->write_thread_lock);
  	cc->write_tree = RB_ROOT;
  
-@@ -3426,7 +3941,7 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
+@@ -3426,7 +3942,7 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
  static void crypt_accept_partial_bio(struct bio *bio, unsigned int n_sectors)
  {
  	dm_accept_partial_bio(bio, n_sectors);
