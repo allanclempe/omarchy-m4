@@ -8,18 +8,21 @@
 # Checks:
 #   1. Board / SoC identity and DCP apple,notch-height from device-tree
 #   2. appledrm notch interface (legacy show_notch param vs Linux 7.3+ runtime)
-#   3. Stale modprobe.d show_notch=1 options (omacom/omarchy-mac-pkgs#283)
+#   3. Stale modprobe.d show_notch=1 options across kmod's search path
+#      (/lib, /usr/lib, /usr/local/lib, /run, /etc; omacom/omarchy-mac-pkgs#283)
 #   4. Bootloader /chosen/{aurora,asahi},show-notch (exact kernel string rules)
 #   5. Live DRM eDP connector discovery across all cards (two-card M5 card2-eDP-1,
 #      M5 Max eDP-2, notch sysfs 'shown'/'hidden', preferred mode)
 #   6. Omarchy display-cutouts.json & optional Hyprland eDP geometry alignment
 #   7. Kernel boot log (Detected display with notch / unknown parameter warning)
-#   8. Installed omarchy-m-test scripts.py display.notch-strip readiness
+#   8. Installed omarchy-m-test scripts.py + sibling checks.py readiness
 #
 # Usage:
 #   bash tools/j714s-notch-check.sh \
-#     [--dt-dir DIR] [--sys-dir DIR] [--etc-modprobe-dir DIR] \
-#     [--usr-modprobe-dir DIR] [--cutouts-file PATH] [--modinfo-file PATH] \
+#     [--dt-dir DIR] [--sys-dir DIR] \
+#     [--etc-modprobe-dir DIR] [--run-modprobe-dir DIR] \
+#     [--local-modprobe-dir DIR] [--usr-modprobe-dir DIR] \
+#     [--lib-modprobe-dir DIR] [--cutouts-file PATH] [--modinfo-file PATH] \
 #     [--dmesg-file PATH] [--hypr-monitors-file PATH] [--scripts-py PATH] \
 #     [--require-patched-test]
 #
@@ -33,10 +36,16 @@ dt_dir=${DT_DIR:-/sys/firmware/devicetree/base}
 dt_explicit=0
 sys_dir=${SYS_DIR:-/sys}
 sys_explicit=0
-etc_modprobe_dir=${ETC_MODPROBE_DIR:-/etc/modprobe.d}
+etc_modprobe_dir=${ETC_MODPROBE_DIR:-}
 etc_modprobe_explicit=0
-usr_modprobe_dir=${USR_MODPROBE_DIR:-/usr/lib/modprobe.d}
+run_modprobe_dir=${RUN_MODPROBE_DIR:-}
+run_modprobe_explicit=0
+local_modprobe_dir=${LOCAL_MODPROBE_DIR:-}
+local_modprobe_explicit=0
+usr_modprobe_dir=${USR_MODPROBE_DIR:-}
 usr_modprobe_explicit=0
+lib_modprobe_dir=${LIB_MODPROBE_DIR:-}
+lib_modprobe_explicit=0
 cutouts_file=${CUTOUTS_FILE:-/usr/share/omarchy-platform/display-cutouts.json}
 cutouts_explicit=0
 modinfo_file=${MODINFO_FILE:-}
@@ -57,9 +66,10 @@ hyprctl_cmd=${HYPRCTL_CMD:-hyprctl}
 usage() {
   cat >&2 <<'EOF'
 usage: j714s-notch-check.sh [--dt-dir DIR] [--sys-dir DIR]
-         [--etc-modprobe-dir DIR] [--usr-modprobe-dir DIR]
-         [--cutouts-file PATH] [--modinfo-file PATH] [--dmesg-file PATH]
-         [--hypr-monitors-file PATH] [--scripts-py PATH]
+         [--etc-modprobe-dir DIR] [--run-modprobe-dir DIR]
+         [--local-modprobe-dir DIR] [--usr-modprobe-dir DIR]
+         [--lib-modprobe-dir DIR] [--cutouts-file PATH] [--modinfo-file PATH]
+         [--dmesg-file PATH] [--hypr-monitors-file PATH] [--scripts-py PATH]
          [--require-patched-test]
 EOF
   exit 2
@@ -85,10 +95,28 @@ while (($#)); do
       etc_modprobe_explicit=1
       shift
       ;;
+    --run-modprobe-dir)
+      (($# >= 2)) || usage
+      run_modprobe_dir=$2
+      run_modprobe_explicit=1
+      shift
+      ;;
+    --local-modprobe-dir)
+      (($# >= 2)) || usage
+      local_modprobe_dir=$2
+      local_modprobe_explicit=1
+      shift
+      ;;
     --usr-modprobe-dir)
       (($# >= 2)) || usage
       usr_modprobe_dir=$2
       usr_modprobe_explicit=1
+      shift
+      ;;
+    --lib-modprobe-dir)
+      (($# >= 2)) || usage
+      lib_modprobe_dir=$2
+      lib_modprobe_explicit=1
       shift
       ;;
     --cutouts-file)
@@ -151,12 +179,30 @@ check_explicit_readable() {
 check_explicit_dir "dt-dir" "$dt_explicit" "$dt_dir"
 check_explicit_dir "sys-dir" "$sys_explicit" "$sys_dir"
 check_explicit_dir "etc-modprobe-dir" "$etc_modprobe_explicit" "$etc_modprobe_dir"
+check_explicit_dir "run-modprobe-dir" "$run_modprobe_explicit" "$run_modprobe_dir"
+check_explicit_dir "local-modprobe-dir" "$local_modprobe_explicit" "$local_modprobe_dir"
 check_explicit_dir "usr-modprobe-dir" "$usr_modprobe_explicit" "$usr_modprobe_dir"
+check_explicit_dir "lib-modprobe-dir" "$lib_modprobe_explicit" "$lib_modprobe_dir"
 check_explicit_readable "cutouts-file" "$cutouts_explicit" "$cutouts_file"
 check_explicit_readable "modinfo-file" "$modinfo_explicit" "$modinfo_file"
 check_explicit_readable "dmesg-file" "$dmesg_explicit" "$dmesg_file"
 check_explicit_readable "hypr-monitors-file" "$hypr_monitors_explicit" "$hypr_monitors_file"
 check_explicit_readable "scripts-py" "$scripts_explicit" "$scripts_py"
+
+# Populate default kmod search dirs only when no modprobe dir was overridden
+# (keeps hermetic fixtures isolated from the host's /run or /usr/local/lib).
+any_modprobe_override=0
+if (( etc_modprobe_explicit || run_modprobe_explicit || local_modprobe_explicit || usr_modprobe_explicit || lib_modprobe_explicit )) || \
+   [[ -n $etc_modprobe_dir || -n $run_modprobe_dir || -n $local_modprobe_dir || -n $usr_modprobe_dir || -n $lib_modprobe_dir ]]; then
+  any_modprobe_override=1
+fi
+if (( ! any_modprobe_override )); then
+  lib_modprobe_dir=/lib/modprobe.d
+  usr_modprobe_dir=/usr/lib/modprobe.d
+  local_modprobe_dir=/usr/local/lib/modprobe.d
+  run_modprobe_dir=/run/modprobe.d
+  etc_modprobe_dir=/etc/modprobe.d
+fi
 
 find_scripts_py() {
   local -a home_eng=() home_std=() sys_eng=() sys_std=() found=()
@@ -196,109 +242,61 @@ if [[ -z $scripts_py ]]; then
   scripts_py=$(find_scripts_py || true)
 fi
 
-modinfo_text=""
-modinfo_available=0
-if [[ -n $modinfo_file ]]; then
-  if [[ -f $modinfo_file && -r $modinfo_file ]]; then
-    modinfo_text=$(cat "$modinfo_file")
-    modinfo_available=1
-  fi
-elif command -v "$modinfo_cmd" >/dev/null 2>&1; then
-  if modinfo_out=$("$modinfo_cmd" -F parm appledrm 2>/dev/null); then
-    modinfo_text=$modinfo_out
-    modinfo_available=1
-  fi
-fi
-
-dmesg_text=""
-dmesg_available=0
-if [[ -n $dmesg_file ]]; then
-  if [[ -f $dmesg_file && -r $dmesg_file ]]; then
-    dmesg_text=$(cat "$dmesg_file")
-    dmesg_available=1
-  fi
-else
-  if command -v "$journalctl_cmd" >/dev/null 2>&1; then
-    if j_out=$("$journalctl_cmd" -b -k --no-pager 2>/dev/null); then
-      if [[ -n $j_out ]]; then
-        dmesg_text=$j_out
-        dmesg_available=1
-      fi
-    fi
-  fi
-  if (( ! dmesg_available )) && command -v "$dmesg_cmd" >/dev/null 2>&1; then
-    if d_out=$("$dmesg_cmd" 2>/dev/null); then
-      if [[ -n $d_out ]]; then
-        dmesg_text=$d_out
-        dmesg_available=1
-      fi
-    fi
-  fi
-fi
-
-hypr_json=""
-hypr_available=0
-if [[ -n $hypr_monitors_file ]]; then
-  if [[ -f $hypr_monitors_file && -r $hypr_monitors_file ]]; then
-    hypr_json=$(cat "$hypr_monitors_file")
-    hypr_available=1
-  fi
-elif [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]] && command -v "$hyprctl_cmd" >/dev/null 2>&1; then
-  if h_out=$("$hyprctl_cmd" monitors -j 2>/dev/null); then
-    if [[ -n $h_out ]]; then
-      hypr_json=$h_out
-      hypr_available=1
-    fi
-  fi
-fi
-
-python3 - "$dt_dir" "$sys_dir" "$etc_modprobe_dir" "$usr_modprobe_dir" "$cutouts_file" \
-  "$modinfo_available" "$modinfo_text" "$dmesg_available" "$dmesg_text" \
-  "$hypr_available" "$hypr_json" "$scripts_py" "$require_patched_test" <<'PY'
+python3 - \
+  "$dt_dir" "$sys_dir" \
+  "$lib_modprobe_dir" "$usr_modprobe_dir" "$local_modprobe_dir" "$run_modprobe_dir" "$etc_modprobe_dir" \
+  "$cutouts_file" \
+  "$modinfo_file" "$modinfo_cmd" \
+  "$dmesg_file" "$journalctl_cmd" "$dmesg_cmd" \
+  "$hypr_monitors_file" "$hyprctl_cmd" \
+  "$scripts_py" "$require_patched_test" <<'PY'
 import ast
 import json
 import os
 import re
+import shutil
 import struct
+import subprocess
 import sys
 
 (
     dt_dir_raw,
     sys_dir_raw,
-    etc_modprobe_raw,
+    lib_modprobe_raw,
     usr_modprobe_raw,
+    local_modprobe_raw,
+    run_modprobe_raw,
+    etc_modprobe_raw,
     cutouts_file,
-    modinfo_avail_raw,
-    modinfo_text,
-    dmesg_avail_raw,
-    dmesg_text,
-    hypr_avail_raw,
-    hypr_json,
+    modinfo_file,
+    modinfo_cmd,
+    dmesg_file,
+    journalctl_cmd,
+    dmesg_cmd,
+    hypr_monitors_file,
+    hyprctl_cmd,
     scripts_py,
     require_patched_raw,
-) = sys.argv[1:14]
+) = sys.argv[1:18]
 
 dt_dir = os.path.normpath(dt_dir_raw)
 sys_dir = os.path.normpath(sys_dir_raw)
-etc_modprobe_dir = os.path.normpath(etc_modprobe_raw)
-usr_modprobe_dir = os.path.normpath(usr_modprobe_raw)
-modinfo_available = modinfo_avail_raw == "1"
-dmesg_available = dmesg_avail_raw == "1"
-hypr_available = hypr_avail_raw == "1"
 require_patched = require_patched_raw == "1"
 
+# Synced to omacom/omarchy-maclab@37c284576dc7 catalogue/catalogue.json (59 boards).
 KNOWN_NOTCH_BOARDS = {
-    "j314s", "j314c", "j316s", "j316c",
-    "j413", "j414s", "j414c", "j415", "j416s", "j416c",
-    "j504", "j514s", "j514c", "j514m", "j516s", "j516c", "j516m",
-    "j604", "j613", "j614s", "j614c", "j615", "j616s", "j616c",
-    "j713", "j714s", "j714c", "j715", "j716s", "j716c",
-    "j813", "j815", "k114s", "k114c", "k116s", "k116c",
+    "j314c", "j314s", "j316c", "j316s",
+    "j413", "j414c", "j414s", "j415", "j416c", "j416s",
+    "j504", "j514c", "j514m", "j514s", "j516c", "j516m", "j516s",
+    "j604", "j613", "j614c", "j614s", "j615", "j616c", "j616s",
+    "j704", "j713", "j714c", "j714s", "j715", "j716c", "j716s",
+    "j813", "j815",
 }
 KNOWN_NO_NOTCH_BOARDS = {
-    "j274", "j293", "j313", "j375c", "j375d", "j433", "j434", "j456", "j457",
-    "j473", "j474", "j475c", "j475d", "j493", "j180d", "j575c", "j575d",
-    "j623", "j624", "j700", "j773g", "j773s", "j873g", "j873s",
+    "j180d", "j274", "j293", "j313", "j375c", "j375d",
+    "j433", "j434", "j456", "j457", "j473", "j474s", "j475c", "j475d", "j493",
+    "j575c", "j575d", "j623", "j624", "j700", "j773g", "j773s", "j775c", "j775d",
+    "j873g", "j873s",
 }
 NOTCH_PANEL_MODES = {"3024x1964", "3024x1986", "3456x2234", "3472x2266", "2560x1664", "2880x1864"}
 MODE_RE = re.compile(r"^[0-9]+x[0-9]+$")
@@ -345,6 +343,24 @@ def read_dt_u32(path: str) -> int | None:
     return struct.unpack(">I", raw)[0]
 
 
+def run_cmd(argv: list[str], timeout: int = 15) -> str | None:
+    if not argv or not argv[0] or shutil.which(argv[0]) is None:
+        return None
+    try:
+        proc = subprocess.run(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", "replace")
+
+
 def parse_chosen_string(raw: bytes | None) -> tuple[str | None, str]:
     """Match kernel aurora_chosen_read_string() / of_property_read_string() semantics."""
     if raw is None:
@@ -358,6 +374,37 @@ def parse_chosen_string(raw: bytes | None) -> tuple[str | None, str]:
         return None, f"nul_leading({raw.hex()})"
     return head.decode("utf-8", "replace"), "valid"
 
+
+# --- Pre-scan DRM eDP connectors (used both for unlisted-desktop fallback and drm_edp_connector) ---
+drm_dir = os.path.join(sys_dir, "class", "drm")
+edp_names: list[str] = []
+if os.path.isdir(drm_dir):
+    try:
+        edp_names = sorted(name for name in os.listdir(drm_dir) if "-eDP-" in name)
+    except OSError:
+        edp_names = []
+
+edp_entries: list[tuple[str, str, str, str | None, str | None]] = []
+for name in edp_names:
+    cdir = os.path.join(drm_dir, name)
+    st = (read_text(os.path.join(cdir, "status")) or "").strip() or "unknown"
+    en = (read_text(os.path.join(cdir, "enabled")) or "").strip() or "unknown"
+    nt = read_text(os.path.join(cdir, "notch"))
+    nt_val = nt.strip() if nt is not None and nt.strip() else None
+    modes_raw = (read_text(os.path.join(cdir, "modes")) or "").split()
+    first_mode = modes_raw[0] if modes_raw and MODE_RE.match(modes_raw[0]) else None
+    edp_entries.append((name, st, en, nt_val, first_mode))
+
+connected_edp = [entry for entry in edp_entries if entry[1] == "connected"]
+edp_candidates = connected_edp if connected_edp else edp_entries
+selected_edp = (
+    next((e for e in edp_candidates if e[3] is not None), None)
+    or next((e for e in edp_candidates if e[4] is not None), None)
+    or (edp_candidates[0] if edp_candidates else None)
+)
+edp_connector, edp_status, edp_enabled, edp_notch, edp_mode = (
+    selected_edp if selected_edp is not None else (None, None, None, None, None)
+)
 
 # --- 1. Board identity & DCP apple,notch-height ---
 compat = read_dt_strings(os.path.join(dt_dir, "compatible"))
@@ -414,6 +461,8 @@ elif board in KNOWN_NO_NOTCH_BOARDS:
     has_notch = False
 elif dcp_notch_height is not None and dcp_notch_height > 0:
     has_notch = True
+elif (dcp_notch_height is None or dcp_notch_height == 0) and not edp_names:
+    has_notch = False
 else:
     has_notch = None
 
@@ -425,10 +474,15 @@ else:
     emit("PASS", "board_identity", f"board={board} soc={soc} has_notch={notch_desc} dt_notch_height={nh_desc}")
 
 # --- 2. appledrm notch interface (legacy show_notch param vs Linux 7.3+) ---
+if modinfo_file:
+    modinfo_text = read_text(modinfo_file)
+else:
+    modinfo_text = run_cmd([modinfo_cmd, "-F", "parm", "appledrm"])
+
 param_path = os.path.join(sys_dir, "module", "appledrm", "parameters", "show_notch")
 param_val = read_text(param_path)
 modinfo_has_show_notch = None
-if modinfo_available:
+if modinfo_text is not None:
     modinfo_has_show_notch = any(
         line.split(":", 1)[0].strip() == "show_notch"
         for line in modinfo_text.splitlines()
@@ -436,6 +490,7 @@ if modinfo_available:
     )
 
 legacy_param_mode = param_val is not None
+legacy_param_shown = legacy_param_mode and param_val.strip() == "Y"
 if legacy_param_mode:
     pv = param_val.strip()
     if has_notch is False:
@@ -448,11 +503,25 @@ else:
     mi_desc = "absent" if modinfo_has_show_notch is False else "present" if modinfo_has_show_notch is True else "unknown"
     emit("PASS", "kernel_notch_iface", f"mode=runtime_sysfs_and_chosen sysfs_show_notch=absent modinfo_show_notch={mi_desc}")
 
-# --- 3. modprobe.d show_notch option check (with /etc masking /usr/lib) ---
-effective_files: dict[str, str] = {}
-for base_dir in (usr_modprobe_dir, etc_modprobe_dir):
-    if not os.path.isdir(base_dir):
+# --- 3. modprobe.d show_notch option check (full kmod precedence, /dev/null masking) ---
+# When two entries resolve to the same real directory (e.g. /lib -> /usr/lib on Arch),
+# keep the later (canonical / higher-precedence) path so output shows /usr/lib/modprobe.d.
+modprobe_dirs_by_real: dict[str, str] = {}
+modprobe_real_order: list[str] = []
+for raw_dir in (lib_modprobe_raw, usr_modprobe_raw, local_modprobe_raw, run_modprobe_raw, etc_modprobe_raw):
+    if not raw_dir:
         continue
+    norm = os.path.normpath(raw_dir)
+    if not os.path.isdir(norm):
+        continue
+    real = os.path.realpath(norm)
+    if real not in modprobe_dirs_by_real:
+        modprobe_real_order.append(real)
+    modprobe_dirs_by_real[real] = norm
+modprobe_dirs_ordered = [modprobe_dirs_by_real[r] for r in modprobe_real_order]
+
+effective_files: dict[str, str] = {}
+for base_dir in modprobe_dirs_ordered:
     try:
         names = sorted(os.listdir(base_dir))
     except OSError:
@@ -513,44 +582,7 @@ else:
     else:
         emit("WARN", "stale_modprobe", "legacy kernel has show_notch parameter but no show_notch=1 option found in modprobe.d")
 
-# --- 4. Live DRM eDP connector discovery & runtime notch sysfs ---
-drm_dir = os.path.join(sys_dir, "class", "drm")
-edp_names: list[str] = []
-if os.path.isdir(drm_dir):
-    try:
-        edp_names = sorted(name for name in os.listdir(drm_dir) if "-eDP-" in name)
-    except OSError:
-        edp_names = []
-
-if len(edp_names) > 1:
-    def _edp_rank(name: str) -> tuple[int, str]:
-        st = (read_text(os.path.join(drm_dir, name, "status")) or "").strip()
-        return (0 if st == "connected" else 2 if st == "disconnected" else 1, name)
-    edp_names.sort(key=_edp_rank)
-
-edp_connector = None
-edp_status = None
-edp_enabled = None
-edp_notch = None
-edp_mode = None
-for name in edp_names:
-    cdir = os.path.join(drm_dir, name)
-    st = (read_text(os.path.join(cdir, "status")) or "").strip() or "unknown"
-    en = (read_text(os.path.join(cdir, "enabled")) or "").strip() or "unknown"
-    nt = read_text(os.path.join(cdir, "notch"))
-    nt_val = nt.strip() if nt is not None and nt.strip() else None
-    modes_raw = (read_text(os.path.join(cdir, "modes")) or "").split()
-    first_mode = modes_raw[0] if modes_raw and MODE_RE.match(modes_raw[0]) else None
-    if edp_connector is None or (edp_notch is None and nt_val is not None):
-        edp_connector = name
-        edp_status = st
-        edp_enabled = en
-        edp_notch = nt_val
-        edp_mode = first_mode
-        if nt_val is not None:
-            break
-
-# --- 5. Bootloader /chosen/{aurora,asahi},show-notch ---
+# --- 4. Bootloader /chosen/{aurora,asahi},show-notch ---
 chosen_dir = os.path.join(dt_dir, "chosen")
 aurora_raw = read_bytes(os.path.join(chosen_dir, "aurora,show-notch"))
 asahi_raw = read_bytes(os.path.join(chosen_dir, "asahi,show-notch"))
@@ -575,6 +607,12 @@ elif chosen_val is not None:
             "chosen_show_notch",
             f"{chosen_prop}={chosen_val!r} at boot, overridden at runtime to notch=shown on {edp_connector}",
         )
+    elif legacy_param_shown:
+        emit(
+            "WARN",
+            "chosen_show_notch",
+            f"{chosen_prop}={chosen_val!r} at boot, overridden by legacy appledrm show_notch=Y",
+        )
     else:
         emit(
             "FAIL",
@@ -583,14 +621,14 @@ elif chosen_val is not None:
         )
 else:
     detail = f"aurora={aurora_state} asahi={asahi_state}"
-    if edp_notch == "shown" or legacy_param_mode:
+    if edp_notch == "shown" or legacy_param_shown:
         emit("WARN", "chosen_show_notch", f"no valid /chosen show-notch string ({detail}); runtime/param active")
     elif edp_mode in NOTCH_PANEL_MODES:
         emit("WARN", "chosen_show_notch", f"no valid /chosen show-notch string ({detail}); panel mode is {edp_mode}")
     else:
         emit("FAIL", "chosen_show_notch", f"no valid /chosen show-notch string ({detail}) and notch not shown")
 
-# Emit drm_edp_connector verdict
+# --- 5. Live DRM eDP connector verdict ---
 if has_notch is False:
     emit("PASS", "drm_edp_connector", f"non-notched Mac (connector={edp_connector or 'none'} mode={edp_mode or 'none'})")
 elif edp_connector is None:
@@ -636,8 +674,15 @@ if cutouts_raw is not None:
     except (ValueError, TypeError, AttributeError):
         cutout_modes = {}
 
+if hypr_monitors_file:
+    hypr_json = read_text(hypr_monitors_file)
+elif os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+    hypr_json = run_cmd([hyprctl_cmd, "monitors", "-j"])
+else:
+    hypr_json = None
+
 hypr_edp = None
-if hypr_available:
+if hypr_json:
     try:
         monitors = json.loads(hypr_json)
         if isinstance(monitors, list):
@@ -679,8 +724,15 @@ else:
             f"mode={check_mode} not in display-cutouts.json ({sorted(cutout_modes)}; {hypr_note})",
         )
 
-# --- 7. Kernel boot log ---
-if not dmesg_available:
+# --- 7. Kernel boot log (read directly in Python to avoid MAX_ARG_STRLEN E2BIG) ---
+if dmesg_file:
+    dmesg_text = read_text(dmesg_file)
+else:
+    dmesg_text = run_cmd([journalctl_cmd, "-b", "-k", "--no-pager"], timeout=20)
+    if not dmesg_text:
+        dmesg_text = run_cmd([dmesg_cmd], timeout=20)
+
+if dmesg_text is None:
     emit("INFO", "kernel_log", "kernel boot log unavailable")
 else:
     notch_matches = re.findall(
@@ -716,50 +768,112 @@ else:
     else:
         emit("INFO", "kernel_log", "no dcp notch message in kernel log")
 
-# --- 8. Installed omarchy-m-test scripts.py readiness ---
-def inspect_scripts_py(path: str) -> tuple[bool, bool, bool, str]:
-    """Return (has_notch_strip, has_connector_notch, has_aurora_chosen_str, note)."""
+
+# --- 8. Installed omarchy-m-test scripts.py + sibling checks.py readiness ---
+def _node_has_str_constant(tree: ast.AST, predicate) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and predicate(node.value):
+            return True
+    return False
+
+
+def _node_has_bytes_constant(tree: ast.AST, needle: bytes) -> bool:
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, bytes) and needle in node.value:
+            return True
+    return False
+
+
+def _fn_uses_bare_any_on_name(fn: ast.FunctionDef) -> bool:
+    """Detect #68's `any(value)` bug on raw bytes (not GeneratorExp like `any(s == 'FAIL' for ...)`)."""
+    for node in ast.walk(fn):
+        if (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "any"
+            and len(node.args) == 1
+            and isinstance(node.args[0], ast.Name)
+        ):
+            return True
+    return False
+
+
+def _inspect_sibling_checks_py(scripts_path: str) -> tuple[bool, str]:
+    """When checks.py sits beside scripts.py, verify display_check forwards the board's 'notch' fact."""
+    if os.path.basename(scripts_path) != "scripts.py":
+        return True, "standalone"
+    checks_path = os.path.join(os.path.dirname(scripts_path), "checks.py")
+    if not os.path.isfile(checks_path):
+        return True, "no_sibling_checks_py"
+    src = read_text(checks_path)
+    if src is None:
+        return False, "checks_py_unreadable"
+    try:
+        tree = ast.parse(src, filename=checks_path)
+    except SyntaxError as exc:
+        return False, f"checks_py_syntax_error:{exc}"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.FunctionDef) and node.name == "display_check":
+            if _node_has_str_constant(node, lambda s: s == "notch"):
+                return True, "checks_py_passes_notch"
+            return False, "checks_py_missing_notch_fact"
+    return False, "checks_py_missing_display_check"
+
+
+def inspect_scripts_py(path: str) -> tuple[bool, str]:
+    """Name-independent AST check for Linux 7.3+ runtime notch + /chosen string parsing + sibling checks.py."""
     src = read_text(path)
     if src is None:
-        return False, False, False, "unreadable"
+        return False, "unreadable"
     try:
         tree = ast.parse(src, filename=path)
     except SyntaxError as exc:
-        return False, False, False, f"syntax_error:{exc}"
+        return False, f"syntax_error:{exc}"
 
-    funcs = {node.name: node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
-    has_notch_strip = "_notch_strip" in funcs
-    has_connector_notch = "_connector_notch" in funcs
-    has_aurora_chosen = False
+    funcs = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+    display_fn = next((f for f in funcs if f.name == "display_check"), None)
+    accepts_notch_arg = display_fn is not None and len(display_fn.args.args) >= 3
+    has_show_notch_fallback = _node_has_str_constant(tree, lambda s: "show_notch" in s)
+    has_connector_notch = _node_has_str_constant(tree, lambda s: s == "/notch" or s.endswith("/notch"))
+    has_aurora_chosen = _node_has_str_constant(tree, lambda s: "aurora,show-notch" in s)
+    has_nul_parse = _node_has_bytes_constant(tree, b"\x00")
+    chosen_uses_bare_any = any(
+        _fn_uses_bare_any_on_name(fn)
+        for fn in funcs
+        if _node_has_str_constant(fn, lambda s: "show-notch" in s)
+        or any(
+            isinstance(n, ast.Name) and "CHOSEN" in n.id.upper()
+            for n in ast.walk(fn)
+        )
+    )
 
-    if "_chosen_show_notch" in funcs:
-        # Check for aurora,show-notch constant/reference AND NUL-string parsing (not any(value)).
-        has_aurora_str = "aurora,show-notch" in src
-        fn_src = ast.get_source_segment(src, funcs["_chosen_show_notch"]) or ""
-        uses_nul = ("\\x00" in fn_src or 'b"\\0"' in fn_src or "split(" in fn_src)
-        has_aurora_chosen = has_aurora_str and uses_nul
+    if not (accepts_notch_arg or has_show_notch_fallback):
+        return False, "unpatched_show_notch_only"
 
-    if has_notch_strip and has_connector_notch and has_aurora_chosen:
-        return True, True, True, "patched_runtime_and_chosen"
-    if has_notch_strip:
-        return True, has_connector_notch, has_aurora_chosen, "partial_pr68_missing_runtime_or_string_parse"
-    return False, False, False, "unpatched_show_notch_only"
+    if not (accepts_notch_arg and has_connector_notch and has_aurora_chosen and has_nul_parse and not chosen_uses_bare_any):
+        return (
+            False,
+            f"partial_pr68_missing_runtime_or_string_parse("
+            f"display_arg={accepts_notch_arg} connector_notch={has_connector_notch} "
+            f"aurora_chosen={has_aurora_chosen} nul_parse={has_nul_parse} bare_any={chosen_uses_bare_any})",
+        )
+
+    checks_ok, checks_note = _inspect_sibling_checks_py(path)
+    if not checks_ok:
+        return False, checks_note
+    return True, f"patched_runtime_and_chosen({checks_note})"
 
 
 if not scripts_py:
     level = "FAIL" if require_patched else "WARN"
     emit(level, "omarchy_m_test_scripts", "omarchy-m-test scripts.py not found")
 else:
-    has_ns, has_cn, has_ac, state_note = inspect_scripts_py(scripts_py)
-    if has_ns and has_cn and has_ac:
+    ok, state_note = inspect_scripts_py(scripts_py)
+    if ok:
         emit("PASS", "omarchy_m_test_scripts", f"{scripts_py} ({state_note})")
     else:
         level = "FAIL" if require_patched else "WARN"
-        emit(
-            level,
-            "omarchy_m_test_scripts",
-            f"{scripts_py} ({state_note}; notch_strip={has_ns} connector_notch={has_cn} aurora_chosen_str={has_ac})",
-        )
+        emit(level, "omarchy_m_test_scripts", f"{scripts_py} ({state_note})")
 
 overall = "FAIL" if fails else "PASS"
 print(f"result: {overall} ({fails} fail, {warns} warn)")
