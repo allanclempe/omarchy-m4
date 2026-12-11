@@ -313,7 +313,21 @@ out=$(bash "$SCRIPT" \
 assert_eq "always-on PMGR fails" "1" "$rc"
 assert_contains "always-on PMGR flagged" "FAIL  other_unclaimed: 1 unexpected unclaimed: apple,t6041-pmgr-pwrstate(1)" "$out"
 
-# --- 9. Missing CONFIG_APPLE_CLUSTER_PWRGATE fails ---
+# Removing apple,always-on with unreadable devices_deferred (env override) MUST keep PMGR unclaimed
+# while pci106b,1902 still passes.
+rm -f "$F4/dt/pmgr@502280000/power-controller@340/apple,always-on"
+rc=0
+out=$(DEFERRED_FILE="$F4/no-such-deferred" bash "$SCRIPT" \
+  --dt-dir "$F4/dt" --sys-dir "$F4/sys" \
+  --config-file "$F4/config" --kallsyms-file "$F4/kallsyms" \
+  --interrupts-file "$F4/interrupts" --touchid-on-file "$F4/no-touchid" \
+  --modinfo-file "$F4/modinfo" --inventory-py "$F4/inv_patched.py") || rc=$?
+assert_eq "unreadable deferrals keeps auto-managed PMGR unclaimed" "1" "$rc"
+assert_contains "unreadable deferrals warns" "WARN  devices_deferred: unreadable" "$out"
+assert_contains "unreadable deferrals still passes centauri_alpha" "PASS  centauri_alpha:" "$out"
+assert_contains "unreadable deferrals flags PMGR" "FAIL  other_unclaimed: 1 unexpected unclaimed: apple,t6041-pmgr-pwrstate(1)" "$out"
+
+# --- 9. CONFIG_APPLE_CLUSTER_PWRGATE disabled vs cfg=y+empty kallsyms vs unreadable inputs ---
 F5="$TMP/f5"
 make_j714s_fixture "$F5"
 printf '# CONFIG_APPLE_CLUSTER_PWRGATE is not set\n' > "$F5/config"
@@ -327,7 +341,27 @@ out=$(bash "$SCRIPT" \
 assert_eq "disabled CLUSTER_PWRGATE fails" "1" "$rc"
 assert_contains "cluster_pwrgate FAIL line" "FAIL  cluster_pwrgate:" "$out"
 
-# --- 10. Unexpected mystery unclaimed DT node fails ---
+# Explicit CONFIG_APPLE_CLUSTER_PWRGATE=y with empty kallsyms still PASSES (init symbol may be inlined/hidden)
+printf 'CONFIG_APPLE_CLUSTER_PWRGATE=y\nCONFIG_APPLE_SEP=m\n' > "$F5/config"
+rc=0
+out=$(bash "$SCRIPT" \
+  --dt-dir "$F5/dt" --sys-dir "$F5/sys" --deferred-file "$F5/deferred" \
+  --config-file "$F5/config" --kallsyms-file "$F5/kallsyms" \
+  --interrupts-file "$F5/interrupts" --touchid-on-file "$F5/no-touchid" \
+  --modinfo-file "$F5/modinfo" --inventory-py "$F5/inv_patched.py") || rc=$?
+assert_eq "cfg=y with empty kallsyms passes" "0" "$rc"
+assert_contains "cfg=y with empty kallsyms PASS line" "PASS  cluster_pwrgate: early_initcall unbound by design (nodes=1 CONFIG_APPLE_CLUSTER_PWRGATE=y kallsyms=absent)" "$out"
+
+# Unreadable config + unreadable kallsyms warns (unverifiable) instead of failing
+rc=0
+out=$(CONFIG_FILE="$F5/no-config" KALLSYMS_FILE="$F5/no-kallsyms" bash "$SCRIPT" \
+  --dt-dir "$F5/dt" --sys-dir "$F5/sys" --deferred-file "$F5/deferred" \
+  --interrupts-file "$F5/interrupts" --touchid-on-file "$F5/no-touchid" \
+  --modinfo-file "$F5/modinfo" --inventory-py "$F5/inv_patched.py") || rc=$?
+assert_eq "unreadable config+kallsyms warns instead of failing" "0" "$rc"
+assert_contains "unreadable config+kallsyms WARN line" "WARN  cluster_pwrgate: unverifiable" "$out"
+
+# --- 10. Unexpected mystery unclaimed DT node & multiple trailing slashes on --dt-dir ---
 F6="$TMP/f6"
 make_j714s_fixture "$F6"
 mkdir -p "$F6/dt/soc/mystery@1000" "$F6/sys/devices/platform/soc/1000.mystery"
@@ -335,12 +369,56 @@ printf 'apple,t6050-mystery\0' > "$F6/dt/soc/mystery@1000/compatible"
 printf 'OF_FULLNAME=/soc/mystery@1000\n' > "$F6/sys/devices/platform/soc/1000.mystery/uevent"
 rc=0
 out=$(bash "$SCRIPT" \
-  --dt-dir "$F6/dt" --sys-dir "$F6/sys" --deferred-file "$F6/deferred" \
+  --dt-dir "$F6/dt//" --sys-dir "$F6/sys//" --deferred-file "$F6/deferred" \
   --config-file "$F6/config" --kallsyms-file "$F6/kallsyms" \
   --interrupts-file "$F6/interrupts" --touchid-on-file "$F6/no-touchid" \
   --modinfo-file "$F6/modinfo" --inventory-py "$F6/inv_patched.py") || rc=$?
-assert_eq "mystery node fails" "1" "$rc"
-assert_contains "mystery node flagged" "FAIL  other_unclaimed: 1 unexpected unclaimed: apple,t6050-mystery(1)" "$out"
+assert_eq "mystery node with trailing slashes fails" "1" "$rc"
+assert_contains "mystery node flagged with trailing slashes" "FAIL  other_unclaimed: 1 unexpected unclaimed: apple,t6050-mystery(1)" "$out"
+
+# --- 10b. Empty sysfs devices & missing pci106b,1902 sysfs device MUST FAIL ---
+F7="$TMP/f7"
+make_j714s_fixture "$F7"
+rm -rf "$F7/sys/devices/platform"
+mkdir -p "$F7/sys/devices/platform"
+rc=0
+out=$(bash "$SCRIPT" \
+  --dt-dir "$F7/dt" --sys-dir "$F7/sys" --deferred-file "$F7/deferred" \
+  --config-file "$F7/config" --kallsyms-file "$F7/kallsyms" \
+  --interrupts-file "$F7/interrupts" --touchid-on-file "$F7/no-touchid" \
+  --modinfo-file "$F7/modinfo" --inventory-py "$F7/inv_patched.py") || rc=$?
+assert_eq "empty sysfs devices fails" "1" "$rc"
+assert_contains "missing pci106b,1902 sysfs device fails centauri_alpha" "FAIL  centauri_alpha: /pcie@1cb0000000/pci@0,0/wifi@0,1(no_sysfs_device)" "$out"
+assert_contains "empty sysfs devices fails other_unclaimed" "FAIL  other_unclaimed: no OF_FULLNAME uevents readable" "$out"
+
+# --- 10c. fn0 bound to apple_centauri_t6050 but 0 MSIs and no wlan0 emits WARN ---
+F8="$TMP/f8"
+make_j714s_fixture "$F8"
+: > "$F8/interrupts"
+rm -rf "$F8/sys/class/net/wlan0"
+rc=0
+out=$(bash "$SCRIPT" \
+  --dt-dir "$F8/dt" --sys-dir "$F8/sys" --deferred-file "$F8/deferred" \
+  --config-file "$F8/config" --kallsyms-file "$F8/kallsyms" \
+  --interrupts-file "$F8/interrupts" --touchid-on-file "$F8/no-touchid" \
+  --modinfo-file "$F8/modinfo" --inventory-py "$F8/inv_patched.py") || rc=$?
+assert_eq "0 MSIs and no netdev warns without failing" "0" "$rc"
+assert_contains "0 MSIs and no netdev WARN line" "WARN  centauri_alpha: 0000:01:00.1(owned_by_sibling_fn0=apple_centauri_t6050 msi_irqs=0 net=none issues=no_fn1_msi_irqs,no_netdev_on_fn0)" "$out"
+
+# --- 10d. Comment-only mention in inventory.py MUST NOT pass AST check ---
+cat > "$F1/inv_comment_only.py" <<'EOF'
+# apple,atc-handoff apple,cluster-pwrgate cache apple_centauri_t6050 pci106b,1902
+UNBOUND_BY_DESIGN = frozenset({"apple,cluster-cpufreq"})
+EOF
+rc=0
+out=$(bash "$SCRIPT" \
+  --dt-dir "$F1/dt" --sys-dir "$F1/sys" --deferred-file "$F1/deferred" \
+  --config-file "$F1/config" --kallsyms-file "$F1/kallsyms" \
+  --interrupts-file "$F1/interrupts" --touchid-on-file "$F1/no-touchid" \
+  --modinfo-file "$F1/modinfo" --inventory-py "$F1/inv_comment_only.py" \
+  --require-patched-inventory) || rc=$?
+assert_eq "comment-only inventory.py fails AST check" "1" "$rc"
+assert_contains "comment-only inventory.py reports missing rules" "FAIL  omarchy_m_test_inventory: unpatched" "$out"
 
 # --- 11. Auto-discovery prefers newest lab/engine copy by mtime ---
 FAKEHOME="$TMP/fakehome"
@@ -370,10 +448,18 @@ out=$(env -u HOME bash "$SCRIPT" \
 assert_eq "unset HOME does not fail under set -u" "0" "$rc"
 assert_contains "unset HOME still produces result line" "result: PASS" "$out"
 
-# --- 12. Usage & unreadable explicit file exit 2 ---
+# --- 12. Usage & unreadable explicit files/directories exit 2 ---
 rc=0
 bash "$SCRIPT" --inventory-py "$TMP/does-not-exist.py" >/dev/null 2>&1 || rc=$?
 assert_eq "unreadable explicit --inventory-py exits 2" "2" "$rc"
+
+rc=0
+bash "$SCRIPT" --dt-dir "$TMP/no-such-dt" >/dev/null 2>&1 || rc=$?
+assert_eq "unreadable explicit --dt-dir exits 2" "2" "$rc"
+
+rc=0
+bash "$SCRIPT" --sys-dir "$TMP/no-such-sys" >/dev/null 2>&1 || rc=$?
+assert_eq "unreadable explicit --sys-dir exits 2" "2" "$rc"
 
 rc=0
 bash "$SCRIPT" --unknown-flag >/dev/null 2>&1 || rc=$?
