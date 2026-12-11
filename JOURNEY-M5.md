@@ -840,7 +840,7 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
     - `lab test --dry-run --unattended` Touch ID checks: **`sep.attach: PASS`**, **`touch-id.ready: PASS`**.
 - **Official upstream `omacom/omarchy-mac-pkgs#255` cross-check:**
   - Running `omarchy-mac`'s `touchid-root-key` with `#255`'s `"00006050"` chip entry (`--chip 00006050 --record MSRk` and `--record FSC2` against `/boot/efi/asahi/all_firmware.tar.gz`) matched `/usr/lib/firmware/apple/msrk-j714s.bin` (`14,241 B`) and `/usr/lib/firmware/apple/mesacal-j714s.bin` (`133,820 B`) **byte-for-byte** (`--check` exit `0` on both).
-  - Note for `#255`: on `v272-28`+ (post-`aurora-silicon/linux#2591`), `xart_writes=1 provision_keybag=1` is ignored as unknown parameters; `#283` gates stale `apple_sep` modprobe options.
+  - Note for `#255`: on `v272-28`+ (post-`aurora-silicon/linux#2591`), `xart_writes=1 provision_keybag=1` is ignored as unknown parameters; `#283` gates stale `apple_sep` modprobe options. Posted the second J714s hardware verification receipt on [omacom/omarchy-mac-pkgs#255](https://github.com/omacom/omarchy-mac-pkgs/pull/255#issuecomment-7608899455).
 
 ---
 
