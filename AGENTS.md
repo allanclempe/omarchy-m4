@@ -1,9 +1,13 @@
-# Omarchy on the MacBook Pro 16" M4 Max
+# Omarchy on Apple Silicon: MacBook Pro 16" M4 Max (J616c) & 14" M5 Pro (J714s)
 
 This repo belongs to Allan Clempe (GitHub `allanclempe`), a member of the Omarchy M team, which
-brings Omarchy (Arch Linux ARM + Hyprland) to Apple silicon Macs. The goal is an **official,
-stable Omarchy release for the M4 Max**: MacBook Pro 16-inch, `Mac16,5`, board J616c, chip T6041.
-Every M4 Mac is still refused by the public installer (omacom/omarchy-mac-installer).
+brings Omarchy (Arch Linux ARM + Hyprland) to Apple silicon Macs. It tracks two machines and their
+builds toward **official, stable Omarchy releases**:
+
+- **MacBook Pro 16" M4 Max:** `Mac16,5`, board `J616c`, chip `T6041` (`JOURNEY.md`).
+- **MacBook Pro 14" M5 Pro:** board `J714s`, chip `T6050` (`JOURNEY-M5.md`).
+
+Every M4 and M5 Mac is still refused by the public installer (omacom/omarchy-mac-installer).
 
 As of 2026-11-29 the J616c runs Omarchy on its macOS 27.2 (26B123) stub, installed from the OMS-30
 build (app 2.3.22) with **zero hand steps** through install, first boot, a cold boot and the first
@@ -57,9 +61,18 @@ row below. A task whose fix lives only on the Mac isn't done.
 
 ## Where things are
 
-- `JOURNEY.md` is the running log and the single source of truth for what happened and why. Read
-  section 9 onward before acting on the boot chain. Add new findings as the next numbered section
-  (`### 9.N Title (date)`). Record corrections there, never by rewriting history.
+- `JOURNEY.md` is the running log and the single source of truth for the M4 Max (`J616c`). Read
+  section 9 onward before acting on the J616c boot chain. Add new findings as the next numbered
+  section (`### 9.N Title (date)`). Record corrections there, never by rewriting history.
+- `JOURNEY-M5.md` is the running log and single source of truth for the M5 Pro (`J714s`, `T6050`):
+  hardware baseline, two-card DCP display setup, boot chain and `m5-boot-guard`, `omarchy update`
+  blockers, and build ownership. Add new findings as `### M5.N Title (date)`.
+- `tools/j714s-upgrade-check.sh` is a read-only upgrade readiness and safety audit for the M5 Pro
+  (`J714s`): verifies `m5-boot-guard`, `update-boot-ctxr`, M5 boot package tags, `IgnorePkg`
+  coverage, `hyprland-m5` SONAME/plugin ABI holds, `greetd` two-card DCP display readiness, and
+  `pacman -Sup` dry-run resolution, `[omarchy-m5]` repo ordering, and `omarchy-aurora-firmware` file
+  overlaps (`--print-fix` emits backup/edit/undo commands). Offline tests:
+  `tools/tests/j714s-upgrade-check-test.sh` (47 cases).
 - `j616c-boot-fix.html` is the team write-up: root causes, test log, asks per team.
 - `tools/wifi-reload-timing.sh` times Wi-Fi's rejoin after a `brcmfmac` reload, plain and with the
   radio off first, and reports whether the unload race hit (JOURNEY 9.26). Run it at the Mac with sudo.
@@ -128,7 +141,8 @@ row below. A task whose fix lives only on the Mac isn't done.
 | Machine | Reach it | Role |
 | --- | --- | --- |
 | The M4 Max, macOS | `allanclempe@allans-macbook-pro` over SSH | Builds the engine, app and installer package (Xcode), and runs the Lima build VM `omarchy-builder` for the image |
-| The M4 Max, Omarchy | `clempe@clempe-apple-macbookpro-1` over Tailscale SSH since the 2026-11-29 install (the name changes with each fresh install; find the online one in `tailscale status`) | The system under test. No passwordless sudo; the ESP is root-only (`umask=0077`) |
+| The M4 Max, Omarchy | `clempe@clempe-apple-macbookpro-1` over Tailscale SSH since the 2026-11-29 install (the name changes with each fresh install; find the online one in `tailscale status`) | The J616c system under test. No passwordless sudo; the ESP is root-only (`umask=0077`) |
+| The M5 Pro, Omarchy | Omarchy Mac Lab MCP (`omarchy-mac-lab`, device `m5pro14`; `J714s`, `T6050`) | The J714s system under test (since 2026-12-08), enrolled in the Mac Lab so everything is managed via MCP (`lab_status`, `lab_lease`, `lab_exec` as root instead of SSH, `lab_run`/`lab_wait`/`lab_logs` for kernel builds and tests). Runs the M5 candidate image with `m5-boot-guard` and `96-omarchy-j714s-boot-ctxr.hook`; ESP is root-only (`umask=0077`) |
 | dev-machine-01 | local | Linux host on the other end of the USB-C cable for `tools/aura-usb/` |
 
 The Mac is in one OS at a time, so only one of its two rows answers at once.
@@ -149,6 +163,44 @@ Known-good values: ESP `nvme0n1p4`, PARTUUID `e137146e-a21b-4886-9c40-b3b147beb2
 `562477b6-8933-4dd3-8347-c491da74f024`; camera setfile `isp_2224_01XX.dat` sha256
 `dce21e48ccd35f54…`. Every Omarchy ESP has FAT serial `4F4D-5801`.
 
+## The installed M5 Pro (J714s, baseline 2026-12-08, updated 2026-12-09)
+
+MacBook Pro 14" M5 Pro (`J714s`, `T6050`, 15-core CPU, `Apple M5 Pro (G17S B1)` Vulkan 1.4.363,
+24 GB unified memory, 1 TB NVMe), installed from `betizzel/omarchy-m5` Release 11 (`omarchy-j714s-11`,
+macOS 27.2 stub) and upgraded via the signed `[omarchy-m5]` repo (`JOURNEY-M5.md` M5.1–M5.6):
+
+- **Mac Lab (`omarchy-mac-lab` MCP):** enrolled as `m5pro14` (`ready` on `7.3.0-17.v272-28-ARCH`).
+  Manage everything through the `omarchy-mac-lab` MCP tools instead of SSH: check state with
+  `lab_status`, acquire/hold a lease with `lab_lease`, run root shell commands with `lab_exec`
+  (never pass secrets — exec command text is kept for 12 months), and build/test kernels with
+  `lab_run` → `lab_wait` → `lab_job` / `lab_logs` (each run stages beside known-good, boots once,
+  and reverts; if the device enters `needs_hands`, stop and tell Allan rather than retrying).
+- **Boot chain:** padded Aura Mach-O Stage 1 → confined Stage 2 `/boot/efi/m1n1/boot-ctxr.bin`
+  (`m1n1-aurora 1.6.1.aurora25.v272-1`, SLC on + GPU OPPs, maintained by
+  `96-omarchy-j714s-boot-ctxr.hook` / `/usr/local/lib/omarchy-j714s/update-boot-ctxr`) →
+  `uboot-aurora 2026.07.aurora6.j714s3-1` → Limine `12.11.3-1` → `linux-aurora 7.3.0.aurora17.v272-28`.
+  `/usr/share/libalpm/hooks/00-omarchy-m5-boot-guard.hook` blocks replacing the 4 M5 boot packages
+  (`linux-aurora`, `m1n1-aurora`, `uboot-aurora`, `omarchy-aurora-firmware`) with non-M5 builds.
+- **Display, `greetd` & Hyprland:** two-card split (`platform-2300000000.gpu-card` +
+  `platform-display-subsystem-card`) driven via `aurora-m5-display-env` (`AQ_DRM_DEVICES`,
+  `AQ_NO_MODIFIERS=1`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, `ASAHI_M5_BRINGUP=1`) and `hyprland-m5
+  0.57.2-5`. Runs `greetd 0.10.3-2.1` (`omarchy 4.6.0-2`, `omarchy-settings 4.6.0-3`) with
+  `tools/image/60-aurora-m5-display.sh` (`/etc/profile.d/`) and
+  `tools/image/20-aurora-m5-wait-for-display.conf` (`greetd.service.d/`) so both the `greeter`
+  Hyprland login screen and autologin session use the two-card DCP display (`JOURNEY-M5.md` M5.8).
+- **Upgrade rules:** `[omarchy-m5]` (`/etc/pacman.d/omarchy-m5.conf`) must stay above `[omarchy]`
+  in `/etc/pacman.conf` (maintained by `~/.config/omarchy/hooks/pre-refresh-pacman.d/omarchy-m5`;
+  retired `[asahi-alarm]` has been dropped by `omarchy-mac-drop-asahi-alarm`). Run
+  `bash tools/j714s-upgrade-check.sh` before `omarchy update`: while `hyprland-m5 0.57.2-5`
+  (`libhyprgraphics.so=6-64`, `betizzel/omarchy-m5#43`) stays installed, hold `hyprgraphics
+  hyprtoolkit hyprland-guiutils xdg-desktop-portal-hyprland omarchy-hyprland-titlebars`.
+- **Status (`JOURNEY-M5.md` M5.6–M5.8):** `omarchy 4.6.0-2`, `omarchy-settings 4.6.0-3`,
+  `omarchy-mac 0.2.13-4` (`aurora-touchid-rearm 20261128-1`), and `omarchy-mac-boot 20261206-1`
+  (OMS-68 `growfs` fix, `97-omarchy-mac-boot-ctxr.hook`) are unheld and current; both `apple-avd`
+  VA-API H.264 decode (`454 fps`) and `apple-ave` H.264 encode (`102 fps`) work live; sleep stays
+  `s2idle` (`aurora-silicon/linux#3419`); `vulkan-aurora 20261208` emits a non-fatal
+  `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning on `v272-28`.
+
 ## Working rules
 
 - **This repo is public.** Anyone can read every file, every commit on every branch, and every
@@ -168,7 +220,7 @@ Known-good values: ESP `nvme0n1p4`, PARTUUID `e137146e-a21b-4886-9c40-b3b147beb2
 
   | Change | Goes to |
   | --- | --- |
-  | Kernel: drivers, device trees (`t6041-j616c.dts`), kernel config | a PR on aurora-silicon/linux, never omacom/linux-aurora |
+  | Kernel: drivers, device trees (`t6041-j616c.dts`, `t6050-j714s.dts`), kernel config | a PR on aurora-silicon/linux, never omacom/linux-aurora |
   | aura (Stage 1 and 2), Mesa, U-Boot, `[aurora]` packaging (alarm-aurora) | the aurora-silicon repo for it |
   | The installer: admission, boot modes, engine, ESP creation | omacom/omarchy-mac-installer |
   | Omarchy Mac packages, such as omarchy-mac-boot's boot check | omacom/omarchy-mac-pkgs |
