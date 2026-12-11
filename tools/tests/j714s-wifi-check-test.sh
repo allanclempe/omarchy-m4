@@ -113,21 +113,52 @@ assert_contains "f1 band" "band=5GHz(5180MHz)" "$out"
 assert_not_contains "f1 no SSID leak" "SecretTestNetworkSSID" "$out"
 assert_not_contains "f1 no BSSID leak" "aa:bb:cc:dd:ee:ff" "$out"
 
-# 2. Compressed .ko.zst module binary (when zstd is installed)
+# 2. Large (>1 MiB) plain .ko and compressed .ko.zst (verifies zero SIGPIPE under pipefail) + corrupt .ko.zst
+python3 - "$f1/large-supported.ko" <<'PY'
+import sys
+with open(sys.argv[1], "wb") as f:
+    f.write(b"\x00\x01N1 not in its ROM (stage %#x); warm reset\n\x00")
+    f.write((b"0123456789abcdef\n" * 80000))  # ~1.36 MiB trailing lines
+PY
+rc=0
+out=$(bash "$script" \
+  --dt-dir "$f1/dt" --sys-dir "$f1/sys" \
+  --module-file "$f1/large-supported.ko" \
+  --iwd-etc-file "$f1/iwd/run-main.conf" \
+  --iwd-run-file "$f1/iwd/run-main.conf" \
+  --iwd-usr-file "$f1/iwd/usr-main.conf" \
+  --iw-link-file "$f1/iw-link.txt" \
+  --changes-py "$f1/omt/changes.py" \
+  --require-reload-ready --require-patched-test) || rc=$?
+assert_eq "f1 large plain exit" "0" "$rc"
+assert_contains "f1 large plain pass" "kernel_reload_support: PASS" "$out"
+
 if command -v zstd >/dev/null 2>&1; then
-  zstd -q -o "$f1/apple_centauri_t6050.ko.zst" "$f1/apple_centauri_t6050.ko"
+  zstd -q -o "$f1/large-supported.ko.zst" "$f1/large-supported.ko"
   rc=0
   out=$(bash "$script" \
     --dt-dir "$f1/dt" --sys-dir "$f1/sys" \
-    --module-file "$f1/apple_centauri_t6050.ko.zst" \
+    --module-file "$f1/large-supported.ko.zst" \
     --iwd-etc-file "$f1/iwd/run-main.conf" \
     --iwd-run-file "$f1/iwd/run-main.conf" \
     --iwd-usr-file "$f1/iwd/usr-main.conf" \
     --iw-link-file "$f1/iw-link.txt" \
     --changes-py "$f1/omt/changes.py" \
     --require-reload-ready --require-patched-test) || rc=$?
-  assert_eq "f1 zst exit" "0" "$rc"
-  assert_contains "f1 zst pass" "kernel_reload_support: PASS" "$out"
+  assert_eq "f1 large zst exit" "0" "$rc"
+  assert_contains "f1 large zst pass" "kernel_reload_support: PASS" "$out"
+
+  printf 'not-valid-zstd-data\n' >"$f1/corrupt.ko.zst"
+  rc=0
+  out=$(bash "$script" \
+    --dt-dir "$f1/dt" --sys-dir "$f1/sys" \
+    --module-file "$f1/corrupt.ko.zst" \
+    --iwd-etc-file "$f1/iwd/run-main.conf" \
+    --iw-link-file "$f1/iw-link.txt" \
+    --changes-py "$f1/omt/changes.py" \
+    --require-reload-ready) || rc=$?
+  assert_eq "f1 corrupt zst exit" "1" "$rc"
+  assert_contains "f1 corrupt zst msg" "failed to decompress apple_centauri_t6050 module" "$out"
 fi
 
 # 3. Pre-#3955 v272-28 kernel + unpatched omarchy-m-test + global BandModifier6GHz=0.0
@@ -246,11 +277,12 @@ out=$(IWD_ETC_FILE="$f7/iwd/absent" IWD_RUN_FILE="$f7/iwd/absent" bash "$script"
 assert_eq "f7 brcmfmac exit" "0" "$rc"
 assert_contains "f7 brcmfmac all pass" "result: PASS (0 fail, 0 warn, 7 pass)" "$out"
 
-# 9. 2.4 GHz and 6 GHz band classification
+# 9. 2.4 GHz, 6 GHz, and SSID containing "freq:" (must not confuse freq parser)
 f8="$tmp/f8"
 make_fixture "$f8"
 printf 'Connected to 00:11:22:33:44:55 (on wlan0)\n\tfreq: 2437\n' >"$f8/iw-24.txt"
 printf 'Connected to 00:11:22:33:44:55 (on wlan0)\n\tfreq: 6135\n' >"$f8/iw-6.txt"
+printf 'Connected to 00:11:22:33:44:55 (on wlan0)\n\tSSID: Home_freq:5g\n\tfreq: 5180.0\n' >"$f8/iw-ssid-freq.txt"
 rc=0
 out=$(bash "$script" \
   --dt-dir "$f8/dt" --sys-dir "$f8/sys" \
@@ -271,7 +303,18 @@ out=$(bash "$script" \
 assert_eq "f8 6GHz exit" "0" "$rc"
 assert_contains "f8 6GHz pass" "wifi_band_and_iwd:     PASS (band=6GHz(6135MHz)" "$out"
 
-# 10. Patched changes.py with unpatched sibling network.py caught by AST check
+rc=0
+out=$(bash "$script" \
+  --dt-dir "$f8/dt" --sys-dir "$f8/sys" \
+  --module-file "$f8/apple_centauri_t6050.ko" \
+  --iwd-etc-file "$f8/iwd/run-main.conf" \
+  --iw-link-file "$f8/iw-ssid-freq.txt" \
+  --changes-py "$f8/omt/changes.py") || rc=$?
+assert_eq "f8 ssid-with-freq exit" "0" "$rc"
+assert_contains "f8 ssid-with-freq pass" "wifi_band_and_iwd:     PASS (band=5GHz(5180MHz)" "$out"
+assert_not_contains "f8 ssid-with-freq no leak" "Home_freq:5g" "$out"
+
+# 10. Patched changes.py with unpatched sibling network.py, and syntax-broken changes.py -> FAIL even without --require-patched-test
 f9="$tmp/f9"
 make_fixture "$f9"
 cat >"$f9/omt/network.py" <<'PY'
@@ -288,6 +331,18 @@ out=$(bash "$script" \
   --require-patched-test) || rc=$?
 assert_eq "f9 unpatched network.py exit" "1" "$rc"
 assert_contains "f9 network_link_driver" "network_link_driver" "$out"
+
+printf 'def broken(:\n' >"$f9/omt/broken_changes.py"
+rc=0
+out=$(bash "$script" \
+  --dt-dir "$f9/dt" --sys-dir "$f9/sys" \
+  --module-file "$f9/apple_centauri_t6050.ko" \
+  --iwd-etc-file "$f9/iwd/run-main.conf" \
+  --iw-link-file "$f9/iw-link.txt" \
+  --changes-py "$f9/omt/broken_changes.py") || rc=$?
+assert_eq "f9 broken changes.py exit" "1" "$rc"
+assert_contains "f9 broken changes.py fail" "omarchy_m_test:        FAIL" "$out"
+assert_contains "f9 broken changes.py reason" "unreadable changes.py:" "$out"
 
 # 11. Explicit bad arguments exit 2; non-explicit missing env var falls back gracefully
 for bad_arg in "--dt-dir $tmp/nope" "--sys-dir $tmp/nope" "--module-file $tmp/nope" "--changes-py $tmp/nope" "--unknown-flag"; do

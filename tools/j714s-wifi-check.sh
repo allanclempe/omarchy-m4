@@ -304,17 +304,40 @@ fi
 
 # 5. Kernel #3955 warm-reset-on-reload support
 check_centauri_module_binary() {
-  local path=$1
+  local path=$1 tool=""
   [[ -n $path && -r $path ]] || { echo "missing"; return 0; }
-  if case "$path" in
-    *.zst) zstd -dc -- "$path" 2>/dev/null ;;
-    *.xz) xz -dc -- "$path" 2>/dev/null ;;
-    *.gz) gzip -dc -- "$path" 2>/dev/null ;;
-    *) cat -- "$path" 2>/dev/null ;;
-  esac | grep -aFq "N1 not in its ROM"; then
-    echo "supported"
+  case "$path" in
+    *.zst) tool=zstd ;;
+    *.xz) tool=xz ;;
+    *.gz) tool=gzip ;;
+  esac
+  if [[ -n $tool ]] && ! command -v "$tool" >/dev/null 2>&1; then
+    echo "nodecompressor:$tool"
+    return 0
+  fi
+  # Drain stdin (grep -aF >/dev/null, never -q) so SIGPIPE never trips pipefail on large modules.
+  if [[ -n $tool ]]; then
+    local -a ps=()
+    local decomp_rc=0 grep_rc=0
+    set +e
+    "$tool" -dc -- "$path" 2>/dev/null | grep -aF "N1 not in its ROM" >/dev/null
+    ps=("${PIPESTATUS[@]}")
+    set -e
+    decomp_rc=${ps[0]:-1}
+    grep_rc=${ps[1]:-1}
+    if ((decomp_rc != 0)); then
+      echo "decompress_error:$tool"
+    elif ((grep_rc == 0)); then
+      echo "supported"
+    else
+      echo "unsupported"
+    fi
   else
-    echo "unsupported"
+    if grep -aF "N1 not in its ROM" -- "$path" >/dev/null 2>&1; then
+      echo "supported"
+    else
+      echo "unsupported"
+    fi
   fi
 }
 
@@ -333,6 +356,20 @@ if [[ $wifi_driver == "apple_centauri_t6050" ]]; then
       report "kernel_reload_support" "FAIL" "apple_centauri_t6050 module file unreadable or missing (${resolved_mod:-none})"
     else
       report "kernel_reload_support" "WARN" "apple_centauri_t6050 module file unreadable or missing (${resolved_mod:-none})"
+    fi
+  elif [[ $verdict == nodecompressor:* ]]; then
+    tool=${verdict#nodecompressor:}
+    if ((require_reload_ready)); then
+      report "kernel_reload_support" "FAIL" "cannot inspect compressed apple_centauri_t6050 module ${resolved_mod} (missing $tool)"
+    else
+      report "kernel_reload_support" "WARN" "cannot inspect compressed apple_centauri_t6050 module ${resolved_mod} (missing $tool)"
+    fi
+  elif [[ $verdict == decompress_error:* ]]; then
+    tool=${verdict#decompress_error:}
+    if ((require_reload_ready)); then
+      report "kernel_reload_support" "FAIL" "failed to decompress apple_centauri_t6050 module ${resolved_mod} with $tool"
+    else
+      report "kernel_reload_support" "WARN" "failed to decompress apple_centauri_t6050 module ${resolved_mod} with $tool"
     fi
   else
     if ((require_reload_ready)); then
@@ -357,10 +394,10 @@ fi
 freq_mhz=""
 if [[ -n $iw_link_file ]]; then
   if [[ -r $iw_link_file ]]; then
-    freq_mhz=$(awk '/freq:/ { print int($2); exit }' "$iw_link_file")
+    freq_mhz=$(awk '$1 == "freq:" { print int($2); exit }' "$iw_link_file")
   fi
 elif [[ -n $wifi_iface ]] && command -v "$iw_cmd" >/dev/null 2>&1; then
-  freq_mhz=$("$iw_cmd" dev "$wifi_iface" link 2>/dev/null | awk '/freq:/ { print int($2); exit }' || true)
+  freq_mhz=$("$iw_cmd" dev "$wifi_iface" link 2>/dev/null | awk '$1 == "freq:" { print int($2); exit }' || true)
 fi
 
 effective_iwd=""
@@ -404,13 +441,13 @@ find_changes_py() {
     return 0
   fi
   local best="" best_mtime=-1 cand mtime
+  shopt -s nullglob
   local -a candidates=(
     "${HOME:-/root}/.local/share/omarchy-m-test/omarchy_m_test/changes.py"
     /home/*/.local/share/omarchy-m-test/omarchy_m_test/changes.py
     /home/*/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test/changes.py
     /root/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test/changes.py
   )
-  shopt -s nullglob
   for cand in "${candidates[@]}"; do
     [[ -r $cand ]] || continue
     mtime=$(stat -c %Y "$cand" 2>/dev/null || echo 0)
@@ -511,6 +548,8 @@ PY
   ast_detail=${ast_out#*|}
   if [[ $ast_state == "PATCHED" ]]; then
     report "omarchy_m_test" "PASS" "$detected_changes_py ($ast_detail)"
+  elif [[ $ast_state == "FAIL" ]]; then
+    report "omarchy_m_test" "FAIL" "$detected_changes_py ($ast_detail)"
   elif ((require_patched_test)); then
     report "omarchy_m_test" "FAIL" "$detected_changes_py missing: $ast_detail"
   else

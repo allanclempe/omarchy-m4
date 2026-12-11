@@ -1,5 +1,5 @@
 diff --git a/cli/omarchy_m_test/changes.py b/cli/omarchy_m_test/changes.py
-index 6ca2b34a..cfbe8790 100644
+index 6ca2b34a..0cba65a8 100644
 --- a/cli/omarchy_m_test/changes.py
 +++ b/cli/omarchy_m_test/changes.py
 @@ -14,18 +14,23 @@ radio is back. Never over SSH or without a local seat (presence.py), even if
@@ -36,7 +36,7 @@ index 6ca2b34a..cfbe8790 100644
  
  Each helper returns a reason when it didn't make the change, for the check's
  evidence; None when it did.
-@@ -48,12 +53,42 @@ WIFI_ON = ["rfkill", "unblock", "wlan"]
+@@ -48,12 +53,53 @@ WIFI_ON = ["rfkill", "unblock", "wlan"]
  WIFI_DRIVER = "brcmfmac"
  WIFI_DRIVER_MODULES = ("brcmfmac_wcc", "brcmfmac")  # unloaded in this order; brcmfmac_wcc only when loaded
  LOAD_WIFI_DRIVER = ["sudo", "-n", "modprobe", WIFI_DRIVER]
@@ -58,11 +58,17 @@ index 6ca2b34a..cfbe8790 100644
 +    'p=$(modinfo -F filename apple_centauri_t6050 2>/dev/null); '
 +    '[ -n "$p" ] && [ -r "$p" ] || { echo missing; exit 1; }; '
 +    'case "$p" in '
-+    '*.zst) zstd -dc -- "$p" 2>/dev/null ;; '
-+    '*.xz) xz -dc -- "$p" 2>/dev/null ;; '
-+    '*.gz) gzip -dc -- "$p" 2>/dev/null ;; '
-+    '*) cat -- "$p" 2>/dev/null ;; '
-+    'esac | grep -aFq "N1 not in its ROM" && echo supported || echo unsupported'
++    '*.zst) command -v zstd >/dev/null 2>&1 || { echo "nodecompressor zstd"; exit 1; }; '
++    'zstd -t -- "$p" >/dev/null 2>&1 || { echo "decompress_error zstd"; exit 1; }; '
++    'zstd -dc -- "$p" 2>/dev/null | grep -aF "N1 not in its ROM" >/dev/null ;; '
++    '*.xz) command -v xz >/dev/null 2>&1 || { echo "nodecompressor xz"; exit 1; }; '
++    'xz -t -- "$p" >/dev/null 2>&1 || { echo "decompress_error xz"; exit 1; }; '
++    'xz -dc -- "$p" 2>/dev/null | grep -aF "N1 not in its ROM" >/dev/null ;; '
++    '*.gz) command -v gzip >/dev/null 2>&1 || { echo "nodecompressor gzip"; exit 1; }; '
++    'gzip -t -- "$p" >/dev/null 2>&1 || { echo "decompress_error gzip"; exit 1; }; '
++    'gzip -dc -- "$p" 2>/dev/null | grep -aF "N1 not in its ROM" >/dev/null ;; '
++    '*) grep -aF "N1 not in its ROM" -- "$p" >/dev/null ;; '
++    'esac && echo supported || echo unsupported'
 +)
  # Run as `sh -c SCRIPT sh INTERFACE`: prints the associated channel's frequency in MHz, nothing else (no network name).
  FREQUENCY_SCRIPT = 'iw dev "$1" link 2>/dev/null | awk \'/freq:/ { print int($2); exit }\''
@@ -70,16 +76,21 @@ index 6ca2b34a..cfbe8790 100644
  ADDRESSES_SCRIPT = 'ip -4 -o address show dev "$1" 2>/dev/null | grep -v " inet 169\\.254\\." | grep -c " inet "'
  # Run as `sh -c SCRIPT sh UUID`: brings the connection up unless it's activated already.
  RECONNECT_SCRIPT = '[ "$(nmcli -g GENERAL.STATE connection show "$1" 2>/dev/null)" = activated ] || nmcli --wait 45 connection up "$1"'
-+# Run as `sh -c SCRIPT sh UUID INTERFACE`: waits briefly for an interface whose driver warm-resets asynchronously, then reconnects.
++# Run as `sh -c SCRIPT sh UUID INTERFACE`: waits briefly for an interface whose driver warm-resets
++# asynchronously and for NetworkManager/iwd to leave unmanaged/unavailable (10/20), then reconnects.
 +WAIT_RECONNECT_SCRIPT = (
 +    '[ "$(nmcli -g GENERAL.STATE connection show "$1" 2>/dev/null)" = activated ] && exit 0; '
-+    'i=0; while [ "$i" -lt 15 ] && [ ! -d "/sys/class/net/$2" ]; do sleep 1; i=$((i + 1)); done; '
++    'i=0; while [ "$i" -lt 15 ]; do '
++    's=$(nmcli -g GENERAL.STATE device show "$2" 2>/dev/null); '
++    'if [ -d "/sys/class/net/$2" ] && [ -n "$s" ]; then '
++    'case "$s" in "10 "*|"20 "*) ;; *) break ;; esac; '
++    'fi; sleep 1; i=$((i + 1)); done; '
 +    '[ "$(nmcli -g GENERAL.STATE connection show "$1" 2>/dev/null)" = activated ] || nmcli --wait 35 connection up "$1"'
 +)
  
  _VOLUME = re.compile(r"^Volume:\s+([0-9]+(?:\.[0-9]+)?)(\s+\[MUTED\])?\s*$")
  _NODE = re.compile(r"^id\s+([0-9]+),")
-@@ -140,6 +175,7 @@ class WifiLink:
+@@ -140,6 +186,7 @@ class WifiLink:
      interface: str
      connection: str  # NetworkManager's UUID for it: never reported
      frequency: int | None  # MHz, None if iw couldn't say
@@ -87,7 +98,7 @@ index 6ca2b34a..cfbe8790 100644
  
  
  def frequency_argv(interface: str) -> list[str]:
-@@ -150,14 +186,24 @@ def addresses_argv(interface: str) -> list[str]:
+@@ -150,14 +197,24 @@ def addresses_argv(interface: str) -> list[str]:
      return ["sh", "-c", ADDRESSES_SCRIPT, "sh", interface]
  
  
@@ -114,7 +125,7 @@ index 6ca2b34a..cfbe8790 100644
  def _driver(ctx: Context, interface: str) -> str | None:
      try:
          uevent = ctx.host.read_file(f"{NET}/{interface}/device/uevent").decode("ascii", "replace")
-@@ -166,6 +212,52 @@ def _driver(ctx: Context, interface: str) -> str | None:
+@@ -166,6 +223,69 @@ def _driver(ctx: Context, interface: str) -> str | None:
      return next((line.partition("=")[2].strip() for line in uevent.splitlines() if line.startswith("DRIVER=")), None)
  
  
@@ -158,16 +169,33 @@ index 6ca2b34a..cfbe8790 100644
 +            f"{CENTAURI_T6050_DRIVER}'s module file isn't readable for this running kernel, "
 +            "so unloading it could leave Wi-Fi and Bluetooth down"
 +        )
++    if verdict.startswith("nodecompressor "):
++        tool = verdict.partition(" ")[2].strip() or "a decompressor"
++        return (
++            f"couldn't inspect {CENTAURI_T6050_DRIVER}'s compressed module file (needs {tool}), "
++            "so unloading it was skipped"
++        )
++    if verdict.startswith("decompress_error "):
++        tool = verdict.partition(" ")[2].strip() or "the decompressor"
++        return (
++            f"couldn't decompress {CENTAURI_T6050_DRIVER}'s module file with {tool}, "
++            "so unloading it was skipped"
++        )
++    if probe.returncode == 0 and verdict == "unsupported":
++        return (
++            f"{CENTAURI_T6050_DRIVER} on this kernel doesn't warm-reset on reload "
++            "(needs aurora-silicon/linux#3955), so unloading it would leave Wi-Fi and Bluetooth down until reboot"
++        )
 +    return (
-+        f"{CENTAURI_T6050_DRIVER} on this kernel doesn't warm-reset on reload "
-+        "(needs aurora-silicon/linux#3955), so unloading it would leave Wi-Fi and Bluetooth down until reboot"
++        f"couldn't verify whether {CENTAURI_T6050_DRIVER} supports warm-reset reload, "
++        "so unloading it was skipped"
 +    )
 +
 +
  def wifi_link(ctx: Context) -> tuple[str | None, WifiLink | None]:
      """The rejoin path for a Wi-Fi driver reload: (why there's none, or None; the link to come back to)."""
      blocked = presence.of(ctx.host, ctx.cache).blocks()
-@@ -176,15 +268,37 @@ def wifi_link(ctx: Context) -> tuple[str | None, WifiLink | None]:
+@@ -176,15 +296,37 @@ def wifi_link(ctx: Context) -> tuple[str | None, WifiLink | None]:
      except OSError:
          return "no network interfaces to look at", None
      interface = None
@@ -210,7 +238,7 @@ index 6ca2b34a..cfbe8790 100644
      if not wifi_connected(ctx):
          return "Wi-Fi isn't connected, so there's no network to rejoin", None
  
-@@ -202,7 +316,7 @@ def wifi_link(ctx: Context) -> tuple[str | None, WifiLink | None]:
+@@ -202,7 +344,7 @@ def wifi_link(ctx: Context) -> tuple[str | None, WifiLink | None]:
      if not addresses.isdigit() or int(addresses) == 0:
          return "Wi-Fi has no IPv4 address now, so there's nothing to compare a rejoin with", None
      found = ctx.host.run(frequency_argv(interface)).stdout.strip()
@@ -219,7 +247,7 @@ index 6ca2b34a..cfbe8790 100644
  
  
  def reload_wifi_driver(ctx: Context, link: WifiLink) -> tuple[str | None, bool]:
-@@ -215,22 +329,32 @@ def reload_wifi_driver(ctx: Context, link: WifiLink) -> tuple[str | None, bool]:
+@@ -215,22 +357,31 @@ def reload_wifi_driver(ctx: Context, link: WifiLink) -> tuple[str | None, bool]:
          return blocked, False
      if not packages.sudo_ready(ctx):
          return "reloading the Wi-Fi driver needs sudo, and it wasn't given", False
@@ -259,10 +287,9 @@ index 6ca2b34a..cfbe8790 100644
 +    loaded = ctx.host.run(load_driver)
      if loaded.returncode != 0:
          return f"modprobe couldn't load the Wi-Fi driver again ({(loaded.stderr or loaded.stdout).strip() or loaded.returncode})", True
-+    for companion in companions:
-+        reloaded = ctx.host.run(load_wifi_driver_argv(companion))
-+        if reloaded.returncode != 0:
-+            return f"modprobe couldn't load the Bluetooth companion driver ({companion}) again ({(reloaded.stderr or reloaded.stdout).strip() or reloaded.returncode})", True
++    # Companion Bluetooth drivers (e.g. btcentauri_t6050) are restored by the registered LIFO
++    # restorer after the Wi-Fi rejoin watch finishes (and on Ctrl-C), so Bluetooth probe timing or
++    # failure never shifts the Wi-Fi rejoin clock or masks the Wi-Fi first-join verdict.
      return None, False
 diff --git a/cli/omarchy_m_test/network.py b/cli/omarchy_m_test/network.py
 index aeb1233d..20f1a716 100644
@@ -306,7 +333,7 @@ index aeb1233d..20f1a716 100644
      return _automatic(FIRST_JOIN, *_judge(watched, evidence))
  
 diff --git a/cli/tests/test_network.py b/cli/tests/test_network.py
-index 6daed556..14f3d7e0 100644
+index 6daed556..6396a235 100644
 --- a/cli/tests/test_network.py
 +++ b/cli/tests/test_network.py
 @@ -12,11 +12,15 @@ from __future__ import annotations
@@ -341,7 +368,7 @@ index 6daed556..14f3d7e0 100644
  
  
  def first_join(answers=("s", "y"), **kwargs) -> tuple[LiveMac, dict]:
-@@ -223,11 +235,235 @@ class FirstJoinTest(unittest.TestCase):
+@@ -223,11 +235,255 @@ class FirstJoinTest(unittest.TestCase):
          self.assertTrue(host.state.connection_active)
  
      def test_its_commands_pass_the_safety_guard(self):
@@ -432,8 +459,9 @@ index 6daed556..14f3d7e0 100644
 +        ])
 +        commands = host.commands_run
 +        self.assertLess(commands.index(CENTAURI_UNLOAD), commands.index(CENTAURI_LOAD))
-+        self.assertLess(commands.index(CENTAURI_LOAD), commands.index(CENTAURI_BT_LOAD))
-+        self.assertLess(commands.index(CENTAURI_BT_LOAD), commands.index(WATCH))
++        self.assertLess(commands.index(CENTAURI_LOAD), commands.index(WATCH))
++        # Companion Bluetooth driver is restored after WATCH so BT never delays or masks Wi-Fi first-join.
++        self.assertLess(commands.index(WATCH), commands.index(CENTAURI_BT_LOAD))
 +        self.assertIn("Bluetooth drops briefly", host.output)
 +        self.assertTrue(host.state.wifi_driver)
 +        self.assertTrue(host.bt_driver)
@@ -475,6 +503,21 @@ index 6daed556..14f3d7e0 100644
 +                "module file isn't readable for this running kernel",
 +            ),
 +            (
++                "missing decompressor",
++                centauri_t6050_recording(reload_probe=(1, "nodecompressor zstd\n")),
++                "compressed module file (needs zstd)",
++            ),
++            (
++                "decompress error",
++                centauri_t6050_recording(reload_probe=(1, "decompress_error zstd\n")),
++                "couldn't decompress apple_centauri_t6050's module file with zstd",
++            ),
++            (
++                "unexpected probe error",
++                centauri_t6050_recording(reload_probe=(127, "")),
++                "couldn't verify whether apple_centauri_t6050 supports warm-reset reload",
++            ),
++            (
 +                "missing DT warm-reset properties",
 +                centauri_t6050_recording(dt_props=["apple,function-warm-reset"]),
 +                "device tree has no warm-reset description",
@@ -507,13 +550,13 @@ index 6daed556..14f3d7e0 100644
 +        self.assertNotIn(CENTAURI_UNLOAD, host.commands_run)
 +        self.assertNotIn(RELOAD_PROMPT, prompts(host))
 +
-+    def test_t6050_companion_bt_reload_failure_fails_and_restorer_retries(self):
++    def test_t6050_companion_bt_reload_failure_does_not_mask_wifi_result_and_reports_restorer(self):
 +        host, result = run_centauri(bt_loads=False)
 +
-+        self.assertEqual(result["status"], "fail")
-+        self.assertIn("modprobe couldn't load the Bluetooth companion driver (btcentauri_t6050) again", result["evidence"][-1])
-+        self.assertNotIn(WATCH, host.commands_run)
-+        self.assertEqual(host.commands_run.count(CENTAURI_BT_LOAD), 2)
++        self.assertEqual(result["status"], "pass")
++        self.assertIn(WATCH, host.commands_run)
++        self.assertEqual(host.commands_run.count(CENTAURI_BT_LOAD), 1)
++        self.assertIn("the Bluetooth driver (btcentauri_t6050, loaded again)", host.output)
 +
 +    def test_t6050_passes_on_6ghz_network(self):
 +        host, result = run_centauri(state=MacState(frequency="6135", join="up 410\naddress 450\nfreq 6135\nconnection same\n"))
@@ -548,6 +591,10 @@ index 6daed556..14f3d7e0 100644
 +                zst_ko = os.path.join(tmp, "supported.ko.zst")
 +                subprocess.run(["zstd", "-q", "-o", zst_ko, supported_ko], check=True)
 +                cases.append(("zstd supported", zst_ko, 0, "supported"))
++                corrupt_zst = os.path.join(tmp, "corrupt.ko.zst")
++                with open(corrupt_zst, "wb") as handle:
++                    handle.write(b"not-a-valid-zstd-frame")
++                cases.append(("zstd corrupt", corrupt_zst, 1, "decompress_error zstd"))
 +            if shutil.which("gzip"):
 +                gz_ko = os.path.join(tmp, "unsupported.ko.gz")
 +                with open(gz_ko, "wb") as out:
