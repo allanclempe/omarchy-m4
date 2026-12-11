@@ -8,7 +8,7 @@
   - `fio-seq-write`: `--rw=write --bs=1m --size=8g --iodepth=1 --refill_buffers`
   - `fio-rand-read-4k`: `--rw=randread --bs=4k --numjobs=32 --iodepth=1 --size=256m --offset_increment=256m --time_based --runtime=30 --norandommap --randrepeat=0 --group_reporting`
   - `fio-rand-write-4k`: same + `--refill_buffers`
-- **macOS reference note:** No macOS `bench-3` storage baseline exists yet for `j714s` on the lab performance site. For scale, `j614s` (M4 Pro 2 TB, macOS 27.2) scores `3,554 MB/s` seq read, `5,900 MB/s` seq write, `223 kIOPS` rand 4K read, and `46.9 kIOPS` rand 4K write.
+- **macOS reference (measured directly on the same `m5pro14`):** macOS 27.2.1 (`26B131`, `Mac17,9`, APFS + FileVault On, AC power, pinned `bench-fio-darwin-arm64.tar.gz` `fio 3.43`, exact `bench-3` 8 GiB / 30 s settings).
 
 ## Hardware Characterization on `m5pro14`
 
@@ -27,16 +27,17 @@
 
 All numbers below are exact `bench-3` (8 GiB sequential / 30 s random) over full LUKS2 AES-256-XTS + btrfs CRC32C under stock `mq-deadline` unless noted, with `fincore = 0` and bit-exact 4-way cross-checksums (`fast_xts=1` vs `0`, direct vs buffered).
 
-| Workload (`bench-3`, `mq-deadline`) | Stock `v272-28` | Upstream `main` (`903fd5d7`) | OMS-97 (`125caee5`) | `m5pro14/nvme-perf-final` (`66a090eb`) | Speedup vs Stock | Speedup vs `main` |
+| Workload (`bench-3`, same `m5pro14`) | macOS 27.2.1 (APFS + FileVault) | Stock `v272-28` (`mq-deadline`) | Upstream `main` (`903fd5d7`) | OMS-97 (`125caee5`) | `m5pro14/nvme-perf-final` (`66a090eb`, `mq-deadline`) | Linux vs macOS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `fio-seq-read` (1M QD1) | 3,493.3 MB/s | 6,669.2 MB/s | 8,212.2 MB/s | **11,347.3 MB/s** (`92.3 µs`, `p50=89.6 µs`, `p99=107.0 µs`) | **3.25×** | **1.70×** |
-| `fio-seq-write` (1M QD1) | 4,147.7 MB/s | 5,426.4 MB/s | 7,568.2 MB/s | **8,267.5–8,589.9 MB/s** (`96.6–97.4 µs`, `p50=93.7–94.7 µs`) | **1.99–2.07×** | **1.52–1.58×** |
-| `fio-rand-read-4k` (32j QD1) | 304.82 kIOPS | 299.87 kIOPS | 309.42 kIOPS | **340.08–347.58 kIOPS** (`91.8–93.8 µs`, `p50=87.6–88.6 µs`) | **1.12–1.14×** | **1.13–1.16×** |
-| `fio-rand-write-4k` (32j QD1) | 43.86 kIOPS | 45.09 kIOPS | 43.89 kIOPS | **133.07 kIOPS** (`p50=69.1 µs`, `p99=1.35 ms`, 4 commits / 1.41 s) | **3.03×** | **2.95×** |
+| `fio-seq-read` (1M QD1) | 5,457.4 MB/s (`192.0 µs`) | 3,493.3 MB/s | 6,669.2 MB/s | 8,212.2 MB/s | **11,347.3 MB/s** (`92.3 µs`, `p50=89.6 µs`, `p99=107.0 µs`) | **2.08×** (**2.21×** on `none`) |
+| `fio-seq-write` (1M QD1) | 8,555.7 MB/s (`98.8 µs`, `p50=96.8 µs`) | 4,147.7 MB/s | 5,426.4 MB/s | 7,568.2 MB/s | **8,267.5–8,589.9 MB/s** (`96.6–97.4 µs`, `p50=93.7–94.7 µs`) | **0.97–1.00×** (**1.05×** on `none`) |
+| `fio-rand-read-4k` (32j QD1) | 231.11 kIOPS (`137.8 µs`) | 304.82 kIOPS | 299.87 kIOPS | 309.42 kIOPS | **340.08–347.58 kIOPS** (`91.8–93.8 µs`, `p50=87.6–88.6 µs`) | **1.47–1.50×** |
+| `fio-rand-write-4k` (32j QD1) | 42.96 kIOPS (`742.9 µs`, `p50=497.7 µs`) | 43.86 kIOPS | 45.09 kIOPS | 43.89 kIOPS | **133.07 kIOPS** (`240.0 µs`, `p50=69.1 µs`, 4 commits / 1.41 s) | **3.10×** |
 
-Additional measurements on `m5pro14/nvme-perf-final` (`66a090eb`, `j1211-175527-28bd`) and `v2`/`v4`:
+Additional measurements on the same `m5pro14`:
 
-- **Encrypted `io_uring` QD8 (`mq-deadline`, LUKS2 + btrfs):** **13,854.7 MB/s** read / **12,558.4 MB/s** write.
+- **Multi-QD sequential ceiling (QD8, 1M, 2 GiB fresh file):** Linux encrypted `io_uring` QD8 (`mq-deadline`) hit **13,854.7 MB/s** read / **12,558.4 MB/s** write vs macOS 27.2.1 `8j psync` **13,094.4 MB/s** read (`1.06×`) / **12,271.3 MB/s** write (`1.02×`).
+- **macOS `fill` (8 GiB sequential write on fresh file):** `8,429.8 MB/s` (`100.5 µs`, `p50=98.8 µs`).
 - **Encrypted `sched=none` (2 GiB fresh sequential file, `v2`/`v4`/`final`):** up to **12,064.5 MB/s** (`86.7 µs`) seq read, **9,023.0 MB/s** (`88.2 µs`) seq write, **343.1 kIOPS** 4K randread, **124.7–130.0 kIOPS** 4K randwrite.
 - **Vs raw unencrypted NVMe:** Encrypted LUKS2 + btrfs `psync` QD1 read (`11,347–12,065 MB/s`) beats raw unencrypted `psync` QD1 (`8,677 MB/s`) by +31–39% by driving 8-way internal NVMe parallelism from a single 1 MiB `pread`, and encrypted 4K `randread` (`340–348 kIOPS`) reaches **90–92%** of the raw polled `io_uring --hipri` QD32 hardware ceiling (`377.1 kIOPS`).
 

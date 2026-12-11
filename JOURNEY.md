@@ -3220,7 +3220,7 @@ Tested the upstream deep-sleep, external-display, and USB-C stack on the 16-inch
 
 ### 9.124 M5 Pro 14" (`m5pro14`, J714s / T6050) NVMe storage performance parity and beyond (OMS-98, 2026-12-11)
 
-Achieved full-stack encrypted NVMe storage performance well past macOS `j614s` references and near the raw SSD hardware ceiling on the lab's 14-inch M5 Pro (`m5pro14`, J714s, T6050 15-core CPU, 1 TB `APPLE SSD AP1024Z`, LUKS2 AES-256-XTS + btrfs CRC32C, stock `mq-deadline`). No macOS `bench-3` baseline exists yet for `j714s` on the lab performance site (`j614s` M4 Pro macOS 27.2 scores 3,554 MB/s seq read, 5,900 MB/s seq write, 223 kIOPS 4K randread, 46.9 kIOPS 4K randwrite).
+Achieved full-stack encrypted NVMe storage parity and superiority over macOS 27.2.1 (`26B131`, APFS + FileVault On) on the same 14-inch M5 Pro (`m5pro14`, `Mac17,9`, J714s, T6050 15-core CPU, 1 TB `APPLE SSD AP1024Z`, LUKS2 AES-256-XTS + btrfs CRC32C, stock `mq-deadline`).
 
 - **Hardware characterization:** T6050 exposes 10 M5-M cores (`cpu0–9`, 4.38 GHz, `cap=754`, 10.83 GB/s AES-256-XTS each) and 5 M5-S cores (`cpu10–14`, 4.61 GHz, `cap=1024`, 14.04 GB/s each; 153.1 GB/s aggregate). Raw unencrypted `/dev/nvme0n1p6` read ceilings (`sched=none`): `8,677 MB/s` (`psync` 1M QD1), `11,897 MB/s` (`io_uring --hipri` 1M QD1), `13,094 MB/s` (256K QD4), `305.6 kIOPS` (`psync` 32j 4K), `377.1 kIOPS` (`hipri` QD32).
 - **Iterative kernel optimizations (`m5pro14/nvme-perf-final` `66a090ebd1ca` on `oms97/nvme-perf-final` `125caee563a4`, based on `aurora-silicon/linux` `main` `903fd5d7c50c`):**
@@ -3231,11 +3231,11 @@ Achieved full-stack encrypted NVMe storage performance well past macOS `j614s` r
   - Widened btrfs `FLUSH_ALL` virtual metadata overcommit (`meta_overcommit_shift=2`, capped at `meta_overcommit_max_mb=6144`, never below stock `avail >> 6`) plus `alloc_chunk_before_commit=Y` capped at `min(max_meta_alloc_mb=2048, disk/16)`, cutting 30 s 4K CoW direct-write commits from 124 (15.96 s) to 4 (1.41 s) with zero metadata chunk growth.
 - **Exact `bench-3` (8 GiB / 30 s, LUKS2 + btrfs, stock `mq-deadline`, `fincore=0`, 4-way cross-checksums bit-exact):**
 
-  | Workload | Stock `v272-28` | `main` (`903fd5d7`) | OMS-97 (`125caee5`) | Final (`66a090eb`, `j1211-175527-28bd`) |
-  | --- | ---: | ---: | ---: | ---: |
-  | `fio-seq-read` (1M QD1) | 3,493.3 MB/s | 6,669.2 MB/s | 8,212.2 MB/s | **11,347.3 MB/s** (`92.3 µs`, `3.25×` stock) |
-  | `fio-seq-write` (1M QD1) | 4,147.7 MB/s | 5,426.4 MB/s | 7,568.2 MB/s | **8,267.5 MB/s** (`97.4 µs`, `1.99×`; `8,589.9` in v2, `9,023` on `none`) |
-  | `fio-rand-read-4k` (32j) | 304.82 kIOPS | 299.87 kIOPS | 309.42 kIOPS | **340.08 kIOPS** (`93.8 µs`, `1.12×`; `347.58` in v4) |
-  | `fio-rand-write-4k` (32j) | 43.86 kIOPS | 45.09 kIOPS | 43.89 kIOPS | **133.07 kIOPS** (`p50=69.1 µs`, `3.03×` stock) |
+  | Workload (exact `bench-3`, same `m5pro14`) | macOS 27.2.1 (APFS + FileVault) | Stock `v272-28` | `main` (`903fd5d7`) | OMS-97 (`125caee5`) | Final (`66a090eb`, `j1211-175527-28bd`) |
+  | --- | ---: | ---: | ---: | ---: | ---: |
+  | `fio-seq-read` (1M QD1) | 5,457.4 MB/s | 3,493.3 MB/s | 6,669.2 MB/s | 8,212.2 MB/s | **11,347.3 MB/s** (`92.3 µs`, **2.08×** macOS, `3.25×` stock) |
+  | `fio-seq-write` (1M QD1) | 8,555.7 MB/s | 4,147.7 MB/s | 5,426.4 MB/s | 7,568.2 MB/s | **8,267.5 MB/s** (`97.4 µs`; `8,589.9` in v2, `9,023` on `none`) |
+  | `fio-rand-read-4k` (32j) | 231.11 kIOPS | 304.82 kIOPS | 299.87 kIOPS | 309.42 kIOPS | **340.08 kIOPS** (`93.8 µs`, **1.47×** macOS; `347.58` in v4) |
+  | `fio-rand-write-4k` (32j) | 42.96 kIOPS | 43.86 kIOPS | 45.09 kIOPS | 43.89 kIOPS | **133.07 kIOPS** (`p50=69.1 µs`, **3.10×** macOS, `3.03×` stock) |
 
-  Encrypted `io_uring` QD8 hit **13,854.7 MB/s** read / **12,558.4 MB/s** write; `sched=none` hit up to **12,064.5 MB/s** seq read and **9,023.0 MB/s** seq write. `boot-health` passed with zero new kernel errors; `omarchy-m-test` showed only the pre-existing `main` vs `v272-28` audio/unit diffs seen on unmodified `origin/main` (`j1211-164654-63cd`). Full details in `docs/m5pro14-nvme-perf.md`; patches mirrored in `patches/linux-m5pro14-nvme-storage-perf.patch` and `patches/linux-m5pro14-nvme-delta-over-oms97.patch`.
+  Encrypted `io_uring` QD8 hit **13,854.7 MB/s** read / **12,558.4 MB/s** write vs macOS 27.2.1 `8j psync` **13,094.4 MB/s** read / **12,271.3 MB/s** write; `sched=none` hit up to **12,064.5 MB/s** seq read (**2.21×** macOS) and **9,023.0 MB/s** seq write (**1.05×** macOS). `boot-health` passed with zero new kernel errors; `omarchy-m-test` showed only the pre-existing `main` vs `v272-28` audio/unit diffs seen on unmodified `origin/main` (`j1211-164654-63cd`). Full details in `docs/m5pro14-nvme-perf.md`; patches mirrored in `patches/linux-m5pro14-nvme-storage-perf.patch` and `patches/linux-m5pro14-nvme-delta-over-oms97.patch`.
