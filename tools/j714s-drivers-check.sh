@@ -46,10 +46,8 @@ interrupts_explicit=0
 touchid_on_file=${TOUCHID_ON_FILE:-/etc/omarchy-mac/touchid-on}
 modinfo_file=${MODINFO_FILE:-}
 modinfo_explicit=0
-[[ -n $modinfo_file ]] && modinfo_explicit=1
 inventory_py=${INVENTORY_PY:-}
 inventory_explicit=0
-[[ -n $inventory_py ]] && inventory_explicit=1
 require_patched_inventory=0
 
 modinfo_cmd=${MODINFO_CMD:-modinfo}
@@ -194,8 +192,10 @@ if [[ -z $inventory_py ]]; then
 fi
 
 modinfo_text=""
-if ((modinfo_explicit)); then
-  modinfo_text=$(cat "$modinfo_file")
+if [[ -n $modinfo_file ]]; then
+  if [[ -f $modinfo_file && -r $modinfo_file ]]; then
+    modinfo_text=$(cat "$modinfo_file")
+  fi
 elif command -v "$modinfo_cmd" >/dev/null 2>&1; then
   modinfo_text=$("$modinfo_cmd" -F parmtype apple-sep 2>/dev/null || true)
 fi

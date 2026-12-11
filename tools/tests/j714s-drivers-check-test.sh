@@ -448,6 +448,24 @@ out=$(env -u HOME bash "$SCRIPT" \
 assert_eq "unset HOME does not fail under set -u" "0" "$rc"
 assert_contains "unset HOME still produces result line" "result: PASS" "$out"
 
+# --- 11c. Non-explicit env overrides INVENTORY_PY and MODINFO_FILE degrade gracefully (unlike CLI flags) ---
+rc=0
+out=$(INVENTORY_PY="$TMP/no-such-inv.py" MODINFO_FILE="$TMP/no-such-modinfo" bash "$SCRIPT" \
+  --dt-dir "$F1/dt" --sys-dir "$F1/sys" --deferred-file "$F1/deferred" \
+  --config-file "$F1/config" --kallsyms-file "$F1/kallsyms" \
+  --interrupts-file "$F1/interrupts" --touchid-on-file "$F1/no-touchid") || rc=$?
+assert_eq "unreadable env INVENTORY_PY/MODINFO_FILE degrades without exit 2" "0" "$rc"
+assert_contains "unreadable env INVENTORY_PY warns not_installed" "WARN  omarchy_m_test_inventory: not_installed" "$out"
+assert_contains "unreadable env MODINFO_FILE reports sensor_spi_mode=no" "sensor_spi_mode=no" "$out"
+
+rc=0
+out=$(INVENTORY_PY="$TMP/no-such-inv.py" bash "$SCRIPT" \
+  --dt-dir "$F1/dt" --sys-dir "$F1/sys" --deferred-file "$F1/deferred" \
+  --config-file "$F1/config" --kallsyms-file "$F1/kallsyms" \
+  --interrupts-file "$F1/interrupts" --touchid-on-file "$F1/no-touchid" \
+  --modinfo-file "$F1/modinfo" --require-patched-inventory) || rc=$?
+assert_eq "unreadable env INVENTORY_PY fails under --require-patched-inventory" "1" "$rc"
+
 # --- 12. Usage & unreadable explicit files/directories exit 2 ---
 rc=0
 bash "$SCRIPT" --inventory-py "$TMP/does-not-exist.py" >/dev/null 2>&1 || rc=$?
