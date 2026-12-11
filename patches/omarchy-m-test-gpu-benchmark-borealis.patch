@@ -20,7 +20,7 @@ index ae140ba..bee3cbf 100644
          if metrics['operations']!=(OPERATIONS[workload]//QUERIES[workload] if negative else OPERATIONS[workload]):return failure
          dimensions=(1920,1080) if workload in ('raster','texture') else (0,0)
 diff --git a/cli/omarchy_m_test/gpu_native/benchmark.c b/cli/omarchy_m_test/gpu_native/benchmark.c
-index 74ac86a..12fa6d0 100644
+index 74ac86a..351a149 100644
 --- a/cli/omarchy_m_test/gpu_native/benchmark.c
 +++ b/cli/omarchy_m_test/gpu_native/benchmark.c
 @@ -21,9 +21,10 @@
@@ -46,7 +46,7 @@ index 74ac86a..12fa6d0 100644
  }
  static void init(struct context *c) {
    memset(c, 0, sizeof *c);
-@@ -871,6 +873,12 @@ static void self_test(void) {
+@@ -871,6 +873,11 @@ static void self_test(void) {
        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
        .driverID = BENCH_DRIVER_ID_MESA_HONEYKRISP};
    CHECK(native_identity(&properties, &driver));
@@ -54,12 +54,11 @@ index 74ac86a..12fa6d0 100644
 +  CHECK(native_identity(&properties, &driver));
 +  properties.vendorID = 0x106b;
 +  CHECK(!native_identity(&properties, &driver));
-+  properties.vendorID = VK_VENDOR_ID_MESA;
 +  driver.driverID = BENCH_DRIVER_ID_MESA_HONEYKRISP;
    properties.vendorID = 0x106b;
    CHECK(!native_identity(&properties, &driver));
    properties.vendorID = VK_VENDOR_ID_MESA;
-@@ -878,6 +886,9 @@ static void self_test(void) {
+@@ -878,6 +885,9 @@ static void self_test(void) {
    CHECK(!native_identity(&properties, &driver));
    driver.driverID = VK_DRIVER_ID_MESA_LLVMPIPE;
    CHECK(!native_identity(&properties, &driver));
@@ -91,10 +90,23 @@ index 84f34a6..3ea4fc8 100644
          if not any(x['role']=='implementation' for x in drivers) or any(not x['system_provider'] for x in drivers):raise ValueError('provider')
          expected=1 if negative else 0
 diff --git a/cli/tests/test_gpu_benchmark.py b/cli/tests/test_gpu_benchmark.py
-index 93b5b45..f992149 100644
+index 93b5b45..d4b5d20 100644
 --- a/cli/tests/test_gpu_benchmark.py
 +++ b/cli/tests/test_gpu_benchmark.py
-@@ -20,11 +20,11 @@ GPU='Apple M3 Pro (G15S C1)'
+@@ -1,9 +1,12 @@
+ """Synthetic host/protocol fixtures only; none is a GPU runtime measurement."""
+ import copy
+ import gzip
++import hashlib
+ import json
++import os
+ from pathlib import Path
+ import unittest
++from unittest import mock
+ import tempfile
+ import subprocess
+ import importlib.util
+@@ -20,11 +23,11 @@ GPU='Apple M3 Pro (G15S C1)'
  HEALTH={'temperatures_mc':[45000],'cpu_frequency_khz':[1800000],'devfreq_hz':[618000000],
          'ac':'online','memory_total_bytes':16*1024**3,'memory_available_bytes':12*1024**3}
  
@@ -108,11 +120,13 @@ index 93b5b45..f992149 100644
          'timestamp_period_ps':1000,'source_sha256':HASH},
        'result':{'mismatches':1 if negative else 0,'width':1920 if work in ('raster','texture') else 0,
          'height':1080 if work in ('raster','texture') else 0,
-@@ -81,13 +81,18 @@ class ProtocolTests(unittest.TestCase):
+@@ -80,14 +83,19 @@ class ProtocolTests(unittest.TestCase):
+                    lambda p:p['driver_libraries'][0].update(system_provider=False)]
          for mutate in mutations:
              p=probe();mutate(p);self.assertEqual(gpu.parse_run(json.dumps(p),'compute')['status'],'fail')
-     def test_mesa_honeykrisp_native_identity_is_a_required_pair(self):
+-    def test_mesa_honeykrisp_native_identity_is_a_required_pair(self):
 -        self.assertEqual(gpu.parse_run(json.dumps(probe()),'compute')['status'],'pass')
++    def test_native_apple_identity_is_a_required_pair(self):
 +        self.assertEqual(gpu.parse_run(json.dumps(probe(driver_id=26)),'compute')['status'],'pass')
 +        self.assertEqual(gpu.parse_run(json.dumps(probe(driver_id=35)),'compute')['status'],'pass')
          # No PCI-vendor override or arbitrary Mesa/software/MoltenVK admission.
@@ -129,13 +143,11 @@ index 93b5b45..f992149 100644
  
      def test_unequal_dispatch_work_is_rejected(self):
          p=probe('submit-batched');p['result']['operations']=4096
-@@ -213,4 +218,67 @@ class LauncherGuards(unittest.TestCase):
+@@ -213,4 +221,65 @@ class LauncherGuards(unittest.TestCase):
      def test_source_tree_without_native_binary_never_starts_a_probe(self):
          self.assertEqual(self.operation.run('compute'), {'status':'unsupported','reason':'helper-not-built'})
  
 +    def test_launcher_allows_honeykrisp_and_borealis_driver_ids(self):
-+        import hashlib, os, tempfile
-+        from unittest import mock
 +        op = self.operation
 +        self.assertEqual(op.NATIVE_DRIVER_IDS, (26, 35))
 +        with tempfile.TemporaryDirectory() as tmp:
@@ -198,7 +210,7 @@ index 93b5b45..f992149 100644
 +
  if __name__=='__main__':unittest.main()
 diff --git a/docs/benchmarks/gpu-v1.md b/docs/benchmarks/gpu-v1.md
-index fe55d41..7ddfd17 100644
+index fe55d41..6eea558 100644
 --- a/docs/benchmarks/gpu-v1.md
 +++ b/docs/benchmarks/gpu-v1.md
 @@ -39,7 +39,7 @@ Each metric reports median, R7 quartiles, IQR, MAD, min/max and raw samples in n
@@ -210,3 +222,12 @@ index fe55d41..7ddfd17 100644
  
  `schema/gpu-benchmark-v1.schema.json` is separate from the normal hardware report/site schema. The CLI attempts to sign with the existing per-machine key under namespace `omarchy-m-test-gpu-benchmark` and writes a private local file. If signing is unavailable, it clearly reports this and saves an unsigned document; a passing workload status does not establish signature authenticity. The machine public key is the existing signing identity. Documents contain no host/user/home/IP/MAC/SSID/disk identifiers, absolute executable/asset paths, environment, UUIDs or raw driver/kernel logs. Unknown probe fields and raw stderr are discarded before signing. A failing adversarial fixture verifies this boundary. Normal hardware reporting and its schema stay unchanged; this mode does not call its upload path. There is no server ingestion support for this new document yet.
  
+@@ -62,7 +62,7 @@ Qualification before interpreting a comparison: build/load on supported AArch64
+ - [Vulkan physical device limits, including timestampPeriod](https://docs.vulkan.org/spec/latest/chapters/limits.html)
+ - [Vulkan fences](https://docs.vulkan.org/spec/latest/chapters/synchronization.html#synchronization-fences)
+ - [Vulkan memory synchronization](https://docs.vulkan.org/spec/latest/chapters/synchronization.html)
+-- [Pinned Honeykrisp vendor/driver properties](https://github.com/omacom/mesa/blob/147a62f619/src/asahi/vulkan/hk_physical_device.c#L971)
++- [Pinned Honeykrisp vendor/driver properties](https://github.com/omacom/mesa/blob/147a62f619/src/asahi/vulkan/hk_physical_device.c#L971) and [Pinned Aurora Borealis driver property (`VK_DRIVER_ID_AURORA_BOREALIS`, 35)](https://github.com/aurora-silicon/mesa/blob/09ae909729/src/asahi/vulkan/hk_physical_device.c#L1626)
+ - [Vulkan driver identity](https://docs.vulkan.org/refpages/latest/refpages/source/VkPhysicalDeviceDriverProperties.html)
+ - [Google Benchmark: repetitions and statistics](https://google.github.io/benchmark/user_guide.html#statistics-reporting-the-mean-median-and-standard-deviation-cv-of-repeated-benchmarks)
+ - [SPEC CPU run/report rules: consistency and disclosure principles](https://www.spec.org/cpu2017/Docs/runrules.html)
