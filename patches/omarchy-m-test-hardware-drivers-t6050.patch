@@ -125,10 +125,10 @@ index 1dc387d..e53a097 100644
      value = (values[0] if values else "okay").strip().lower()
      if value in ("okay", "ok"):
 diff --git a/cli/tests/test_inventory.py b/cli/tests/test_inventory.py
-index 6912fec..b26a21c 100644
+index 6912fec..3ba9b9d 100644
 --- a/cli/tests/test_inventory.py
 +++ b/cli/tests/test_inventory.py
-@@ -150,17 +150,128 @@ class GoldenInventoryTest(unittest.TestCase):
+@@ -150,17 +150,145 @@ class GoldenInventoryTest(unittest.TestCase):
  
      def test_soc_specific_cpu_frequency_clusters_are_unbound_by_design(self):
          # The MacBook Neo's device tree names only apple,t8140-cluster-cpufreq; the M3 names t8112's.
@@ -213,6 +213,23 @@ index 6912fec..b26a21c 100644
 +        unclaimed_no_defer = {e["compatible"]: e for e in report_no_defer["inventory"]["unclaimed"]}
 +        self.assertEqual(unclaimed_no_defer["apple,t6041-pmgr-pwrstate"]["count"], 4)
 +        self.assertEqual(errors(SCHEMA, report_no_defer), [])
++
++        # An empty-reason deferral line in devices_deferred must also keep @340 unclaimed
++        # (tightening path-in-deferred_at instead of relying on a non-empty reason string).
++        rec_empty_defer = copy.deepcopy(rec)
++        answer(
++            rec_empty_defer,
++            inventory.DEFERRED,
++            stdout=(
++                "502280000.pmgr:power-controller@340\t\n"
++                "502280000.pmgr:power-controller@358\tplatform: wait for supplier foo\n"
++            ),
++            returncode=0,
++        )
++        _, _, report_empty_defer = run(rec_empty_defer)
++        unclaimed_empty_defer = {e["compatible"]: e for e in report_empty_defer["inventory"]["unclaimed"]}
++        self.assertEqual(unclaimed_empty_defer["apple,t6041-pmgr-pwrstate"]["count"], 4)
++        self.assertEqual(errors(SCHEMA, report_empty_defer), [])
 +
 +    def test_t6050_centauri_alpha_is_by_design_only_when_sibling_fn0_uses_t6050_driver(self):
 +        # On T6050, apple_centauri_t6050 binds function 0 (0x1900) and requires function 1 (0x1902,

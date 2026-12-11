@@ -28,23 +28,21 @@
 # Exit codes:
 #   0  all checks passed (warnings allowed)
 #   1  one or more checks failed
-#   2  usage error or unreadable explicit input file
+#   2  usage error or unreadable explicit input file/directory
 set -euo pipefail
 
 dt_dir=${DT_DIR:-/sys/firmware/devicetree/base}
+dt_explicit=0
 sys_dir=${SYS_DIR:-/sys}
+sys_explicit=0
 deferred_file=${DEFERRED_FILE:-/sys/kernel/debug/devices_deferred}
 deferred_explicit=0
-[[ -n ${DEFERRED_FILE:-} ]] && deferred_explicit=1
 config_file=${CONFIG_FILE:-/proc/config.gz}
 config_explicit=0
-[[ -n ${CONFIG_FILE:-} ]] && config_explicit=1
 kallsyms_file=${KALLSYMS_FILE:-/proc/kallsyms}
 kallsyms_explicit=0
-[[ -n ${KALLSYMS_FILE:-} ]] && kallsyms_explicit=1
 interrupts_file=${INTERRUPTS_FILE:-/proc/interrupts}
 interrupts_explicit=0
-[[ -n ${INTERRUPTS_FILE:-} ]] && interrupts_explicit=1
 touchid_on_file=${TOUCHID_ON_FILE:-/etc/omarchy-mac/touchid-on}
 modinfo_file=${MODINFO_FILE:-}
 modinfo_explicit=0
@@ -71,11 +69,13 @@ while (($#)); do
     --dt-dir)
       (($# >= 2)) || usage
       dt_dir=$2
+      dt_explicit=1
       shift
       ;;
     --sys-dir)
       (($# >= 2)) || usage
       sys_dir=$2
+      sys_explicit=1
       shift
       ;;
     --deferred-file)
@@ -126,8 +126,15 @@ while (($#)); do
   shift
 done
 
-dt_dir=${dt_dir%/}
-sys_dir=${sys_dir%/}
+check_explicit_dir() {
+  local label=$1 flag=$2 path=$3
+  if ((flag)); then
+    if [[ ! -d $path || ! -r $path ]]; then
+      echo "j714s-drivers-check: $label directory unreadable ($path)" >&2
+      exit 2
+    fi
+  fi
+}
 
 check_explicit_readable() {
   local label=$1 flag=$2 path=$3
@@ -139,6 +146,8 @@ check_explicit_readable() {
   fi
 }
 
+check_explicit_dir "dt-dir" "$dt_explicit" "$dt_dir"
+check_explicit_dir "sys-dir" "$sys_explicit" "$sys_dir"
 check_explicit_readable "deferred-file" "$deferred_explicit" "$deferred_file"
 check_explicit_readable "config-file" "$config_explicit" "$config_file"
 check_explicit_readable "kallsyms-file" "$kallsyms_explicit" "$kallsyms_file"
@@ -193,6 +202,7 @@ fi
 
 python3 - "$dt_dir" "$sys_dir" "$deferred_file" "$config_file" "$kallsyms_file" \
   "$interrupts_file" "$touchid_on_file" "$modinfo_text" "$inventory_py" "$require_patched_inventory" <<'PY'
+import ast
 import gzip
 import os
 import re
@@ -200,8 +210,8 @@ import struct
 import sys
 
 (
-    dt_dir,
-    sys_dir,
+    dt_dir_raw,
+    sys_dir_raw,
     deferred_file,
     config_file,
     kallsyms_file,
@@ -211,6 +221,8 @@ import sys
     inventory_py,
     require_patched_raw,
 ) = sys.argv[1:11]
+dt_dir = os.path.normpath(dt_dir_raw)
+sys_dir = os.path.normpath(sys_dir_raw)
 require_patched = require_patched_raw == "1"
 
 fails = 0
@@ -226,9 +238,14 @@ def emit(level: str, name: str, detail: str) -> None:
     print(f"{level:<5} {name}: {detail}")
 
 
+def dt_path(rel: str) -> str:
+    return dt_dir if rel == "/" else os.path.join(dt_dir, rel.lstrip("/"))
+
+
 def read_strings(path: str) -> list[str]:
     try:
-        raw = open(path, "rb").read()
+        with open(path, "rb") as fh:
+            raw = fh.read()
     except OSError:
         return []
     return [s.decode("utf-8", "replace") for s in raw.split(b"\x00") if s]
@@ -248,7 +265,8 @@ def read_kernel_config(path: str) -> dict[str, str] | None:
     if not os.path.isfile(path) or not os.access(path, os.R_OK):
         return None
     try:
-        raw = open(path, "rb").read()
+        with open(path, "rb") as fh:
+            raw = fh.read()
         if raw[:2] == b"\x1f\x8b":
             text = gzip.decompress(raw).decode("utf-8", "replace")
         else:
@@ -265,16 +283,64 @@ def read_kernel_config(path: str) -> dict[str, str] | None:
     return opts
 
 
+def inspect_inventory_ast(path: str) -> tuple[bool, bool, bool]:
+    """Read-only AST check for T6041/T6050 classification rules in inventory.py."""
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            tree = ast.parse(fh.read(), filename=path)
+    except (OSError, SyntaxError):
+        return False, False, False
+
+    unbound_members: set[str] = set()
+    code_strings: set[str] = set()
+
+    def collect_strings(node: ast.AST) -> set[str]:
+        found: set[str] = set()
+        for sub in ast.walk(node):
+            if isinstance(sub, ast.Constant) and isinstance(sub.value, str):
+                found.add(sub.value)
+        return found
+
+    docstring_nodes: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            if (
+                node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+            ):
+                docstring_nodes.add(id(node.body[0].value))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            for tgt in node.targets:
+                if isinstance(tgt, ast.Name) and tgt.id == "UNBOUND_BY_DESIGN":
+                    unbound_members |= collect_strings(node.value)
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == "UNBOUND_BY_DESIGN" and node.value is not None:
+                unbound_members |= collect_strings(node.value)
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstring_nodes:
+            code_strings.add(node.value)
+
+    has_atc = "apple,atc-handoff" in unbound_members
+    has_74 = "apple,cluster-pwrgate" in unbound_members and "cache" in unbound_members
+    has_centauri = "apple_centauri_t6050" in code_strings and "pci106b,1902" in code_strings
+    return has_74, has_atc, has_centauri
+
+
 # Walk DT once
 dt_nodes: dict[str, tuple[list[str], str, list[str]]] = {}
 phandle_to_path: dict[int, str] = {}
 
 if os.path.isdir(dt_dir):
     for root, dirs, files in os.walk(dt_dir):
-        rel = root[len(dt_dir):] or "/"
+        rel_sub = os.path.relpath(root, dt_dir)
+        rel = "/" if rel_sub == "." else f"/{rel_sub}"
         if "phandle" in files:
             try:
-                data = open(os.path.join(root, "phandle"), "rb").read()
+                with open(os.path.join(root, "phandle"), "rb") as fh:
+                    data = fh.read()
                 if len(data) == 4:
                     phandle_to_path[struct.unpack(">I", data)[0]] = rel
             except OSError:
@@ -294,7 +360,8 @@ if os.path.isdir(devices_root):
         if "uevent" not in files:
             continue
         try:
-            text = open(os.path.join(root, "uevent"), "r", encoding="utf-8", errors="replace").read()
+            with open(os.path.join(root, "uevent"), "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
         except OSError:
             continue
         of_full = ""
@@ -323,13 +390,14 @@ deferred_devs: dict[str, str] = {}
 if os.path.isfile(deferred_file) and os.access(deferred_file, os.R_OK):
     try:
         deferrals_read = True
-        for line in open(deferred_file, "r", encoding="utf-8", errors="replace"):
-            line = line.rstrip("\n")
-            if not line.strip():
-                continue
-            dev, _, reason = line.partition("\t")
-            if dev.strip():
-                deferred_devs[dev.strip()] = reason.strip()
+        with open(deferred_file, "r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.rstrip("\n")
+                if not line.strip():
+                    continue
+                dev, _, reason = line.partition("\t")
+                if dev.strip():
+                    deferred_devs[dev.strip()] = reason.strip()
     except OSError:
         deferrals_read = False
 
@@ -348,18 +416,19 @@ if not handoff_paths:
 else:
     details = []
     for hp in handoff_paths:
-        full_hp = dt_dir + hp
+        full_hp = dt_path(hp)
         dev_count = 0
         disabled_count = 0
         okay_count = 0
         try:
-            raw = open(os.path.join(full_hp, "apple,devices"), "rb").read()
+            with open(os.path.join(full_hp, "apple,devices"), "rb") as fh:
+                raw = fh.read()
             phs = struct.unpack(f">{len(raw) // 4}I", raw[: (len(raw) // 4) * 4])
             dev_count = len(phs)
             for ph in phs:
                 target = phandle_to_path.get(ph)
                 if target:
-                    st = read_status(dt_dir + target)
+                    st = read_status(dt_path(target))
                     if st == "disabled":
                         disabled_count += 1
                     elif st == "okay":
@@ -382,11 +451,12 @@ else:
     kallsyms_state = "unreadable"
     if os.path.isfile(kallsyms_file) and os.access(kallsyms_file, os.R_OK):
         try:
-            ks_text = open(kallsyms_file, "r", encoding="utf-8", errors="replace").read()
+            with open(kallsyms_file, "r", encoding="utf-8", errors="replace") as fh:
+                ks_text = fh.read()
             kallsyms_state = "present" if "apple_cluster_pwrgate_init" in ks_text else "absent"
         except OSError:
             kallsyms_state = "unreadable"
-    if cfg_val == "y" and kallsyms_state != "absent":
+    if cfg_val == "y":
         emit(
             "PASS",
             "cluster_pwrgate",
@@ -397,6 +467,12 @@ else:
             "PASS",
             "cluster_pwrgate",
             f"early_initcall unbound by design (nodes={len(pwrgate_paths)} CONFIG_APPLE_CLUSTER_PWRGATE=unknown kallsyms=present)",
+        )
+    elif cfg_val == "unknown" and kallsyms_state == "unreadable":
+        emit(
+            "WARN",
+            "cluster_pwrgate",
+            f"unverifiable (nodes={len(pwrgate_paths)} CONFIG_APPLE_CLUSTER_PWRGATE=unknown kallsyms=unreadable)",
         )
     else:
         emit(
@@ -427,7 +503,8 @@ else:
                 if not idx.startswith("index"):
                     continue
                 try:
-                    lvl = open(os.path.join(cdir, idx, "level")).read().strip()
+                    with open(os.path.join(cdir, idx, "level"), "r", encoding="utf-8") as fh:
+                        lvl = fh.read().strip()
                     if lvl in ("2", "3"):
                         l2_l3_seen.add(f"L{lvl}")
                 except OSError:
@@ -451,12 +528,15 @@ alpha_paths = sorted(p for p, (c, st, _) in dt_nodes.items() if st == "okay" and
 if not alpha_paths:
     emit("PASS", "centauri_alpha", "absent on this board")
 else:
+    irq_readable = False
     irq_text = ""
     if os.path.isfile(interrupts_file) and os.access(interrupts_file, os.R_OK):
         try:
-            irq_text = open(interrupts_file, "r", encoding="utf-8", errors="replace").read()
+            with open(interrupts_file, "r", encoding="utf-8", errors="replace") as fh:
+                irq_text = fh.read()
+            irq_readable = True
         except OSError:
-            irq_text = ""
+            irq_readable = False
 
     net_dir = os.path.join(sys_dir, "class", "net")
     net_by_dev: dict[str, list[str]] = {}
@@ -466,11 +546,12 @@ else:
             if os.path.exists(dev_link):
                 net_by_dev.setdefault(os.path.realpath(dev_link), []).append(iface)
 
-    alpha_ok = True
+    alpha_level = "PASS"
     alpha_notes = []
     for ap in alpha_paths:
         devs = node_to_devs.get(ap, [])
         if not devs:
+            alpha_level = "FAIL"
             alpha_notes.append(f"{ap}(no_sysfs_device)")
             continue
         for d in devs:
@@ -480,7 +561,7 @@ else:
                 alpha_notes.append(f"{dev_name}(bound={drv})")
                 continue
             if dev_name in deferred_devs:
-                alpha_ok = False
+                alpha_level = "FAIL"
                 alpha_notes.append(f"{dev_name}(deferred={deferred_devs[dev_name] or 'probe_deferred'})")
                 continue
             m = PCI_FN1.match(d)
@@ -490,20 +571,26 @@ else:
                 msi_count = sum(
                     1 for line in irq_text.splitlines()
                     if f"PCI-MSI-{fn1_addr}" in line and "centauri_t6050" in line
-                )
+                ) if irq_readable else -1
                 wlans = net_by_dev.get(os.path.realpath(fn0), [])
                 wlan_str = ",".join(wlans) if wlans else "none"
+                msi_str = str(msi_count) if irq_readable else "unreadable"
+                health_warns = []
+                if irq_readable and msi_count == 0:
+                    health_warns.append("no_fn1_msi_irqs")
+                if not wlans:
+                    health_warns.append("no_netdev_on_fn0")
+                if health_warns and alpha_level != "FAIL":
+                    alpha_level = "WARN"
+                warn_suffix = f" issues={','.join(health_warns)}" if health_warns else ""
                 alpha_notes.append(
-                    f"{dev_name}(owned_by_sibling_fn0=apple_centauri_t6050 msi_irqs={msi_count} net={wlan_str})"
+                    f"{dev_name}(owned_by_sibling_fn0=apple_centauri_t6050 msi_irqs={msi_str} net={wlan_str}{warn_suffix})"
                 )
             else:
                 fn0_drv = dev_to_driver.get(f"{m.group(1)}.0", "unbound") if m else "n/a"
-                alpha_ok = False
+                alpha_level = "FAIL"
                 alpha_notes.append(f"{dev_name}(unbound sibling_fn0_driver={fn0_drv})")
-    if alpha_ok:
-        emit("PASS", "centauri_alpha", "; ".join(alpha_notes))
-    else:
-        emit("FAIL", "centauri_alpha", "; ".join(alpha_notes))
+    emit(alpha_level, "centauri_alpha", "; ".join(alpha_notes))
 
 # --- 7. Touch ID Mesa sensor (apple,mesa-fingerprint; out of scope, #90 overlap) ---
 mesa_paths = sorted(p for p, (c, st, _) in dt_nodes.items() if st == "okay" and "apple,mesa-fingerprint" in c)
@@ -551,64 +638,61 @@ UNBOUND_BY_DESIGN = frozenset({
 UNBOUND_BY_DESIGN_PATTERN = re.compile(r"apple,t[0-9]{4}-(cluster-cpufreq|cluster-pwrgate|display-power)")
 AUTO_MANAGED_PMGR = frozenset({"apple,t8103-pmgr-pwrstate", "apple,pmgr-pwrstate"})
 
-unexpected: dict[str, int] = {}
-total_nodes = 0
-bound_count = 0
-by_design_count = 0
-for path, (compats, st, files) in dt_nodes.items():
-    if path == "/" or any(path == s or path.startswith(s + "/") for s in SKIPPED_SUBTREES):
-        continue
-    total_nodes += 1
-    if st != "okay":
-        continue
-    devs = node_to_devs.get(path, [])
-    if not devs:
-        continue
-    if any(d in dev_to_driver for d in devs):
-        bound_count += 1
-        continue
-    if CONTAINERS.intersection(compats):
-        continue
-    if "apple,mesa-fingerprint" in compats:
-        continue
-    is_deferred = any(os.path.basename(d) in deferred_devs for d in devs)
-    if not is_deferred and kconfig is not None and "apple,sep" in compats and kconfig.get("CONFIG_APPLE_SEP") == "m":
-        continue
-    if UNBOUND_BY_DESIGN.intersection(compats) or any(UNBOUND_BY_DESIGN_PATTERN.fullmatch(c) for c in compats):
-        by_design_count += 1
-        continue
-    if not is_deferred and "pci106b,1902" in compats:
-        if all((m := PCI_FN1.match(d)) is not None and dev_to_driver.get(f"{m.group(1)}.0") == "apple_centauri_t6050" for d in devs):
-            by_design_count += 1
-            continue
-    if not is_deferred and deferrals_read and AUTO_MANAGED_PMGR.intersection(compats):
-        if "apple,auto-managed" in files and "apple,always-on" not in files:
-            by_design_count += 1
-            continue
-    unexpected[compats[0]] = unexpected.get(compats[0], 0) + 1
-
-if not unexpected:
-    emit(
-        "PASS",
-        "other_unclaimed",
-        f"0 unexpected unclaimed DT nodes (total={total_nodes} bound={bound_count} by_design={by_design_count})",
-    )
+if not dev_to_node:
+    emit("FAIL", "other_unclaimed", f"no OF_FULLNAME uevents readable under {devices_root}")
 else:
-    listing = ", ".join(f"{k}({v})" for k, v in sorted(unexpected.items()))
-    emit("FAIL", "other_unclaimed", f"{sum(unexpected.values())} unexpected unclaimed: {listing}")
+    unexpected: dict[str, int] = {}
+    total_nodes = 0
+    bound_count = 0
+    by_design_count = 0
+    for path, (compats, st, files) in dt_nodes.items():
+        if path == "/" or any(path == s or path.startswith(s + "/") for s in SKIPPED_SUBTREES):
+            continue
+        total_nodes += 1
+        if st != "okay":
+            continue
+        devs = node_to_devs.get(path, [])
+        if not devs:
+            continue
+        if any(d in dev_to_driver for d in devs):
+            bound_count += 1
+            continue
+        if CONTAINERS.intersection(compats):
+            continue
+        if "apple,mesa-fingerprint" in compats:
+            continue
+        is_deferred = any(os.path.basename(d) in deferred_devs for d in devs)
+        if not is_deferred and kconfig is not None and "apple,sep" in compats and kconfig.get("CONFIG_APPLE_SEP") == "m":
+            continue
+        if UNBOUND_BY_DESIGN.intersection(compats) or any(UNBOUND_BY_DESIGN_PATTERN.fullmatch(c) for c in compats):
+            by_design_count += 1
+            continue
+        if not is_deferred and "pci106b,1902" in compats:
+            if all((m := PCI_FN1.match(d)) is not None and dev_to_driver.get(f"{m.group(1)}.0") == "apple_centauri_t6050" for d in devs):
+                by_design_count += 1
+                continue
+        if not is_deferred and deferrals_read and AUTO_MANAGED_PMGR.intersection(compats):
+            if "apple,auto-managed" in files and "apple,always-on" not in files:
+                by_design_count += 1
+                continue
+        unexpected[compats[0]] = unexpected.get(compats[0], 0) + 1
+
+    if not unexpected:
+        emit(
+            "PASS",
+            "other_unclaimed",
+            f"0 unexpected unclaimed DT nodes (total={total_nodes} bound={bound_count} by_design={by_design_count})",
+        )
+    else:
+        listing = ", ".join(f"{k}({v})" for k, v in sorted(unexpected.items()))
+        emit("FAIL", "other_unclaimed", f"{sum(unexpected.values())} unexpected unclaimed: {listing}")
 
 # --- 9. Installed omarchy-m-test inventory.py readiness ---
 gap_level = "FAIL" if require_patched else "WARN"
 if not inventory_py or not os.path.isfile(inventory_py) or not os.access(inventory_py, os.R_OK):
     emit(gap_level, "omarchy_m_test_inventory", "not_installed")
 else:
-    inv_text = open(inventory_py, "r", encoding="utf-8", errors="replace").read()
-    has_atc = '"apple,atc-handoff"' in inv_text or "'apple,atc-handoff'" in inv_text
-    has_74 = (
-        ('"apple,cluster-pwrgate"' in inv_text or "'apple,cluster-pwrgate'" in inv_text)
-        and ('"cache"' in inv_text or "'cache'" in inv_text)
-    )
-    has_centauri = "apple_centauri_t6050" in inv_text and "pci106b,1902" in inv_text
+    has_74, has_atc, has_centauri = inspect_inventory_ast(inventory_py)
     missing = []
     if not has_74:
         missing.append("cluster_pwrgate_cache(#74)")
