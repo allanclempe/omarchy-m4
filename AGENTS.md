@@ -111,7 +111,7 @@ row below. A task whose fix lives only on the Mac isn't done.
   Apple N1 `pci106b,1902` direct or sibling-`apple_centauri_t6050` ownership (with MSI IRQs and
   `wlan*` health checks), `apple,mesa-fingerprint` + `apple,sep` `disabled` status (`#90` overlap),
   full unexpected-unclaimed DT scan, and AST-verified `omarchy-m-test` `inventory.py` readiness
-  (`--require-patched-inventory`). Offline tests: `tools/tests/j714s-drivers-check-test.sh` (70 checks).
+  (`--require-patched-inventory`). Offline tests: `tools/tests/j714s-drivers-check-test.sh` (74 checks).
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and
