@@ -73,6 +73,14 @@ row below. A task whose fix lives only on the Mac isn't done.
   `pacman -Sup` dry-run resolution, `[omarchy-m5]` repo ordering, and `omarchy-aurora-firmware` file
   overlaps (`--print-fix` emits backup/edit/undo commands). Offline tests:
   `tools/tests/j714s-upgrade-check-test.sh` (50 cases).
+- `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
+  derivation and verification scripts (matching `tools/derive-j616c-image` and
+  `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and
+  `tools/image/20-aurora-m5-wait-for-display.conf`, writes `/etc/pacman.d/omarchy-m5.conf` above
+  `[omarchy]`, drops retired `[asahi-alarm]`, strips retired Release 11 holds while preserving
+  minimal M5 `IgnorePkg` holds, and verifies all J714s boot/display invariants (`--check`;
+  `--dry-run` prints planned actions only). Offline tests:
+  `tools/tests/derive-j714s-image-test.sh` (42 cases).
 - `j616c-boot-fix.html` is the team write-up: root causes, test log, asks per team.
 - `tools/wifi-reload-timing.sh` times Wi-Fi's rejoin after a `brcmfmac` reload, plain and with the
   radio off first, and reports whether the unload race hit (JOURNEY 9.26). Run it at the Mac with sudo.

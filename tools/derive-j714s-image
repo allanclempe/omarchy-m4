@@ -1,0 +1,435 @@
+#!/bin/bash
+# Apply and verify the J714s (MacBook Pro 14-inch, M5 Pro) rootfs overlay
+# described in docs/j714s-image-plan.md (OMS-83).
+#
+# Operates on a mounted or staged J714s root filesystem (--root PATH, including /):
+#   - installs /etc/profile.d/60-aurora-m5-display.sh (greetd Hyprland two-card DCP env)
+#   - installs /etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf
+#   - writes /etc/pacman.d/omarchy-m5.conf and places Include above [omarchy]
+#     (removing any duplicate Include or inline [omarchy-m5] section)
+#   - removes retired [asahi-alarm] from /etc/pacman.conf
+#   - strips retired Release 11 / M5.6-M5.9 holds and ensures minimal M5 IgnorePkg holds
+#   - verifies boot guard, confined Stage 2 hook, display env, exact drop-in contents & modes,
+#     greetd profile sourcing, and pacman.conf repository ordering
+#
+# Prerequisites provisioned separately (e.g. via betizzel/omarchy-m5 tools/update-source/enable):
+#   - [omarchy-m5] GPG signing key E86FAF980FDC450871B7EA99FCA533429F69AE22 locally signed
+#   - pre-refresh-pacman.d/omarchy-m5 hook so `omarchy refresh pacman` preserves the Include
+#
+# Usage:
+#   bash tools/derive-j714s-image --root PATH [--dry-run] [--check]
+#
+# Exit codes:
+#   0  overlay applied (or verified in --check; --dry-run prints planned actions only)
+#   1  verification failed or required base J714s files missing
+#   2  usage error
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+img_dir=$here/image
+
+root_arg=""
+root_set=0
+dry_run=0
+check_only=0
+_tmp_pacman=""
+
+cleanup() {
+  if [[ -n ${_tmp_pacman:-} ]]; then
+    rm -f -- "$_tmp_pacman"
+  fi
+}
+trap cleanup EXIT
+
+usage() {
+  cat >&2 <<'EOF'
+usage: derive-j714s-image --root PATH [--dry-run] [--check]
+EOF
+  exit 2
+}
+
+while (($#)); do
+  case $1 in
+    --root)
+      (($# >= 2)) || usage
+      root_arg=$2
+      root_set=1
+      shift
+      ;;
+    --dry-run)
+      dry_run=1
+      ;;
+    --check)
+      check_only=1
+      ;;
+    -h | --help)
+      usage
+      ;;
+    *)
+      echo "error: unknown option: $1" >&2
+      usage
+      ;;
+  esac
+  shift
+done
+
+(( root_set )) && [[ -n $root_arg ]] || { echo "error: --root PATH is required" >&2; usage; }
+[[ -d $root_arg ]] || { echo "error: root directory does not exist: $root_arg" >&2; exit 2; }
+# Strip trailing slashes; for "/" this yields "" so "$root/etc/..." resolves to "/etc/...".
+root=${root_arg%/}
+
+src_profile="$img_dir/60-aurora-m5-display.sh"
+src_wait="$img_dir/20-aurora-m5-wait-for-display.conf"
+for f in "$src_profile" "$src_wait"; do
+  [[ -r $f ]] || { echo "error: missing repo asset: $f" >&2; exit 1; }
+done
+
+M5_REPO_CONF_CONTENT="[omarchy-m5]
+SigLevel = Required
+Server = https://github.com/betizzel/omarchy-m5/releases/download/repo-aarch64"
+
+MIN_M5_HOLDS=(
+  aurora-speaker-upgrade
+  libfprint-aurora
+  omarchy-brightness-auto
+  speakerguardd-v2
+  uboot-aurora
+  wluma
+)
+
+# Holds from betizzel/omarchy-m5 Release 11 and M5.6-M5.9 that must be removed
+# so omarchy update advances cleanly with [omarchy-m5] above [omarchy] and hyprland-m5 0.57.2-6.
+RETIRED_M5_HOLDS=(
+  alsa-ucm-conf-aurora
+  aurora-audio
+  aurora-sep
+  avd-fw
+  hyprgraphics
+  hyprland-guiutils
+  hyprland-m5
+  hyprtoolkit
+  linux-aurora
+  m1n1-aurora
+  omarchy
+  omarchy-aurora-firmware
+  omarchy-hyprland-titlebars
+  omarchy-mac
+  omarchy-mac-boot
+  omarchy-settings
+  xdg-desktop-portal-hyprland
+)
+
+pacman_conf="$root/etc/pacman.conf"
+m5_repo_conf="$root/etc/pacman.d/omarchy-m5.conf"
+dst_profile="$root/etc/profile.d/60-aurora-m5-display.sh"
+dst_wait="$root/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf"
+
+apply_overlay() {
+  if [[ ! -f $pacman_conf ]]; then
+    echo "error: missing $pacman_conf" >&2
+    return 1
+  fi
+
+  if (( dry_run )); then
+    echo "[dry-run] would install $dst_profile"
+    echo "[dry-run] would install $dst_wait"
+    echo "[dry-run] would write $m5_repo_conf"
+    echo "[dry-run] would ensure Include = /etc/pacman.d/omarchy-m5.conf above [omarchy], drop [asahi-alarm] and any inline [omarchy-m5], strip retired holds, and ensure minimal M5 IgnorePkg holds in $pacman_conf"
+    return 0
+  fi
+
+  install -Dm0644 "$src_profile" "$dst_profile"
+  install -Dm0644 "$src_wait" "$dst_wait"
+  install -d -m0755 "$root/etc/pacman.d"
+  printf '%s\n' "$M5_REPO_CONF_CONTENT" > "$m5_repo_conf"
+  chmod 0644 "$m5_repo_conf"
+
+  _tmp_pacman=$(mktemp "${pacman_conf}.tmp.XXXXXX")
+
+  # Rewrite pacman.conf cleanly and idempotently:
+  # 1. Remove [asahi-alarm] and any inline [omarchy-m5] section.
+  # 2. Remove any existing Include = /etc/pacman.d/omarchy-m5.conf (and one trailing blank line),
+  #    then place canonical Include = /etc/pacman.d/omarchy-m5.conf immediately before [omarchy].
+  # 3. Under [options], parse all IgnorePkg lines (stripping inline # comments before tokenizing,
+  #    preserving comments), drop RETIRED_M5_HOLDS, and add any missing MIN_M5_HOLDS once.
+  awk -v holds="${MIN_M5_HOLDS[*]}" -v retired="${RETIRED_M5_HOLDS[*]}" '
+    BEGIN {
+      nh = split(holds, req, /[[:space:]]+/)
+      nr = split(retired, ret_arr, /[[:space:]]+/)
+      for (i = 1; i <= nr; i++) if (ret_arr[i] != "") is_retired[ret_arr[i]] = 1
+      in_options = 0
+      skip_section = 0
+      skip_blank = 0
+      inserted_m5 = 0
+      opt_n = 0
+      last_ig_idx = 0
+    }
+    function flush_options(    i, j, miss, line, body, comment, pos) {
+      miss = ""
+      for (i = 1; i <= nh; i++) {
+        if (!(req[i] in seen)) {
+          miss = (miss == "" ? req[i] : miss " " req[i])
+          seen[req[i]] = 1
+        }
+      }
+      if (miss != "") {
+        if (last_ig_idx > 0) {
+          line = opt_lines[last_ig_idx]
+          pos = index(line, "#")
+          if (pos > 0) {
+            body = substr(line, 1, pos - 1)
+            comment = substr(line, pos)
+            sub(/[[:space:]]+$/, "", body)
+            opt_lines[last_ig_idx] = body " " miss " " comment
+          } else {
+            sub(/[[:space:]]+$/, "", line)
+            opt_lines[last_ig_idx] = line " " miss
+          }
+        } else {
+          opt_lines[++opt_n] = "IgnorePkg = " miss
+        }
+      }
+      for (i = 1; i <= opt_n; i++) print opt_lines[i]
+      opt_n = 0
+      last_ig_idx = 0
+      delete opt_lines
+      delete seen
+    }
+    {
+      trimmed = $0
+      sub(/^[[:space:]]+/, "", trimmed)
+      sub(/[[:space:]]+$/, "", trimmed)
+    }
+    skip_blank {
+      skip_blank = 0
+      if (trimmed == "") next
+    }
+    trimmed ~ /^\[.*\]$/ {
+      if (in_options) {
+        flush_options()
+        in_options = 0
+      }
+      skip_section = (trimmed == "[asahi-alarm]" || trimmed == "[omarchy-m5]")
+      if (skip_section) next
+      if (trimmed == "[omarchy]" && !inserted_m5) {
+        print "Include = /etc/pacman.d/omarchy-m5.conf"
+        print ""
+        inserted_m5 = 1
+      }
+      if (trimmed == "[options]") {
+        in_options = 1
+        print
+        next
+      }
+      print
+      next
+    }
+    skip_section { next }
+    trimmed ~ /^Include[[:space:]]*=[[:space:]]*\/etc\/pacman\.d\/omarchy-m5\.conf([[:space:]]|#|$)/ {
+      skip_blank = 1
+      next
+    }
+    in_options && trimmed ~ /^IgnorePkg[[:space:]]*=/ {
+      pos = index($0, "#")
+      if (pos > 0) {
+        code = substr($0, 1, pos - 1)
+        comment = substr($0, pos)
+      } else {
+        code = $0
+        comment = ""
+      }
+      val = code
+      sub(/^[[:space:]]*IgnorePkg[[:space:]]*=[[:space:]]*/, "", val)
+      gsub(/[[:space:],]+/, " ", val)
+      sub(/^[[:space:]]+/, "", val)
+      sub(/[[:space:]]+$/, "", val)
+      nt = split(val, toks, /[[:space:]]+/)
+      kept = ""
+      for (i = 1; i <= nt; i++) {
+        t = toks[i]
+        if (t == "" || (t in is_retired)) continue
+        if (!(t in seen)) {
+          seen[t] = 1
+          kept = (kept == "" ? t : kept " " t)
+        }
+      }
+      if (kept != "" || comment != "") {
+        if (kept != "" && comment != "") {
+          opt_lines[++opt_n] = "IgnorePkg = " kept " " comment
+          last_ig_idx = opt_n
+        } else if (kept != "") {
+          opt_lines[++opt_n] = "IgnorePkg = " kept
+          last_ig_idx = opt_n
+        } else {
+          # All tokens on this line were retired; keep comment-only line so we do not emit empty IgnorePkg =
+          opt_lines[++opt_n] = comment
+        }
+      }
+      next
+    }
+    in_options {
+      opt_lines[++opt_n] = $0
+      next
+    }
+    { print }
+    END {
+      if (in_options) {
+        flush_options()
+      }
+    }
+  ' "$pacman_conf" > "$_tmp_pacman"
+
+  chmod --reference="$pacman_conf" "$_tmp_pacman"
+  mv -f "$_tmp_pacman" "$pacman_conf"
+  _tmp_pacman=""
+}
+
+verify_root() {
+  local issues=0
+
+  check_file() {
+    local label=$1 path=$2 mode=$3
+    if [[ $mode == "x" ]]; then
+      if [[ -x $path ]]; then
+        echo "check:$label: PASS"
+      else
+        echo "check:$label: FAIL (missing or non-executable: $path)"
+        issues=$((issues + 1))
+      fi
+    else
+      if [[ -r $path ]]; then
+        echo "check:$label: PASS"
+      else
+        echo "check:$label: FAIL (missing or unreadable: $path)"
+        issues=$((issues + 1))
+      fi
+    fi
+  }
+
+  check_managed_file() {
+    local label=$1 dst=$2 src=$3
+    if [[ ! -r $dst ]]; then
+      echo "check:$label: FAIL (missing or unreadable: $dst)"
+      issues=$((issues + 1))
+      return
+    fi
+    if ! cmp -s "$src" "$dst"; then
+      echo "check:$label: FAIL (content mismatch vs $src: $dst)"
+      issues=$((issues + 1))
+      return
+    fi
+    local perm
+    perm=$(stat -c '%a' "$dst")
+    if [[ $perm != "644" ]]; then
+      echo "check:$label: FAIL (expected mode 644, got $perm: $dst)"
+      issues=$((issues + 1))
+      return
+    fi
+    echo "check:$label: PASS"
+  }
+
+  check_file "boot_guard_hook" "$root/usr/share/libalpm/hooks/00-omarchy-m5-boot-guard.hook" r
+  check_file "boot_guard_bin" "$root/usr/lib/omarchy-aurora/m5-boot-guard" x
+  check_file "ctxr_hook" "$root/etc/pacman.d/hooks/96-omarchy-j714s-boot-ctxr.hook" r
+  check_file "ctxr_bin" "$root/usr/local/lib/omarchy-j714s/update-boot-ctxr" x
+  check_file "display_env_bin" "$root/usr/lib/omarchy-aurora/aurora-m5-display-env" x
+  check_managed_file "greetd_profile_dropin" "$dst_profile" "$src_profile"
+  check_managed_file "greetd_wait_dropin" "$dst_wait" "$src_wait"
+
+  if [[ ! -r $m5_repo_conf ]]; then
+    echo "check:m5_repo_conf: FAIL (missing or unreadable: $m5_repo_conf)"
+    issues=$((issues + 1))
+  elif [[ "$(cat "$m5_repo_conf")" != "$M5_REPO_CONF_CONTENT" ]]; then
+    echo "check:m5_repo_conf: FAIL (content mismatch: $m5_repo_conf)"
+    issues=$((issues + 1))
+  elif [[ "$(stat -c '%a' "$m5_repo_conf")" != "644" ]]; then
+    echo "check:m5_repo_conf: FAIL (expected mode 644: $m5_repo_conf)"
+    issues=$((issues + 1))
+  else
+    echo "check:m5_repo_conf: PASS"
+  fi
+
+  if [[ -r $pacman_conf ]]; then
+    local inc_count inline_count total_m5 m5_line om_line
+    inc_count=$(grep -cE '^[[:space:]]*Include[[:space:]]*=[[:space:]]*/etc/pacman\.d/omarchy-m5\.conf([[:space:]]|#|$)' "$pacman_conf" || true)
+    inline_count=$(grep -cE '^[[:space:]]*\[omarchy-m5\]([[:space:]]|#|$)' "$pacman_conf" || true)
+    total_m5=$((inc_count + inline_count))
+    m5_line=$(grep -nE '^[[:space:]]*(Include[[:space:]]*=[[:space:]]*/etc/pacman\.d/omarchy-m5\.conf|\[omarchy-m5\])([[:space:]]|#|$)' "$pacman_conf" | head -n1 | cut -d: -f1 || true)
+    om_line=$(grep -nE '^[[:space:]]*\[omarchy\]([[:space:]]|#|$)' "$pacman_conf" | head -n1 | cut -d: -f1 || true)
+    if (( total_m5 == 1 )) && [[ -n $m5_line && -n $om_line ]] && (( m5_line < om_line )); then
+      echo "check:m5_repo_order: PASS (line $m5_line < [omarchy] line $om_line)"
+    elif (( total_m5 > 1 )); then
+      echo "check:m5_repo_order: FAIL ([omarchy-m5] defined $total_m5 times in $pacman_conf)"
+      issues=$((issues + 1))
+    else
+      echo "check:m5_repo_order: FAIL (omarchy-m5.conf Include not above [omarchy])"
+      issues=$((issues + 1))
+    fi
+
+    if grep -qE '^[[:space:]]*\[asahi-alarm\]([[:space:]]|#|$)' "$pacman_conf"; then
+      echo "check:no_asahi_alarm: FAIL ([asahi-alarm] still present in $pacman_conf)"
+      issues=$((issues + 1))
+    else
+      echo "check:no_asahi_alarm: PASS"
+    fi
+
+    local ig_line missing=() stale=() tok
+    ig_line=$(awk '
+      /^[[:space:]]*\[options\]([[:space:]]|#|$)/ { in_opt=1; next }
+      /^[[:space:]]*\[/ { in_opt=0 }
+      in_opt && /^[[:space:]]*IgnorePkg[[:space:]]*=/ {
+        sub(/^[[:space:]]*IgnorePkg[[:space:]]*=[[:space:]]*/, "")
+        gsub(/#.*$/, "")
+        gsub(/[[:space:],]+/, " ")
+        printf "%s ", $0
+      }
+    ' "$pacman_conf")
+    for tok in "${MIN_M5_HOLDS[@]}"; do
+      [[ " $ig_line " == *" $tok "* ]] || missing+=("$tok")
+    done
+    for tok in "${RETIRED_M5_HOLDS[@]}"; do
+      [[ " $ig_line " == *" $tok "* ]] && stale+=("$tok")
+    done
+    if (( ${#missing[@]} == 0 && ${#stale[@]} == 0 )); then
+      echo "check:m5_ignorepkg: PASS"
+    else
+      local msg=""
+      (( ${#missing[@]} > 0 )) && msg="missing: ${missing[*]}"
+      if (( ${#stale[@]} > 0 )); then
+        [[ -n $msg ]] && msg="$msg; "
+        msg="${msg}retired holds still present: ${stale[*]}"
+      fi
+      echo "check:m5_ignorepkg: FAIL ($msg)"
+      issues=$((issues + 1))
+    fi
+  else
+    echo "check:pacman_conf: FAIL (missing $pacman_conf)"
+    issues=$((issues + 1))
+  fi
+
+  local greetd_cfg="$root/etc/greetd/config.toml"
+  if [[ -r $greetd_cfg ]] && grep -Eq '^[[:space:]]*source_profile[[:space:]]*=[[:space:]]*false([[:space:]]|#|$)' "$greetd_cfg"; then
+    echo "check:greetd_source_profile: FAIL ($greetd_cfg sets source_profile = false)"
+    issues=$((issues + 1))
+  else
+    echo "check:greetd_source_profile: PASS"
+  fi
+
+  if (( issues == 0 )); then
+    echo "derive-j714s-image: PASS (0 issues)"
+    return 0
+  else
+    echo "derive-j714s-image: FAIL ($issues issues)"
+    return 1
+  fi
+}
+
+if (( check_only )); then
+  verify_root
+  exit $?
+fi
+
+apply_overlay
+if (( ! dry_run )); then
+  verify_root
+fi
