@@ -802,6 +802,22 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
      ```
   3. **Upgrade `m5pro14`'s kernel to `aurora-silicon/linux` `main`** (shared with `OMS-88`/`OMS-89`/`OMS-93`, carrying `#2835`, `#3908`, `#3360`, `#4343`, `#4264`, `#4516`, `#4568`, `#4057`, `#4458`, `#3273`; track open `#5494`/`#5434` and upstream `J714s` `ATC0` enablement), then verify `bash tools/j714s-usbc-dock-check.sh --require-dock-fixes --require-realtek-fw --require-dock-display` and test cold boot, hot-plug, DPMS standby, and `s2idle` wake with the Dell WD19 plugged in.
 
+### M5.25 Upstreamed `G-23` fixes to official `omacom/*` channels (2026-12-11)
+
+- **New official upstream PRs opened (verified with `bash scripts/ci-local cli`):**
+  - [`omacom/omarchy-maclab#99`](https://github.com/omacom/omarchy-maclab/pull/99) (`OMS-87`, `patches/omarchy-m-test-sleep-external-power.patch`, `7302e7b6`): `fix(cli): handle HandleLidSwitchExternalPower and timeout duration in sleep.lid-suspend`.
+  - [`omacom/omarchy-maclab#100`](https://github.com/omacom/omarchy-maclab/pull/100) (`OMS-89`, `patches/omarchy-m-test-sensors-soc-bus.patch`, `a800c1ac`): `fix(cli): search soc@ buses and classify quaternion-only AOP IMU in sensors.motion`.
+  - [`omacom/omarchy-maclab#101`](https://github.com/omacom/omarchy-maclab/pull/101) (`OMS-93`, `patches/omarchy-m-test-wifi-centauri.patch`, `781c8673`): `feat(cli): support Apple N1 apple_centauri_t6050 in network.wifi-first-join`.
+- **Existing official upstream PR updated:**
+  - [`omacom/omarchy-maclab#74`](https://github.com/omacom/omarchy-maclab/pull/74) (`OMS-91`, `patches/omarchy-m-test-hardware-drivers-t6050.patch`, rebased onto `37c284576dc7` at `866dd05e`, [update comment](https://github.com/omacom/omarchy-maclab/pull/74#issuecomment-7607843735)): widened to `fix(cli): recognize Linux 7.3 T6041/T6050 by-design unbound nodes in hardware.drivers`.
+- **Official review comments posted on active teammate PRs (no competing PRs opened):**
+  - [`omacom/omarchy-maclab#90`](https://github.com/omacom/omarchy-maclab/pull/90#issuecomment-7607776987) (`OMS-91`): flagged T6050 `apple,t6050-sep` `status = "disabled"` so `#90` can also clear `apple,mesa-fingerprint` on M5 Pro.
+  - [`omacom/omarchy-maclab#68`](https://github.com/omacom/omarchy-maclab/pull/68#issuecomment-7607777380) (`OMS-92`): shared the four `m5pro14` / Linux 7.3+ findings (`card*-eDP-*/notch` live state, NUL-terminated ASCII `b"0\x00"` / `aurora,show-notch` parsing, PROLED XDR modes `3024x1986`/`3472x2266`, deterministic connected-first DRM scan).
+  - [`omacom/omarchy-mac-pkgs#142`](https://github.com/omacom/omarchy-mac-pkgs/pull/142#issuecomment-7607777768) (`OMS-90`): confirmed lock-only keyboard blanking on `omarchy 4.6.1-1` / `f03edf86`, reported M5 Pro `J714s` readiness, and shared local verification of all four before-merge fixes.
+- **Intentionally kept local (not sent upstream):**
+  - `patches/omarchy-m5-j714s-camera-ispane.patch` (`betizzel/omarchy-m5` is not an official Omarchy channel).
+  - `patches/linux-t6050-j714s-camera-ane-mlvnr.patch` (`aurora-silicon/linux` requires exact-head live hardware verification on `m5pro14`, awaiting approval to update Stage 2 `boot-ctxr.bin` and extract `ispane-j714s.afpp`).
+
 ---
 
 ## 4. Open work for owning the M5 Pro build
