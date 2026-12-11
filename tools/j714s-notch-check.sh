@@ -814,7 +814,11 @@ def _inspect_sibling_checks_py(scripts_path: str) -> tuple[bool, str]:
         return False, f"checks_py_syntax_error:{exc}"
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name == "display_check":
-            if _node_has_str_constant(node, lambda s: s == "notch"):
+            passes_notch = _node_has_str_constant(node, lambda s: s == "notch") or any(
+                isinstance(n, ast.Attribute) and n.attr == "hardware_fact"
+                for n in ast.walk(node)
+            )
+            if passes_notch:
                 return True, "checks_py_passes_notch"
             return False, "checks_py_missing_notch_fact"
     return False, "checks_py_missing_display_check"
@@ -832,7 +836,10 @@ def inspect_scripts_py(path: str) -> tuple[bool, str]:
 
     funcs = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
     display_fn = next((f for f in funcs if f.name == "display_check"), None)
-    accepts_notch_arg = display_fn is not None and len(display_fn.args.args) >= 3
+    accepts_notch_arg = (
+        display_fn is not None
+        and (len(display_fn.args.args) + len(display_fn.args.kwonlyargs)) >= 3
+    )
     has_show_notch_fallback = _node_has_str_constant(tree, lambda s: "show_notch" in s)
     has_connector_notch = _node_has_str_constant(tree, lambda s: s == "/notch" or s.endswith("/notch"))
     has_aurora_chosen = _node_has_str_constant(tree, lambda s: "aurora,show-notch" in s)

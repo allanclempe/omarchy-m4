@@ -177,7 +177,7 @@ def display_check(host, system, has_notch=None):
     return []
 PY
 
-  # Upstream-renamed helpers that still implement the real behavior (F3)
+  # Upstream-renamed helpers that still implement the real behavior, using keyword-only has_notch (F3/F8)
   cat >"$dir/scripts_upstream_renamed.py" <<'PY'
 PARAM = "/sys/module/appledrm/parameters/show_notch"
 CHOSEN_PROPS = ("/proc/device-tree/chosen/aurora,show-notch", "/proc/device-tree/chosen/asahi,show-notch")
@@ -185,7 +185,7 @@ def check_panel_strip(host, has_notch):
     state = host.read_file(f"/sys/class/drm/card2-eDP-1/notch")
     raw = host.read_file(CHOSEN_PROPS[0])
     return raw.split(b"\x00", 1)[0] == b"1" and state == b"shown\n"
-def display_check(host, system, has_notch=None):
+def display_check(host, system, *, has_notch=None):
     return []
 PY
 }
@@ -402,6 +402,16 @@ PY
 out=$(run_fixture "$F1" --scripts-py "$PKG_DIR/scripts.py" --require-patched-test) && rc=0 || rc=$?
 assert_eq "patched sibling checks.py passes strict" "0" "$rc"
 assert_contains "patched sibling checks.py reason" "checks_py_passes_notch" "$out"
+
+# Sibling checks.py using a module constant via hardware_fact(...) also passes (F8)
+cat >"$PKG_DIR/checks.py" <<'PY'
+NOTCH_FACT = "notch"
+def display_check(ctx):
+    return scripts.display_check(ctx.host, _system(ctx), has_notch=ctx.catalogue.hardware_fact(ctx.machine.board, NOTCH_FACT))
+PY
+out=$(run_fixture "$F1" --scripts-py "$PKG_DIR/scripts.py" --require-patched-test) && rc=0 || rc=$?
+assert_eq "sibling checks.py hardware_fact constant passes strict" "0" "$rc"
+assert_contains "sibling checks.py hardware_fact constant reason" "checks_py_passes_notch" "$out"
 
 # --- 14. Multi-eDP selection edge cases (F6) ---
 # 14a. Connected card2-eDP-1 without notch sysfs must NOT be overwritten by disconnected card1-eDP-1 with notch=hidden
