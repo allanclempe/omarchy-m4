@@ -421,7 +421,7 @@ index 196bccf27f58..183f4e50f398 100644
   * Helper to implement file_operations.iopoll.  Requires the bio to be stored
   * in iocb->private, and cleared before freeing the bio.
 diff --git a/drivers/md/dm-crypt.c b/drivers/md/dm-crypt.c
-index d22ec336fab8..60b48edddc10 100644
+index d22ec336fab8..dd1f81dd92e4 100644
 --- a/drivers/md/dm-crypt.c
 +++ b/drivers/md/dm-crypt.c
 @@ -8,8 +8,11 @@
@@ -622,7 +622,7 @@ index d22ec336fab8..60b48edddc10 100644
 +		arm64_ce_aes_xts_plain64_crypt_segs(tfm, segs, nr_segs,
 +						    sector_size, start_iv,
 +						    iv_step, encrypt);
-+		if (!atomic && in_task())
++		if (!atomic && in_task() && !in_softirq())
 +			cond_resched();
 +	}
 +#else
@@ -665,7 +665,7 @@ index d22ec336fab8..60b48edddc10 100644
 +		bio_advance_iter(ctx->bio_in, &ctx->iter_in, chunk);
 +		bio_advance_iter(ctx->bio_out, &ctx->iter_out, chunk);
 +
-+		if (!atomic && in_task())
++		if (!atomic && in_task() && !in_softirq())
 +			cond_resched();
 +	}
 +#endif
@@ -708,23 +708,25 @@ index d22ec336fab8..60b48edddc10 100644
  	/*
  	 * Crypto API backlogged the request, because its queue was full
  	 * and we're in softirq context, so continue from a workqueue
-@@ -2137,13 +2332,13 @@ static void kcryptd_crypt_read_convert(struct dm_crypt_io *io)
+@@ -2137,13 +2332,15 @@ static void kcryptd_crypt_read_convert(struct dm_crypt_io *io)
  
  	if (io->ctx.aead_recheck) {
  		r = crypt_convert(cc, &io->ctx,
 -				  test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags), true);
-+				  test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags) || !in_task(), true);
++				  test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags) ||
++				  !in_task() || in_softirq(), true);
  	} else {
  		crypt_convert_init(cc, &io->ctx, io->base_bio, io->base_bio,
  				   io->sector);
  
  		r = crypt_convert(cc, &io->ctx,
 -				  test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags), true);
-+				  test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags) || !in_task(), true);
++				  test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags) ||
++				  !in_task() || in_softirq(), true);
  	}
  	/*
  	 * Crypto API backlogged the request, because its queue was full
-@@ -2229,12 +2424,158 @@ static void kcryptd_crypt(struct work_struct *work)
+@@ -2229,12 +2426,158 @@ static void kcryptd_crypt(struct work_struct *work)
  		kcryptd_crypt_write_convert(io);
  }
  
@@ -823,7 +825,7 @@ index d22ec336fab8..60b48edddc10 100644
 +					if (fb_idle < 0)
 +						fb_idle = slot;
 +				}
-+				if (is_top && fb_top < 0)
++				if (prefer_top && is_top && fb_top < 0)
 +					fb_top = slot;
 +				if (fb_any < 0)
 +					fb_any = slot;
@@ -885,7 +887,7 @@ index d22ec336fab8..60b48edddc10 100644
  		/*
  		 * in_hardirq(): Crypto API's skcipher_walk_first() refuses to work in hard IRQ context.
  		 * irqs_disabled(): the kernel may run some IO completion from the idle thread, but
-@@ -2250,8 +2591,43 @@ static void kcryptd_queue_crypt(struct dm_crypt_io *io)
+@@ -2250,8 +2593,43 @@ static void kcryptd_queue_crypt(struct dm_crypt_io *io)
  		}
  	}
  
@@ -894,7 +896,7 @@ index d22ec336fab8..60b48edddc10 100644
 +	if (bio_data_dir(io->base_bio) == WRITE &&
 +	    cc->fast_xts && READ_ONCE(fast_xts) &&
 +	    !crypt_integrity_aead(cc) &&
-+	    in_task() && !irqs_disabled()) {
++	    in_task() && !in_softirq() && !irqs_disabled()) {
 +		unsigned int max_kb = READ_ONCE(inline_small_write_kb);
 +
 +		if ((max_kb && io->base_bio->bi_iter.bi_size <= (u64)max_kb * SZ_1K) ||
@@ -931,7 +933,7 @@ index d22ec336fab8..60b48edddc10 100644
  }
  
  static void crypt_free_tfms_aead(struct crypt_config *cc)
-@@ -2706,6 +3082,15 @@ static void crypt_dtr(struct dm_target *ti)
+@@ -2706,6 +3084,15 @@ static void crypt_dtr(struct dm_target *ti)
  		destroy_workqueue(cc->io_queue);
  	if (cc->crypt_queue)
  		destroy_workqueue(cc->crypt_queue);
@@ -947,7 +949,7 @@ index d22ec336fab8..60b48edddc10 100644
  
  	if (cc->workqueue_id)
  		ida_free(&workqueue_ida, cc->workqueue_id);
-@@ -2740,6 +3125,8 @@ static void crypt_dtr(struct dm_target *ti)
+@@ -2740,6 +3127,8 @@ static void crypt_dtr(struct dm_target *ti)
  	spin_lock(&dm_crypt_clients_lock);
  	WARN_ON(!dm_crypt_clients_n);
  	dm_crypt_clients_n--;
@@ -956,7 +958,7 @@ index d22ec336fab8..60b48edddc10 100644
  	crypt_calculate_pages_per_client();
  	spin_unlock(&dm_crypt_clients_lock);
  
-@@ -3176,6 +3563,128 @@ static int crypt_report_zones(struct dm_target *ti,
+@@ -3176,6 +3565,126 @@ static int crypt_report_zones(struct dm_target *ti,
  #define crypt_report_zones NULL
  #endif
  
@@ -1022,19 +1024,17 @@ index d22ec336fab8..60b48edddc10 100644
 +		smallest = min(smallest, cap);
 +		largest = max(largest, cap);
 +	}
-+	if (!largest)
++	if (smallest >= largest)
 +		return;
 +
 +	/*
 +	 * Include every high-capacity core (>= 2/3 of peak capacity). This
-+	 * keeps efficiency cores excluded on big.LITTLE SoCs (e.g. Apple M2
-+	 * E-cores at cap 522/1024) while admitting all middle + super cores
-+	 * on multi-tier performance chips such as Apple M5 Pro/Max (cap 754
-+	 * + 1024).
++	 * keeps efficiency cores excluded on big.LITTLE SoCs once cpufreq has
++	 * normalized capacities (e.g. Apple M2 E-cores at cap 522/1024) while
++	 * admitting all middle + super cores on multi-tier performance chips
++	 * such as Apple M5 Pro/Max (cap 754 + 1024).
 +	 */
 +	min_cap = DIV_ROUND_UP(largest * 2, 3);
-+	if (smallest < largest && smallest * 3 < largest * 2)
-+		min_cap = max(min_cap, smallest + 1);
 +
 +	for_each_possible_cpu(cpu) {
 +		if (arch_scale_cpu_capacity(cpu) >= min_cap)
@@ -1253,8 +1253,36 @@ index eb9e32995b79..2c0b4d3a26ab 100644
  	while (i--)
  		_exits[i]();
  
+diff --git a/drivers/nvme/host/apple-m5-sleep.h b/drivers/nvme/host/apple-m5-sleep.h
+index 3326fd068bd2..a7e505e64022 100644
+--- a/drivers/nvme/host/apple-m5-sleep.h
++++ b/drivers/nvme/host/apple-m5-sleep.h
+@@ -549,6 +549,7 @@ static int apple_nvme_m5_prepare(struct apple_nvme *anv)
+ 	apple_nvme_disable_queue(&anv->ioq);
+ 	WRITE_ONCE(anv->m5.phase, APPLE_M5_ANS_PREPARED);
+ 	mutex_unlock(&anv->disable_lock);
++	apple_nvme_stop_late_cqe_timer(anv);
+ 	apple_nvme_keep_link_powered(anv);
+ 	/* SART snapshot comes in supplier suspend_late; last-check validates it. */
+ 	apple_sleep_coproc_set_ready(anv->dev, true);
+@@ -605,6 +606,7 @@ static int apple_nvme_m5_resume(struct apple_nvme *anv)
+ 
+ 	if (READ_ONCE(anv->m5.phase) == APPLE_M5_ANS_PREPARED) {
+ 		apple_sleep_coproc_set_ready(anv->dev, false);
++		apple_nvme_start_late_cqe_timer(anv);
+ 		/* No SHN, idle or domain change occurred. Controller reset only. */
+ 		return apple_nvme_m5_unprepare(anv);
+ 	}
+@@ -619,6 +621,7 @@ static int apple_nvme_m5_resume(struct apple_nvme *anv)
+ 		goto failed;
+ 	WRITE_ONCE(anv->sleep_restarted, true);
+ 	mutex_unlock(&anv->disable_lock);
++	apple_nvme_start_late_cqe_timer(anv);
+ 	return apple_nvme_m5_rebuild(anv, true);
+ failed:
+ 	apple_nvme_m5_fail_locked(anv, ret);
 diff --git a/drivers/nvme/host/apple.c b/drivers/nvme/host/apple.c
-index 829a62de45ca..f845b2158f83 100644
+index 829a62de45ca..ccdd8deaf651 100644
 --- a/drivers/nvme/host/apple.c
 +++ b/drivers/nvme/host/apple.c
 @@ -22,6 +22,7 @@
@@ -1265,17 +1293,18 @@ index 829a62de45ca..f845b2158f83 100644
  #include <linux/interrupt.h>
  #include <linux/io-64-nonatomic-lo-hi.h>
  #include <linux/io.h>
-@@ -385,6 +386,9 @@ struct apple_nvme {
+@@ -385,6 +386,10 @@ struct apple_nvme {
  	spinlock_t lock;
  	/* Non-polled (admin + interrupt I/O) requests submitted to hardware. */
  	unsigned int irq_inflight;
 +	unsigned int admin_inflight;
 +	struct hrtimer late_cqe_timer;
++	bool late_cqe_timer_init;
 +	bool late_cqe_timer_ready;
  	/*
  	 * Controller stops that completed: a cleared CC.EN the controller
  	 * acknowledged, or, pre-M4, ANS held in reset.
-@@ -473,6 +477,13 @@ module_param(s2idle_power_off, bool, 0644);
+@@ -473,6 +478,13 @@ module_param(s2idle_power_off, bool, 0644);
  MODULE_PARM_DESC(s2idle_power_off,
  		 "Post-M4: full ANS + APCIe power-off during s2idle after CC.SHN (default Y; 0644 opt-out)");
  
@@ -1289,7 +1318,7 @@ index 829a62de45ca..f845b2158f83 100644
  static_assert(sizeof(struct nvme_command) == 64);
  static_assert(sizeof(struct apple_nvmmu_tcb) == 128);
  
-@@ -584,6 +595,8 @@ static inline void apple_nvme_account_irq_submit(struct apple_nvme_queue *q,
+@@ -584,6 +596,8 @@ static inline void apple_nvme_account_irq_submit(struct apple_nvme_queue *q,
  	if (q->is_adminq || !(req->cmd_flags & REQ_POLLED)) {
  		iod->irq_counted = true;
  		WRITE_ONCE(anv->irq_inflight, anv->irq_inflight + 1);
@@ -1298,7 +1327,7 @@ index 829a62de45ca..f845b2158f83 100644
  	}
  }
  
-@@ -596,6 +609,8 @@ static inline void apple_nvme_account_irq_done(struct apple_nvme *anv,
+@@ -596,6 +610,8 @@ static inline void apple_nvme_account_irq_done(struct apple_nvme *anv,
  	if (iod->irq_counted) {
  		iod->irq_counted = false;
  		WRITE_ONCE(anv->irq_inflight, anv->irq_inflight - 1);
@@ -1307,7 +1336,7 @@ index 829a62de45ca..f845b2158f83 100644
  	}
  }
  
-@@ -1019,17 +1034,61 @@ static void apple_nvme_ring_locked(struct apple_nvme_queue *q,
+@@ -1019,17 +1035,65 @@ static void apple_nvme_ring_locked(struct apple_nvme_queue *q,
  	writel(q->sq_tail, q->sq_db);
  }
  
@@ -1339,13 +1368,17 @@ index 829a62de45ca..f845b2158f83 100644
 +static void apple_nvme_piggyback_complete(struct io_comp_batch *iob,
 +					  struct rq_list *direct)
 +{
-+	migrate_disable();
++	/*
++	 * Runs inside blk-mq's dispatch RCU read-side section; disable BH so
++	 * downstream endio handlers treat this completion context as atomic.
++	 */
++	local_bh_disable();
 +	raw_cpu_inc(apple_nvme_piggyback_depth);
 +	apple_nvme_complete_direct(direct);
 +	if (!rq_list_empty(&iob->req_list))
 +		apple_nvme_complete_batch(iob);
 +	raw_cpu_dec(apple_nvme_piggyback_depth);
-+	migrate_enable();
++	local_bh_enable();
 +}
 +
  static void apple_nvme_submit_cmd(struct apple_nvme_queue *q,
@@ -1369,7 +1402,7 @@ index 829a62de45ca..f845b2158f83 100644
  }
  
  /*
-@@ -1369,9 +1428,34 @@ apple_nvme_queue_tagset(struct apple_nvme *anv, struct apple_nvme_queue *q)
+@@ -1369,9 +1433,34 @@ apple_nvme_queue_tagset(struct apple_nvme *anv, struct apple_nvme_queue *q)
  		return anv->tagset.tags[0];
  }
  
@@ -1405,7 +1438,7 @@ index 829a62de45ca..f845b2158f83 100644
  {
  	struct apple_nvme *anv = queue_to_apple_nvme(q);
  	struct nvme_completion *cqe = &q->cqes[idx];
-@@ -1411,7 +1495,8 @@ static inline void apple_nvme_handle_cqe(struct apple_nvme_queue *q,
+@@ -1411,7 +1500,8 @@ static inline void apple_nvme_handle_cqe(struct apple_nvme_queue *q,
  		return;
  	}
  
@@ -1415,7 +1448,7 @@ index 829a62de45ca..f845b2158f83 100644
  	    !blk_mq_add_to_batch(req, iob,
  				 nvme_req(req)->status != NVME_SC_SUCCESS,
  				 apple_nvme_complete_batch))
-@@ -1433,7 +1518,7 @@ static inline void apple_nvme_update_cq_head(struct apple_nvme_queue *q)
+@@ -1433,7 +1523,7 @@ static inline void apple_nvme_update_cq_head(struct apple_nvme_queue *q)
  
  static bool apple_nvme_poll_cq(struct apple_nvme_queue *q,
  			       struct io_comp_batch *iob,
@@ -1424,7 +1457,7 @@ index 829a62de45ca..f845b2158f83 100644
  {
  	bool found = false;
  
-@@ -1446,7 +1531,8 @@ static bool apple_nvme_poll_cq(struct apple_nvme_queue *q,
+@@ -1446,7 +1536,8 @@ static bool apple_nvme_poll_cq(struct apple_nvme_queue *q,
  		 */
  		dma_rmb();
  		apple_nvme_handle_cqe(q, iob, direct,
@@ -1434,7 +1467,7 @@ index 829a62de45ca..f845b2158f83 100644
  		apple_nvme_update_cq_head(q);
  	}
  
-@@ -1458,12 +1544,12 @@ static bool apple_nvme_poll_cq(struct apple_nvme_queue *q,
+@@ -1458,12 +1549,12 @@ static bool apple_nvme_poll_cq(struct apple_nvme_queue *q,
  
  static bool apple_nvme_drain_cq(struct apple_nvme_queue *q, bool force,
  				struct io_comp_batch *iob,
@@ -1449,7 +1482,7 @@ index 829a62de45ca..f845b2158f83 100644
  }
  
  static inline void apple_nvme_mark_polled_cqes(struct apple_nvme *anv)
-@@ -1490,7 +1576,7 @@ static bool apple_nvme_handle_cq(struct apple_nvme_queue *q, bool force)
+@@ -1490,7 +1581,7 @@ static bool apple_nvme_handle_cq(struct apple_nvme_queue *q, bool force)
  	bool found;
  
  	spin_lock_irqsave(&anv->lock, flags);
@@ -1458,7 +1491,7 @@ index 829a62de45ca..f845b2158f83 100644
  	/* Let a completion interrupt waiting for these entries claim them. */
  	if (found && !force)
  		apple_nvme_mark_polled_cqes(anv);
-@@ -1504,9 +1590,9 @@ static bool apple_nvme_handle_queues(struct apple_nvme *anv,
+@@ -1504,9 +1595,9 @@ static bool apple_nvme_handle_queues(struct apple_nvme *anv,
  				     struct io_comp_batch *iob,
  				     struct rq_list *direct)
  {
@@ -1470,7 +1503,7 @@ index 829a62de45ca..f845b2158f83 100644
  	return found;
  }
  
-@@ -1629,6 +1715,20 @@ static bool apple_nvme_wait_late_cqe(struct apple_nvme *anv,
+@@ -1629,6 +1720,44 @@ static bool apple_nvme_wait_late_cqe(struct apple_nvme *anv,
  	return claimed;
  }
  
@@ -1478,7 +1511,8 @@ index 829a62de45ca..f845b2158f83 100644
 +{
 +	struct apple_nvme *anv = container_of(timer, struct apple_nvme, late_cqe_timer);
 +
-+	if (apple_nvme_m5_retained(anv) || READ_ONCE(anv->detached) ||
++	if (!READ_ONCE(anv->late_cqe_timer_ready) ||
++	    apple_nvme_m5_retained(anv) || READ_ONCE(anv->detached) ||
 +	    apple_nvme_m5_fenced(anv) || !apple_nvme_queue_enabled(&anv->ioq))
 +		return HRTIMER_NORESTART;
 +
@@ -1488,10 +1522,33 @@ index 829a62de45ca..f845b2158f83 100644
 +	return HRTIMER_NORESTART;
 +}
 +
++static void apple_nvme_start_late_cqe_timer(struct apple_nvme *anv)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&anv->lock, flags);
++	if (anv->late_cqe_timer_init)
++		WRITE_ONCE(anv->late_cqe_timer_ready, true);
++	spin_unlock_irqrestore(&anv->lock, flags);
++}
++
++static void apple_nvme_stop_late_cqe_timer(struct apple_nvme *anv)
++{
++	unsigned long flags;
++	bool was_init;
++
++	spin_lock_irqsave(&anv->lock, flags);
++	was_init = anv->late_cqe_timer_init;
++	WRITE_ONCE(anv->late_cqe_timer_ready, false);
++	spin_unlock_irqrestore(&anv->lock, flags);
++	if (was_init)
++		hrtimer_cancel(&anv->late_cqe_timer);
++}
++
  static irqreturn_t apple_nvme_irq(int irq, void *data)
  {
  	struct apple_nvme *anv = data;
-@@ -1645,14 +1745,21 @@ static irqreturn_t apple_nvme_irq(int irq, void *data)
+@@ -1645,14 +1774,20 @@ static irqreturn_t apple_nvme_irq(int irq, void *data)
  	WRITE_ONCE(anv->polled_cqes, false);
  	/*
  	 * The CQ keeps its interrupt when the queue is also polled, and a
@@ -1509,8 +1566,7 @@ index 829a62de45ca..f845b2158f83 100644
 -	if (!handled && polled)
 +	if (!handled && polled) {
  		handled = true;
-+		if (anv->irq_inflight && anv->late_cqe_timer_ready &&
-+		    !hrtimer_active(&anv->late_cqe_timer))
++		if (anv->irq_inflight && anv->late_cqe_timer_ready)
 +			hrtimer_start(&anv->late_cqe_timer,
 +				      ns_to_ktime(200 * NSEC_PER_USEC),
 +				      HRTIMER_MODE_REL_SOFT);
@@ -1518,7 +1574,7 @@ index 829a62de45ca..f845b2158f83 100644
  	spin_unlock_irqrestore(&anv->lock, flags);
  
  	apple_nvme_finish_completions(&iob, &direct);
-@@ -1841,7 +1948,10 @@ static void apple_nvme_submit_cmds(struct apple_nvme_queue *q,
+@@ -1841,7 +1976,10 @@ static void apple_nvme_submit_cmds(struct apple_nvme_queue *q,
  				   struct rq_list *rqlist)
  {
  	struct apple_nvme *anv = queue_to_apple_nvme(q);
@@ -1529,7 +1585,7 @@ index 829a62de45ca..f845b2158f83 100644
  
  	if (rq_list_empty(rqlist))
  		return;
-@@ -1849,7 +1959,11 @@ static void apple_nvme_submit_cmds(struct apple_nvme_queue *q,
+@@ -1849,7 +1987,11 @@ static void apple_nvme_submit_cmds(struct apple_nvme_queue *q,
  	spin_lock_irq(&anv->lock);
  	while ((req = rq_list_pop(rqlist)))
  		apple_nvme_ring_locked(q, req);
@@ -1541,7 +1597,7 @@ index 829a62de45ca..f845b2158f83 100644
  }
  
  /*
-@@ -2017,6 +2131,7 @@ static void apple_nvme_disable_legacy(struct apple_nvme *anv, bool shutdown)
+@@ -2017,6 +2159,7 @@ static void apple_nvme_disable_legacy(struct apple_nvme *anv, bool shutdown)
  
  	spin_lock_irqsave(&anv->lock, flags);
  	WRITE_ONCE(anv->irq_inflight, 0);
@@ -1549,7 +1605,7 @@ index 829a62de45ca..f845b2158f83 100644
  	WRITE_ONCE(anv->polled_cqes, false);
  	spin_unlock_irqrestore(&anv->lock, flags);
  
-@@ -2129,6 +2244,7 @@ static int apple_nvme_disable_locked(struct apple_nvme *anv, bool shutdown)
+@@ -2129,6 +2272,7 @@ static int apple_nvme_disable_locked(struct apple_nvme *anv, bool shutdown)
  	apple_nvme_reap_and_cancel(anv, true);
  	spin_lock_irqsave(&anv->lock, flags);
  	WRITE_ONCE(anv->irq_inflight, 0);
@@ -1557,7 +1613,7 @@ index 829a62de45ca..f845b2158f83 100644
  	WRITE_ONCE(anv->polled_cqes, false);
  	spin_unlock_irqrestore(&anv->lock, flags);
  	if (shutdown) {
-@@ -2373,7 +2489,7 @@ static int apple_nvme_poll(struct blk_mq_hw_ctx *hctx,
+@@ -2373,7 +2517,7 @@ static int apple_nvme_poll(struct blk_mq_hw_ctx *hctx,
  	spin_lock_irqsave(&anv->lock, flags);
  	if (!apple_nvme_m5_retained(anv) && !READ_ONCE(anv->detached) &&
  	    !apple_nvme_m5_fenced(anv)) {
@@ -1566,54 +1622,108 @@ index 829a62de45ca..f845b2158f83 100644
  		if (found)
  			apple_nvme_mark_polled_cqes(anv);
  	}
-@@ -3718,6 +3834,9 @@ static int apple_nvme_probe(struct platform_device *pdev)
+@@ -3492,6 +3636,9 @@ static struct apple_nvme *apple_nvme_alloc(struct platform_device *pdev)
+ 	INIT_WORK(&anv->remove_work, apple_nvme_remove_dead_ctrl_work);
+ 	INIT_WORK(&anv->recovery_work, apple_nvme_recovery_work);
+ 	spin_lock_init(&anv->lock);
++	hrtimer_setup(&anv->late_cqe_timer, apple_nvme_late_cqe_timer_fn,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
++	anv->late_cqe_timer_init = true;
+ 
+ 	ret = apple_nvme_queue_alloc(anv, &anv->adminq);
+ 	if (ret)
+@@ -3718,6 +3865,7 @@ static int apple_nvme_probe(struct platform_device *pdev)
  	}
  
  	INIT_DELAYED_WORK(&anv->flush_dwork, apple_nvme_flush_work);
-+	hrtimer_setup(&anv->late_cqe_timer, apple_nvme_late_cqe_timer_fn,
-+		      CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
-+	anv->late_cqe_timer_ready = true;
++	apple_nvme_start_late_cqe_timer(anv);
  
  	if (anv->hw->sleep_traced && (!anv->hw->sleep_untested || sleep_untested)) {
  		if (anv->hw->sleep_untested)
-@@ -3762,6 +3881,8 @@ static void apple_nvme_remove(struct platform_device *pdev)
- 		atomic_notifier_chain_unregister(&panic_notifier_list, &anv->panic_nb);
- 	if (anv->m5.registered)
+@@ -3764,6 +3912,7 @@ static void apple_nvme_remove(struct platform_device *pdev)
  		apple_sleep_coproc_unregister(anv->dev);
-+	if (anv->late_cqe_timer_ready)
-+		hrtimer_cancel(&anv->late_cqe_timer);
  	if (apple_nvme_m5_fenced(anv)) {
  		WRITE_ONCE(anv->removing, true);
- 		guard(mutex)(&anv->disable_lock);
-@@ -3777,6 +3898,8 @@ static void apple_nvme_remove(struct platform_device *pdev)
- 	cancel_work_sync(&anv->ctrl.reset_work);
- 	nvme_stop_ctrl(&anv->ctrl);
- 	cancel_delayed_work_sync(&anv->flush_dwork);
-+	if (anv->late_cqe_timer_ready)
-+		hrtimer_cancel(&anv->late_cqe_timer);
- 	nvme_remove_namespaces(&anv->ctrl);
- 	/* A quarantined controller keeps everything it may still DMA into. */
- 	if (apple_nvme_disable(anv, true))
-@@ -3808,6 +3931,8 @@ static void apple_nvme_shutdown(struct platform_device *pdev)
- 	struct apple_nvme *anv = platform_get_drvdata(pdev);
- 
- 	WRITE_ONCE(anv->removing, true);
-+	if (anv->late_cqe_timer_ready)
-+		hrtimer_cancel(&anv->late_cqe_timer);
- 	if (apple_nvme_m5_fenced(anv)) {
++		apple_nvme_stop_late_cqe_timer(anv);
  		guard(mutex)(&anv->disable_lock);
  		apple_nvme_m5_fail_locked(anv, -ESHUTDOWN);
-@@ -3816,6 +3941,8 @@ static void apple_nvme_shutdown(struct platform_device *pdev)
+ 		return;
+@@ -3779,8 +3928,11 @@ static void apple_nvme_remove(struct platform_device *pdev)
+ 	cancel_delayed_work_sync(&anv->flush_dwork);
+ 	nvme_remove_namespaces(&anv->ctrl);
+ 	/* A quarantined controller keeps everything it may still DMA into. */
+-	if (apple_nvme_disable(anv, true))
++	if (apple_nvme_disable(anv, true)) {
++		apple_nvme_stop_late_cqe_timer(anv);
+ 		return;
++	}
++	apple_nvme_stop_late_cqe_timer(anv);
+ 	if (anv->ctrl.admin_q && !blk_queue_dying(anv->ctrl.admin_q)) {
+ 		/*
+ 		 * If the controller was reset during removal, it's possible
+@@ -3809,6 +3961,7 @@ static void apple_nvme_shutdown(struct platform_device *pdev)
+ 
+ 	WRITE_ONCE(anv->removing, true);
+ 	if (apple_nvme_m5_fenced(anv)) {
++		apple_nvme_stop_late_cqe_timer(anv);
+ 		guard(mutex)(&anv->disable_lock);
+ 		apple_nvme_m5_fail_locked(anv, -ESHUTDOWN);
+ 		return;
+@@ -3816,8 +3969,11 @@ static void apple_nvme_shutdown(struct platform_device *pdev)
  	WRITE_ONCE(anv->final_shutdown, true);
  	apple_nvme_set_reset_ready(anv, false);
  	flush_delayed_work(&anv->flush_dwork);
-+	if (anv->late_cqe_timer_ready)
-+		hrtimer_cancel(&anv->late_cqe_timer);
- 	if (apple_nvme_disable(anv, true))
+-	if (apple_nvme_disable(anv, true))
++	if (apple_nvme_disable(anv, true)) {
++		apple_nvme_stop_late_cqe_timer(anv);
  		return;
++	}
++	apple_nvme_stop_late_cqe_timer(anv);
  	cancel_work_sync(&anv->recovery_work);
+ 	cancel_work_sync(&anv->ctrl.reset_work);
+ 	/*
+@@ -4009,6 +4165,7 @@ static int apple_nvme_resume(struct device *dev)
+ 		}
+ 		/* The reset work waits for ANS first, if it's still coming up. */
+ 		WRITE_ONCE(anv->suspended, false);
++		apple_nvme_start_late_cqe_timer(anv);
+ 		return nvme_try_sched_reset(&anv->ctrl);
+ 	}
+ 	if (anv->hw->warm_sleep) {
+@@ -4027,6 +4184,7 @@ static int apple_nvme_resume(struct device *dev)
+ 			WRITE_ONCE(anv->fw_sleep_restart, true);
+ 		anv->fw_sleep_idled = false;
+ 	}
++	apple_nvme_start_late_cqe_timer(anv);
+ 	return nvme_reset_ctrl(&anv->ctrl);
+ }
+ 
+@@ -4171,6 +4329,7 @@ static int apple_nvme_suspend(struct device *dev)
+ 		if (ret)
+ 			return ret;
+ 	}
++	apple_nvme_stop_late_cqe_timer(anv);
+ 	/*
+ 	 * Only the NVMe controller was disabled. Its owned RTKit session stays
+ 	 * live, so resume rebuilds queues without clearing CPU_CONTROL.RUN.
+@@ -4184,6 +4343,7 @@ static int apple_nvme_suspend(struct device *dev)
+ 			anv->sleep_failed = false;
+ 			anv->sleep_stop = false;
+ 			WRITE_ONCE(anv->suspended, false);
++			apple_nvme_start_late_cqe_timer(anv);
+ 			nvme_try_sched_reset(&anv->ctrl);
+ 			return -EIO;
+ 		}
+@@ -4191,6 +4351,7 @@ static int apple_nvme_suspend(struct device *dev)
+ 			dev_err(dev, "refusing to sleep: NVMe shutdown notification didn't complete\n");
+ 			anv->sleep_stop = false;
+ 			WRITE_ONCE(anv->suspended, false);
++			apple_nvme_start_late_cqe_timer(anv);
+ 			nvme_try_sched_reset(&anv->ctrl);
+ 			return -EIO;
+ 		}
 diff --git a/fs/btrfs/bio.c b/fs/btrfs/bio.c
-index 00efb318aff8..713c5ad5ff00 100644
+index 00efb318aff8..752fc19ff550 100644
 --- a/fs/btrfs/bio.c
 +++ b/fs/btrfs/bio.c
 @@ -6,6 +6,9 @@
@@ -1742,7 +1852,7 @@ index 00efb318aff8..713c5ad5ff00 100644
  		kvfree(bbio->csum);
  
  	if (fbio)
-@@ -396,6 +471,83 @@ static void simple_end_io_work(struct work_struct *work)
+@@ -396,6 +471,81 @@ static void simple_end_io_work(struct work_struct *work)
  	btrfs_bio_end_io(bbio, bbio->bio.bi_status);
  }
  
@@ -1766,11 +1876,9 @@ index 00efb318aff8..713c5ad5ff00 100644
 +
 +	if (bbio->csum_owner) {
 +		struct btrfs_bio *owner = bbio->csum_owner;
-+		int state;
++		int state = atomic_read_acquire(&owner->csum_state);
 +
-+		while ((state = atomic_read_acquire(&owner->csum_state)) == 0)
-+			cond_resched();
-+		if (unlikely(state < 0))
++		if (unlikely(state <= 0))
 +			return false;
 +		csum_base = owner->csum ? owner->csum + bbio->csum_offset : NULL;
 +	}
@@ -1826,19 +1934,19 @@ index 00efb318aff8..713c5ad5ff00 100644
  static void btrfs_simple_end_io(struct bio *bio)
  {
  	struct btrfs_bio *bbio = btrfs_bio(bio);
-@@ -406,6 +558,29 @@ static void btrfs_simple_end_io(struct bio *bio)
+@@ -406,6 +556,29 @@ static void btrfs_simple_end_io(struct bio *bio)
  
  	if (bio->bi_status)
  		btrfs_log_dev_io_error(bio, dev);
 +	else if (is_data_bbio(bbio)) {
 +		if (bio_op(bio) == REQ_OP_READ &&
-+		    in_task() && !irqs_disabled() &&
++		    in_task() && !in_softirq() && !irqs_disabled() &&
 +		    READ_ONCE(inline_read_endio) &&
 +		    btrfs_try_inline_read_endio(bbio))
 +			return;
 +		if (bio_op(bio) == REQ_OP_WRITE &&
 +		    bbio->sync_direct_write && !bio_is_zone_append(bio)) {
-+			if (in_task() && !irqs_disabled() &&
++			if (in_task() && !in_softirq() && !irqs_disabled() &&
 +			    READ_ONCE(inline_write_endio)) {
 +				btrfs_bio_end_io(bbio, BLK_STS_OK);
 +				return;
@@ -1856,7 +1964,7 @@ index 00efb318aff8..713c5ad5ff00 100644
  
  	INIT_WORK(&bbio->end_io_work, simple_end_io_work);
  	queue_work(btrfs_end_io_wq(fs_info, bio), &bbio->end_io_work);
-@@ -605,6 +780,9 @@ static void btrfs_submit_bio(struct bio *bio, struct btrfs_io_context *bioc,
+@@ -605,6 +778,9 @@ static void btrfs_submit_bio(struct bio *bio, struct btrfs_io_context *bioc,
  
  static int btrfs_bio_csum(struct btrfs_bio *bbio)
  {
@@ -1866,7 +1974,7 @@ index 00efb318aff8..713c5ad5ff00 100644
  	if (bbio->bio.bi_opf & REQ_META)
  		return btree_csum_one_bio(bbio);
  	/*
-@@ -612,8 +790,7 @@ static int btrfs_bio_csum(struct btrfs_bio *bbio)
+@@ -612,8 +788,7 @@ static int btrfs_bio_csum(struct btrfs_bio *bbio)
  	 * (stable writes for buffered I/O, bounce buffers for direct I/O), so
  	 * the checksum can be generated in parallel with the device write.
  	 */
@@ -1876,7 +1984,7 @@ index 00efb318aff8..713c5ad5ff00 100644
  }
  
  /*
-@@ -772,6 +949,17 @@ static u64 btrfs_append_map_length(struct btrfs_bio *bbio, u64 map_length)
+@@ -772,6 +947,17 @@ static u64 btrfs_append_map_length(struct btrfs_bio *bbio, u64 map_length)
  	return map_length;
  }
  
@@ -1894,7 +2002,7 @@ index 00efb318aff8..713c5ad5ff00 100644
  static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
  {
  	struct btrfs_inode *inode = bbio->inode;
-@@ -782,6 +970,7 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
+@@ -782,6 +968,7 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
  	u64 map_length = length;
  	struct btrfs_io_context *bioc = NULL;
  	struct btrfs_io_stripe smap;
@@ -1902,7 +2010,7 @@ index 00efb318aff8..713c5ad5ff00 100644
  	blk_status_t status;
  	int ret;
  
-@@ -812,6 +1001,130 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
+@@ -812,6 +999,130 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
  	map_length = min(map_length, length);
  	if (bbio->can_use_append)
  		map_length = btrfs_append_map_length(bbio, map_length);
@@ -2033,7 +2141,7 @@ index 00efb318aff8..713c5ad5ff00 100644
  
  	if (map_length < length) {
  		struct btrfs_bio *split;
-@@ -826,6 +1139,8 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
+@@ -826,6 +1137,8 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
  		bbio = split;
  		bio = &bbio->bio;
  	}
@@ -2744,7 +2852,7 @@ index 8d5d5ba1e02f..f546bda1834c 100644
  				    u64 file_offset, u64 num_bytes, bool uptodate);
  bool btrfs_dec_test_ordered_pending(struct btrfs_inode *inode,
 diff --git a/fs/btrfs/space-info.c b/fs/btrfs/space-info.c
-index 39a28e1bec8a..1772bfad5f2e 100644
+index 39a28e1bec8a..3b3c8e1bd312 100644
 --- a/fs/btrfs/space-info.c
 +++ b/fs/btrfs/space-info.c
 @@ -2,6 +2,7 @@
@@ -2778,7 +2886,17 @@ index 39a28e1bec8a..1772bfad5f2e 100644
  /*
   * HOW DOES SPACE RESERVATION WORK
   *
-@@ -503,10 +520,18 @@ static u64 calc_available_free_space(const struct btrfs_space_info *space_info,
+@@ -450,7 +467,8 @@ static u64 calc_effective_data_chunk_size(const struct btrfs_fs_info *fs_info)
+ }
+ 
+ static u64 calc_available_free_space(const struct btrfs_space_info *space_info,
+-				     enum btrfs_reserve_flush_enum flush)
++				     enum btrfs_reserve_flush_enum flush,
++				     bool allow_wide_overcommit)
+ {
+ 	struct btrfs_fs_info *fs_info = space_info->fs_info;
+ 	bool has_per_profile;
+@@ -503,10 +521,24 @@ static u64 calc_available_free_space(const struct btrfs_space_info *space_info,
  	 * 1/2th of the space. If we can flush, don't let us overcommit
  	 * too much, let it overcommit up to 1/64th of the space.
  	 */
@@ -2786,21 +2904,54 @@ index 39a28e1bec8a..1772bfad5f2e 100644
 -		avail >>= 6;
 -	else
 +	if (flush == BTRFS_RESERVE_FLUSH_ALL || flush == BTRFS_RESERVE_FLUSH_ALL_STEAL) {
-+		unsigned int shift = clamp_t(unsigned int,
-+					     READ_ONCE(meta_overcommit_shift), 1U, 6U);
-+		u64 max_oc = (u64)READ_ONCE(meta_overcommit_max_mb) * SZ_1M;
 +		u64 stock = avail >> 6;
 +
-+		avail >>= shift;
-+		if (max_oc && avail > max(stock, max_oc))
-+			avail = max(stock, max_oc);
++		if (allow_wide_overcommit) {
++			unsigned int shift = clamp_t(unsigned int,
++						     READ_ONCE(meta_overcommit_shift),
++						     1U, 6U);
++			u64 max_oc = (u64)READ_ONCE(meta_overcommit_max_mb) * SZ_1M;
++
++			avail >>= shift;
++			if (max_oc && avail > max(stock, max_oc))
++				avail = max(stock, max_oc);
++		} else {
++			avail = stock;
++		}
 +	} else {
  		avail >>= 1;
 +	}
  
  	/*
  	 * On the zoned mode, we always allocate one zone as one chunk.
-@@ -1243,8 +1268,17 @@ static void do_async_reclaim_metadata_space(struct btrfs_space_info *space_info)
+@@ -525,7 +557,7 @@ static inline bool check_can_overcommit(const struct btrfs_space_info *space_inf
+ 					u64 space_info_used_bytes, u64 bytes,
+ 					enum btrfs_reserve_flush_enum flush)
+ {
+-	const u64 avail = calc_available_free_space(space_info, flush);
++	const u64 avail = calc_available_free_space(space_info, flush, true);
+ 
+ 	return (space_info_used_bytes + bytes < space_info->total_bytes + avail);
+ }
+@@ -967,7 +999,7 @@ static u64 btrfs_calc_reclaim_metadata_size(const struct btrfs_space_info *space
+ 
+ 	lockdep_assert_held(&space_info->lock);
+ 
+-	avail = calc_available_free_space(space_info, BTRFS_RESERVE_FLUSH_ALL);
++	avail = calc_available_free_space(space_info, BTRFS_RESERVE_FLUSH_ALL, true);
+ 	used = btrfs_space_info_used(space_info, true);
+ 
+ 	/*
+@@ -1049,7 +1081,7 @@ static bool need_preemptive_reclaim(const struct btrfs_space_info *space_info)
+ 	 * much delalloc we need for the background flusher to kick in.
+ 	 */
+ 
+-	thresh = calc_available_free_space(space_info, BTRFS_RESERVE_FLUSH_ALL);
++	thresh = calc_available_free_space(space_info, BTRFS_RESERVE_FLUSH_ALL, false);
+ 	used = space_info->bytes_used + space_info->bytes_reserved +
+ 	       space_info->bytes_readonly + global_rsv_size;
+ 	if (used < space_info->total_bytes)
+@@ -1243,8 +1275,17 @@ static void do_async_reclaim_metadata_space(struct btrfs_space_info *space_info)
  		 * commit the transaction.  If nothing has changed the next go
  		 * around then we can force a chunk allocation.
  		 */
