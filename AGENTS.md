@@ -139,9 +139,9 @@ row below. A task whose fix lives only on the Mac isn't done.
   vs `8087` Thunderbolt / `usb4`), checks `acio`/`thunderbolt-apple-nhi` on-demand domains, checks
   external `DP-*`/`HDMI-A-*` connectors (flagging unlit displays and DP-alt-without-HPD dark
   screens, plus Dell WD19 MST single-stream limits), probes `appledrm` (`.ko`/`.zst`/`.xz`/`.gz`)
-  for `dcp_typec_probe_dropped` (`aurora-silicon/linux#4516` post-`v272-28` dock fix batch), checks
+  for `dcp_typec_probe_dropped` (`aurora-silicon/linux#4516` in `appledrm`), checks
   `rtl_nic/rtl8153b-2.fw` (`core/linux-firmware-realtek`) for `r8152` dock Ethernet, and runs a
-  count-only kernel boot-log signature scan (`--require-all-ports`, `--require-dock-fixes`,
+  count-only ordered kernel boot-log signature scan (`--require-all-ports`, `--require-dock-fixes`,
   `--require-realtek-fw`, `--require-dock-display`). Offline tests:
   `tools/tests/j714s-usbc-dock-check-test.sh`.
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay

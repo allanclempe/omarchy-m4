@@ -175,11 +175,11 @@ resolved_module=$module_file
 module_builtin=0
 if [[ -z $resolved_module ]]; then
   if command -v "$modinfo_cmd" >/dev/null 2>&1; then
-    mod_out=$("$modinfo_cmd" -k "$uname_r" -n appledrm 2>/dev/null || "$modinfo_cmd" -n appledrm 2>/dev/null || true)
+    mod_out=$("$modinfo_cmd" -k "$uname_r" -n appledrm 2>/dev/null || true)
     mod_out=${mod_out%%$'\n'*}
     if [[ $mod_out == "(builtin)" ]]; then
       module_builtin=1
-    elif [[ -n $mod_out && -r $mod_out ]]; then
+    elif [[ -n $mod_out ]]; then
       resolved_module=$mod_out
     fi
   fi
@@ -253,10 +253,10 @@ print(f"{int(has_probe)} {int(has_disconn)} {len(data)}")
           module_probe_detail="empty payload from ${resolved_module##*/}"
         elif ((has_probe)); then
           module_probe_status="present"
-          module_probe_detail="dcp_typec_probe_dropped present in ${resolved_module##*/} (carries post-v272-28 #4516/#2835/#3908/#4264 dock fix batch)"
+          module_probe_detail="dcp_typec_probe_dropped present in ${resolved_module##*/} (aurora-silicon/linux#4516 present in appledrm)"
         elif ((has_disconn)); then
           module_probe_status="absent"
-          module_probe_detail="dcp_typec_probe_dropped absent in ${resolved_module##*/} (predates 2026-12-05 dock fix batch: #2835/#3908/#3360/#4343/#4264/#4516/#4568)"
+          module_probe_detail="dcp_typec_probe_dropped absent in ${resolved_module##*/} (appledrm predates aurora-silicon/linux#4516; v272-28-era kernels also lack #2835/#3908/#3360/#4343/#4264/#4568)"
         else
           module_probe_status="absent"
           module_probe_detail="dcp_typec_probe_dropped absent in ${resolved_module##*/} (unrecognized or pre-v272 appledrm)"
@@ -398,10 +398,45 @@ for pat in (
             "is_magsafe": is_magsafe,
         })
 
-atc0_handoff = os.path.isdir(os.path.join(dt_dir, "firmware", "atc0-handoff"))
+atc0_handoff_dir = os.path.join(dt_dir, "firmware", "atc0-handoff")
+atc0_handoff_present = os.path.isdir(atc0_handoff_dir) and dt_status(atc0_handoff_dir) == "okay"
 disabled_usbc_dt = [n for n in dt_pd_nodes if (not n["is_magsafe"]) and n["status"] != "okay"]
 enabled_usbc_dt = [n for n in dt_pd_nodes if (not n["is_magsafe"]) and n["status"] == "okay"]
-magsafe_dt = [n for n in dt_pd_nodes if n["is_magsafe"] and n["status"] == "okay"]
+
+# If /firmware/atc0-handoff is okay, verify whether its apple,devices phandle
+# targets (or DT usb-pd nodes) are actually disabled so an aura#278-enabled DTB
+# with all targets okay is not falsely flagged.
+atc0_handoff_disabling = False
+if atc0_handoff_present:
+    dev_prop = os.path.join(atc0_handoff_dir, "apple,devices")
+    if os.path.isfile(dev_prop):
+        try:
+            raw_ph = open(dev_prop, "rb").read()
+            phandles = {
+                int.from_bytes(raw_ph[i:i + 4], "big")
+                for i in range(0, len(raw_ph) - (len(raw_ph) % 4), 4)
+            }
+        except OSError:
+            phandles = set()
+        if phandles:
+            ph_map = {}
+            for root_p, _, files in os.walk(dt_dir):
+                if "phandle" in files:
+                    try:
+                        raw_p = open(os.path.join(root_p, "phandle"), "rb").read()
+                        if len(raw_p) == 4:
+                            ph_map[int.from_bytes(raw_p, "big")] = root_p
+                    except OSError:
+                        pass
+            for ph in phandles:
+                target = ph_map.get(ph)
+                if target and dt_status(target) != "okay":
+                    atc0_handoff_disabling = True
+                    break
+        else:
+            atc0_handoff_disabling = bool(disabled_usbc_dt)
+    else:
+        atc0_handoff_disabling = bool(disabled_usbc_dt)
 
 # Check m1n1 bootloader binary for aura#574 and display route writer if readable
 m1n1_notes = []
@@ -501,7 +536,7 @@ if sys_magsafe_ports:
 if disabled_usbc_dt:
     dis_labels = ",".join(n["label"] or os.path.basename(n["path"]) for n in disabled_usbc_dt)
     port_parts.append(f"{len(disabled_usbc_dt)} disabled USB-C in DT ({dis_labels})")
-if atc0_handoff:
+if atc0_handoff_disabling:
     port_parts.append("/firmware/atc0-handoff active")
 if m1n1_notes:
     port_parts.append("; ".join(m1n1_notes))
@@ -522,14 +557,26 @@ for p in sys_usbc_ports:
             f"{p['name']}{lbl}: partner {vp}{dock_tag} data={p['data'] or '?'} power={p['power'] or '?'}{mode_s}"
         )
 
+missing_probed_usbc = bool(enabled_usbc_dt) and len(sys_usbc_ports) < len(enabled_usbc_dt)
 if not sys_usbc_ports:
     emit("typec_ports", "FAIL", "no enabled USB-C ports in /sys/class/typec; " + "; ".join(port_parts))
-elif disabled_usbc_dt or atc0_handoff:
+elif disabled_usbc_dt or atc0_handoff_disabling or missing_probed_usbc:
     st = "FAIL" if req_all_ports else "WARN"
-    extra = " (Left-back ATC0 port disabled: power only, no USB/DisplayPort)"
-    if sys_magsafe_ports:
-        extra += "; note: MagSafe 3 power-only port is counted by omarchy-m-test ports.usb-c"
-    emit("typec_ports", st, "; ".join(port_parts) + extra)
+    extras = []
+    if disabled_usbc_dt or atc0_handoff_disabling:
+        dis_desc = ",".join(n["label"] or os.path.basename(n["path"]) for n in disabled_usbc_dt)
+        if atc0_handoff_disabling:
+            target_desc = f"{dis_desc} / ATC0" if dis_desc else "ATC0"
+            extras.append(f"disabled port(s) {target_desc}: power only, no USB/DisplayPort")
+        else:
+            extras.append(f"disabled USB-C port(s) {dis_desc}: no USB/DisplayPort")
+    if missing_probed_usbc:
+        extras.append(
+            f"only {len(sys_usbc_ports)} of {len(enabled_usbc_dt)} enabled DT USB-C controller(s) registered in /sys/class/typec"
+        )
+    if sys_magsafe_ports and (disabled_usbc_dt or atc0_handoff_disabling):
+        extras.append("note: MagSafe 3 power-only port is counted by omarchy-m-test ports.usb-c")
+    emit("typec_ports", st, "; ".join(port_parts) + " (" + "; ".join(extras) + ")")
 else:
     emit("typec_ports", "PASS", "; ".join(port_parts))
 
@@ -567,7 +614,11 @@ if tb_has_bus:
             tb_linked += 1
 
 if not tb_has_bus:
-    emit("usb4_thunderbolt", "FAIL", "no /sys/bus/thunderbolt/devices bus in running kernel")
+    if tbt_usb4_partners:
+        names = ",".join(p["name"] for p in tbt_usb4_partners)
+        emit("usb4_thunderbolt", "FAIL", f"Thunderbolt/USB4 partner attached on {names} but no /sys/bus/thunderbolt/devices bus in running kernel")
+    else:
+        emit("usb4_thunderbolt", "WARN", f"no /sys/bus/thunderbolt/devices bus registered (module not loaded or CONFIG_USB4 disabled; acio bound={len(acio_bound)}, DT okay={acio_ok}/disabled={acio_dis})")
 elif tbt_usb4_partners and not tb_domains:
     names = ",".join(p["name"] for p in tbt_usb4_partners)
     emit(
@@ -576,21 +627,30 @@ elif tbt_usb4_partners and not tb_domains:
         f"Thunderbolt/USB4 partner attached on {names} but 0 domains registered (acio bound={len(acio_bound)}, DT okay={acio_ok}/disabled={acio_dis})",
     )
 elif tb_domains:
+    st = "WARN" if (acio_ok > 0 and len(acio_bound) < acio_ok) else "PASS"
+    unbound_note = f"; warning: only {len(acio_bound)} of {acio_ok} enabled DT acio controller(s) bound" if st == "WARN" else ""
     emit(
         "usb4_thunderbolt",
-        "PASS",
-        f"{len(tb_domains)} Thunderbolt/USB4 domain(s), {tb_linked} linked device(s), acio bound={len(acio_bound)} (DT okay={acio_ok}/disabled={acio_dis})",
+        st,
+        f"{len(tb_domains)} Thunderbolt/USB4 domain(s), {tb_linked} linked device(s), acio bound={len(acio_bound)} (DT okay={acio_ok}/disabled={acio_dis}){unbound_note}",
     )
 else:
     if dp_alt_partners:
         reason = "attached partner is DP Alt Mode only (no svid=8087 / usb4); on-demand thunderbolt-apple-nhi idle by design"
     else:
         reason = "no Thunderbolt/USB4 partner attached; on-demand thunderbolt-apple-nhi idle by design"
-    emit(
-        "usb4_thunderbolt",
-        "PASS",
-        f"0 domains ({reason}); acio bound={len(acio_bound)} (DT okay={acio_ok}/disabled={acio_dis})",
-    )
+    if acio_ok > 0 and len(acio_bound) < acio_ok:
+        emit(
+            "usb4_thunderbolt",
+            "WARN",
+            f"0 domains ({reason}); only {len(acio_bound)} of {acio_ok} enabled DT acio controller(s) bound (DT okay={acio_ok}/disabled={acio_dis})",
+        )
+    else:
+        emit(
+            "usb4_thunderbolt",
+            "PASS",
+            f"0 domains ({reason}); acio bound={len(acio_bound)} (DT okay={acio_ok}/disabled={acio_dis})",
+        )
 
 
 # 4. External DCP / DisplayPort connectors & USB dock inventory (VID/PID only)
@@ -652,7 +712,8 @@ if has_dell_mst:
 if not usbc_conns:
     emit("external_displays", "FAIL", "no USB-C DP/USB DRM connectors exposed by appledrm")
 elif unlit_usbc:
-    emit("external_displays", "FAIL", "connected USB-C display not enabled: " + "; ".join(disp_parts))
+    st = "FAIL" if req_dock_display else "WARN"
+    emit("external_displays", st, "connected USB-C display not enabled: " + "; ".join(disp_parts))
 elif dp_alt_partners and not connected_usbc:
     st = "FAIL" if req_dock_display else "WARN"
     emit(
@@ -676,7 +737,7 @@ elif mod_status in ("absent", "missing", "unreadable", "no-decompressor", "corru
     st = "FAIL" if req_dock_fixes else "WARN"
     extra = ""
     if mod_status == "absent" and mem_sleep_active == "s2idle":
-        extra = "; mem_sleep=s2idle amplifies missing #4264 (SSPS across s2idle)"
+        extra = "; mem_sleep=s2idle (ensure kernel also carries #4264 SSPS across s2idle in tipd)"
     emit("kernel_dock_fixes", st, mod_detail + extra)
 else:
     emit("kernel_dock_fixes", "WARN", f"unknown module status: {mod_status}")
@@ -719,14 +780,15 @@ else:
     if shutil.which(journalctl_cmd):
         try:
             proc = subprocess.run(
-                [journalctl_cmd, "-b", "-k", "--no-pager"],
+                [journalctl_cmd, "-q", "-b", "-k", "--no-pager"],
                 capture_output=True,
                 text=True,
                 errors="replace",
                 timeout=15,
                 check=False,
             )
-            if proc.returncode == 0 and proc.stdout:
+            cleaned = (proc.stdout or "").strip()
+            if proc.returncode == 0 and cleaned and cleaned != "-- No entries --":
                 j_text = proc.stdout
                 j_source = "journalctl"
         except (OSError, subprocess.TimeoutExpired):
@@ -742,6 +804,31 @@ else:
     c_hpd_assert = len(re.findall(r"plug_gated: display HPD asserted", j_text))
     c_afk_nomatch = len(re.findall(r"unable to match service AppleDCPDPTXController", j_text))
 
+    # Track allocated Type-C DPTX PHY -> plug_gated: display HPD asserted in line
+    # order per apple-dcp instance so mid-boot dark attaches (alloc -> HPD -> alloc
+    # with no second HPD, as in Boot -4 after s2idle) are caught alongside cold-boot
+    # dark screens.
+    pending_dcp = {}
+    unanswered_alloc = 0
+    saw_dcp_prefix = False
+    for line in j_text.splitlines():
+        m_alloc = re.search(r"apple-dcp\s+([0-9a-fA-F]+\.dcp):.*allocated Type-C DPTX PHY \d+", line)
+        m_hpd = re.search(r"apple-dcp\s+([0-9a-fA-F]+\.dcp):.*plug_gated: display HPD asserted", line)
+        if m_alloc:
+            saw_dcp_prefix = True
+            dev = m_alloc.group(1)
+            if pending_dcp.get(dev):
+                unanswered_alloc += 1
+            pending_dcp[dev] = True
+        elif m_hpd:
+            saw_dcp_prefix = True
+            dev = m_hpd.group(1)
+            pending_dcp[dev] = False
+    if saw_dcp_prefix:
+        unanswered_alloc += sum(1 for v in pending_dcp.values() if v)
+    elif c_alloc_phy > c_hpd_assert:
+        unanswered_alloc = c_alloc_phy - c_hpd_assert
+
     j_parts = [
         f"source={j_source}",
         f"route@2-skipped={c_route2_skip}",
@@ -749,12 +836,12 @@ else:
         f"rtl8153b-fw-err={c_rtl_fail}",
         f"dptx-phy-alloc={c_alloc_phy}",
         f"hpd-asserted={c_hpd_assert}",
+        f"unanswered-dptx-alloc={unanswered_alloc}",
         f"afk-dptx-nomatch={c_afk_nomatch}",
     ]
-    dark_boot = c_alloc_phy > 0 and c_hpd_assert == 0
-    if dark_boot:
-        j_parts.append("allocated DPTX PHY with 0 HPD assertions (dark-screen signature)")
-    if c_logic_err > 0 or c_rtl_fail > 0 or dark_boot or c_afk_nomatch > 0:
+    if unanswered_alloc > 0:
+        j_parts.append(f"{unanswered_alloc} DPTX PHY allocation(s) without subsequent HPD assertion (dark-screen signature)")
+    if c_logic_err > 0 or c_rtl_fail > 0 or unanswered_alloc > 0 or c_afk_nomatch > 0:
         emit("journal_health", "WARN", ", ".join(j_parts))
     else:
         emit("journal_health", "PASS", ", ".join(j_parts))
