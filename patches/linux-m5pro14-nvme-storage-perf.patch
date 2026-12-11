@@ -1,0 +1,3577 @@
+diff --git a/arch/arm64/crypto/aes-glue.c b/arch/arm64/crypto/aes-glue.c
+index 85497cfe76d8..76654e78d591 100644
+--- a/arch/arm64/crypto/aes-glue.c
++++ b/arch/arm64/crypto/aes-glue.c
+@@ -596,6 +596,143 @@ static int __maybe_unused xts_decrypt(struct skcipher_request *req)
+ 	return skcipher_walk_done(&walk, 0);
+ }
+ 
++#ifdef USE_V8_CRYPTO_EXTENSIONS
++static void arm64_ce_aes_xts_plain64_run(const u32 *rk1, const u32 *rk2,
++					 int rounds, u8 *dst, const u8 *src,
++					 unsigned int nbytes,
++					 unsigned int sector_size,
++					 u64 *iv_sector, u64 iv_step,
++					 bool encrypt, u8 *tweaks)
++{
++	if (likely(sector_size && (sector_size & 127) == 0)) {
++		while (nbytes >= sector_size) {
++			unsigned int batch = min(nbytes / sector_size, 32U);
++			unsigned int bytes = batch * sector_size;
++			unsigned int i;
++
++			for (i = 0; i < batch; i++) {
++				*(__le64 *)&tweaks[i * AES_BLOCK_SIZE] =
++					cpu_to_le64(*iv_sector);
++				*(__le64 *)&tweaks[i * AES_BLOCK_SIZE + 8] = 0;
++				*iv_sector += iv_step;
++			}
++			ce_aes_ecb_encrypt(tweaks, tweaks, rk2, rounds, batch);
++			if (encrypt)
++				ce_aes_xts_encrypt_pretw(dst, src, rk1, rounds,
++							 sector_size, tweaks,
++							 batch);
++			else
++				ce_aes_xts_decrypt_pretw(dst, src, rk1, rounds,
++							 sector_size, tweaks,
++							 batch);
++			dst += bytes;
++			src += bytes;
++			nbytes -= bytes;
++		}
++		return;
++	}
++
++	while (nbytes >= sector_size) {
++		*(__le64 *)tweaks = cpu_to_le64(*iv_sector);
++		*(__le64 *)(tweaks + 8) = 0;
++		if (encrypt)
++			ce_aes_xts_encrypt(dst, src, rk1, rounds,
++					   sector_size, rk2, tweaks, 1);
++		else
++			ce_aes_xts_decrypt(dst, src, rk1, rounds,
++					   sector_size, rk2, tweaks, 1);
++		dst += sector_size;
++		src += sector_size;
++		nbytes -= sector_size;
++		*iv_sector += iv_step;
++	}
++}
++
++void arm64_ce_aes_xts_plain64_crypt(struct crypto_skcipher *tfm,
++				    u8 *dst, const u8 *src,
++				    unsigned int nbytes,
++				    unsigned int sector_size,
++				    u64 iv_sector, u64 iv_step, bool encrypt)
++{
++	struct crypto_aes_xts_ctx *ctx = crypto_skcipher_ctx(tfm);
++	int rounds = 6 + ctx->key1.key_length / 4;
++	const u32 *rk1 = encrypt ? ctx->key1.key_enc : ctx->key1.key_dec;
++	const u32 *rk2 = ctx->key2.key_enc;
++	u8 tweaks[32 * AES_BLOCK_SIZE];
++
++	scoped_ksimd()
++		arm64_ce_aes_xts_plain64_run(rk1, rk2, rounds, dst, src,
++					     nbytes, sector_size, &iv_sector,
++					     iv_step, encrypt, tweaks);
++}
++EXPORT_SYMBOL_GPL(arm64_ce_aes_xts_plain64_crypt);
++
++void arm64_ce_aes_xts_plain64_crypt_segs(struct crypto_skcipher *tfm,
++					 const struct arm64_xts_seg *segs,
++					 unsigned int nr_segs,
++					 unsigned int sector_size,
++					 u64 iv_sector, u64 iv_step,
++					 bool encrypt)
++{
++	struct crypto_aes_xts_ctx *ctx = crypto_skcipher_ctx(tfm);
++	int rounds = 6 + ctx->key1.key_length / 4;
++	const u32 *rk1 = encrypt ? ctx->key1.key_enc : ctx->key1.key_dec;
++	const u32 *rk2 = ctx->key2.key_enc;
++	u8 tweaks[64 * AES_BLOCK_SIZE];
++	unsigned int s;
++
++	scoped_ksimd() {
++		if (likely(sector_size && (sector_size & 127) == 0)) {
++			unsigned int total_sectors = 0;
++
++			for (s = 0; s < nr_segs; s++)
++				total_sectors += segs[s].len / sector_size;
++
++			if (likely(total_sectors && total_sectors <= 64)) {
++				unsigned int i, off = 0;
++
++				for (i = 0; i < total_sectors; i++) {
++					*(__le64 *)&tweaks[i * AES_BLOCK_SIZE] =
++						cpu_to_le64(iv_sector);
++					*(__le64 *)&tweaks[i * AES_BLOCK_SIZE + 8] = 0;
++					iv_sector += iv_step;
++				}
++				ce_aes_ecb_encrypt(tweaks, tweaks, rk2, rounds,
++						   total_sectors);
++				for (s = 0; s < nr_segs; s++) {
++					unsigned int n = segs[s].len / sector_size;
++
++					if (!n)
++						continue;
++					if (encrypt)
++						ce_aes_xts_encrypt_pretw(
++							segs[s].dst, segs[s].src,
++							rk1, rounds, sector_size,
++							&tweaks[off * AES_BLOCK_SIZE],
++							n);
++					else
++						ce_aes_xts_decrypt_pretw(
++							segs[s].dst, segs[s].src,
++							rk1, rounds, sector_size,
++							&tweaks[off * AES_BLOCK_SIZE],
++							n);
++					off += n;
++				}
++				return;
++			}
++		}
++
++		for (s = 0; s < nr_segs; s++)
++			arm64_ce_aes_xts_plain64_run(rk1, rk2, rounds,
++						     segs[s].dst, segs[s].src,
++						     segs[s].len, sector_size,
++						     &iv_sector, iv_step,
++						     encrypt, tweaks);
++	}
++}
++EXPORT_SYMBOL_GPL(arm64_ce_aes_xts_plain64_crypt_segs);
++#endif
++
+ static struct skcipher_alg aes_algs[] = { {
+ #if defined(USE_V8_CRYPTO_EXTENSIONS) || !IS_ENABLED(CONFIG_CRYPTO_AES_ARM64_BS)
+ 	.base = {
+diff --git a/block/blk-core.c b/block/blk-core.c
+index 196bccf27f58..183f4e50f398 100644
+--- a/block/blk-core.c
++++ b/block/blk-core.c
+@@ -40,6 +40,7 @@
+ #include <linux/part_stat.h>
+ #include <linux/sched/sysctl.h>
+ #include <linux/blk-crypto.h>
++#include <linux/blk-bdev-poll.h>
+ 
+ #define CREATE_TRACE_POINTS
+ #include <trace/events/block.h>
+@@ -1021,6 +1022,261 @@ int bio_poll(struct bio *bio, struct io_comp_batch *iob, unsigned int flags)
+ }
+ EXPORT_SYMBOL_GPL(bio_poll);
+ 
++static const struct blk_dm_poller_ops *blk_dm_poller;
++static void (*blk_crypt_poll_flush_fn)(bool inline_now);
++static DEFINE_PER_CPU(unsigned int, blk_bdev_poll_depth);
++static DEFINE_PER_CPU(struct task_struct *, blk_crypt_inline_write_task);
++
++void blk_register_dm_poller(const struct blk_dm_poller_ops *ops)
++{
++	WRITE_ONCE(blk_dm_poller, ops);
++}
++EXPORT_SYMBOL_GPL(blk_register_dm_poller);
++
++void blk_unregister_dm_poller(const struct blk_dm_poller_ops *ops)
++{
++	if (READ_ONCE(blk_dm_poller) == ops)
++		WRITE_ONCE(blk_dm_poller, NULL);
++}
++EXPORT_SYMBOL_GPL(blk_unregister_dm_poller);
++
++void blk_register_crypt_poll_flush(void (*fn)(bool inline_now))
++{
++	WRITE_ONCE(blk_crypt_poll_flush_fn, fn);
++}
++EXPORT_SYMBOL_GPL(blk_register_crypt_poll_flush);
++
++void blk_unregister_crypt_poll_flush(void (*fn)(bool inline_now))
++{
++	if (READ_ONCE(blk_crypt_poll_flush_fn) == fn)
++		WRITE_ONCE(blk_crypt_poll_flush_fn, NULL);
++}
++EXPORT_SYMBOL_GPL(blk_unregister_crypt_poll_flush);
++
++bool blk_in_bdev_poll(void)
++{
++	return in_task() && !irqs_disabled() &&
++	       raw_cpu_read(blk_bdev_poll_depth) > 0;
++}
++EXPORT_SYMBOL_GPL(blk_in_bdev_poll);
++
++void blk_crypt_inline_write_begin(void)
++{
++	migrate_disable();
++	raw_cpu_write(blk_crypt_inline_write_task, current);
++}
++EXPORT_SYMBOL_GPL(blk_crypt_inline_write_begin);
++
++void blk_crypt_inline_write_end(void)
++{
++	if (raw_cpu_read(blk_crypt_inline_write_task) == current)
++		raw_cpu_write(blk_crypt_inline_write_task, NULL);
++	migrate_enable();
++}
++EXPORT_SYMBOL_GPL(blk_crypt_inline_write_end);
++
++bool blk_crypt_should_inline_write(void)
++{
++	bool ret;
++
++	migrate_disable();
++	ret = raw_cpu_read(blk_crypt_inline_write_task) == current;
++	migrate_enable();
++	return ret;
++}
++EXPORT_SYMBOL_GPL(blk_crypt_should_inline_write);
++
++static bool blk_mq_poll_has_inflight(struct request_queue *q)
++{
++	struct blk_mq_tag_set *set = q->tag_set;
++	unsigned int i;
++
++	if (blk_mq_is_shared_tags(set->flags))
++		return set->shared_tags &&
++		       sbitmap_any_bit_set(&set->shared_tags->bitmap_tags.sb);
++
++	for (i = 0; i < q->nr_hw_queues; i++) {
++		struct blk_mq_hw_ctx *hctx = q->queue_hw_ctx[i];
++
++		if (hctx && hctx->tags &&
++		    sbitmap_any_bit_set(&hctx->tags->bitmap_tags.sb))
++			return true;
++	}
++	return false;
++}
++
++bool blk_bdev_can_poll_direct(struct block_device *bdev)
++{
++	struct request_queue *q;
++
++	if (!bdev)
++		return false;
++	q = bdev_get_queue(bdev);
++	if (!q)
++		return false;
++	if (queue_is_mq(q))
++		return q->tag_set &&
++		       q->tag_set->nr_maps > HCTX_TYPE_POLL &&
++		       q->tag_set->map[HCTX_TYPE_POLL].nr_queues > 0 &&
++		       q->mq_ops && q->mq_ops->poll;
++	else {
++		const struct blk_dm_poller_ops *ops = READ_ONCE(blk_dm_poller);
++
++		return ops && ops->can_poll && ops->can_poll(bdev);
++	}
++}
++EXPORT_SYMBOL_GPL(blk_bdev_can_poll_direct);
++
++static int __blk_bdev_poll_once(struct block_device *bdev)
++{
++	struct request_queue *q;
++	int ret = 0;
++
++	if (!bdev)
++		return 0;
++	q = bdev_get_queue(bdev);
++	if (!q)
++		return 0;
++	if (queue_is_mq(q)) {
++		struct blk_mq_tag_set *set = q->tag_set;
++		DEFINE_IO_COMP_BATCH(iob);
++		unsigned int qoff, nq, i;
++
++		if (!set || set->nr_maps <= HCTX_TYPE_POLL ||
++		    !q->mq_ops || !q->mq_ops->poll)
++			return 0;
++		nq = set->map[HCTX_TYPE_POLL].nr_queues;
++		if (!nq)
++			return 0;
++		if (!percpu_ref_tryget(&q->q_usage_counter))
++			return 0;
++		qoff = set->map[HCTX_TYPE_POLL].queue_offset;
++		for (i = 0; i < nq && (qoff + i) < q->nr_hw_queues; i++) {
++			struct blk_mq_hw_ctx *hctx = q->queue_hw_ctx[qoff + i];
++
++			if (hctx)
++				ret += q->mq_ops->poll(hctx, &iob);
++		}
++		if (!rq_list_empty(&iob.req_list))
++			iob.complete(&iob);
++		blk_queue_exit(q);
++		return ret;
++	} else {
++		const struct blk_dm_poller_ops *ops = READ_ONCE(blk_dm_poller);
++
++		if (ops && ops->poll_once)
++			return ops->poll_once(bdev);
++	}
++	return 0;
++}
++
++int blk_bdev_poll_once(struct block_device *bdev)
++{
++	unsigned int depth;
++	int ret;
++
++	migrate_disable();
++	depth = raw_cpu_inc_return(blk_bdev_poll_depth);
++	ret = __blk_bdev_poll_once(bdev);
++	raw_cpu_dec(blk_bdev_poll_depth);
++	if (depth == 1 && ret > 0) {
++		void (*flush)(bool inline_now) = READ_ONCE(blk_crypt_poll_flush_fn);
++
++		if (flush)
++			flush(true);
++	}
++	migrate_enable();
++	return ret;
++}
++EXPORT_SYMBOL_GPL(blk_bdev_poll_once);
++
++void blk_bdev_poll_wait(struct block_device *bdev,
++			struct task_struct *const *waiter,
++			ktime_t deadline)
++{
++	struct request_queue *q;
++	unsigned int spins = 0;
++
++	if (!bdev)
++		return;
++	q = bdev_get_queue(bdev);
++	if (!q)
++		return;
++
++	if (!queue_is_mq(q)) {
++		const struct blk_dm_poller_ops *ops = READ_ONCE(blk_dm_poller);
++
++		if (ops && ops->poll_wait) {
++			ops->poll_wait(bdev, waiter, deadline);
++			return;
++		}
++		while (READ_ONCE(*waiter) && !need_resched()) {
++			if (!blk_bdev_poll_once(bdev)) {
++				cpu_relax();
++				if ((++spins & 15) == 0 &&
++				    !ktime_before(ktime_get(), deadline))
++					break;
++			} else {
++				spins = 0;
++			}
++		}
++		return;
++	}
++
++	{
++		struct blk_mq_tag_set *set = q->tag_set;
++		unsigned int qoff, nq, i;
++
++		if (!set || set->nr_maps <= HCTX_TYPE_POLL ||
++		    !q->mq_ops || !q->mq_ops->poll)
++			return;
++		nq = set->map[HCTX_TYPE_POLL].nr_queues;
++		if (!nq)
++			return;
++		if (!percpu_ref_tryget(&q->q_usage_counter))
++			return;
++
++		qoff = set->map[HCTX_TYPE_POLL].queue_offset;
++		migrate_disable();
++		while (READ_ONCE(*waiter) && !need_resched()) {
++			DEFINE_IO_COMP_BATCH(iob);
++			int found = 0;
++
++			for (i = 0; i < nq && (qoff + i) < q->nr_hw_queues; i++) {
++				struct blk_mq_hw_ctx *hctx = q->queue_hw_ctx[qoff + i];
++
++				if (hctx)
++					found += q->mq_ops->poll(hctx, &iob);
++			}
++			if (found) {
++				if (!rq_list_empty(&iob.req_list)) {
++					unsigned int depth =
++						raw_cpu_inc_return(blk_bdev_poll_depth);
++
++					iob.complete(&iob);
++					raw_cpu_dec(blk_bdev_poll_depth);
++					if (depth == 1) {
++						void (*flush)(bool inline_now) =
++							READ_ONCE(blk_crypt_poll_flush_fn);
++
++						if (flush)
++							flush(!blk_mq_poll_has_inflight(q));
++					}
++				}
++				spins = 0;
++			} else {
++				cpu_relax();
++				if ((++spins & 31) == 0 &&
++				    !ktime_before(ktime_get(), deadline))
++					break;
++			}
++		}
++		migrate_enable();
++		blk_queue_exit(q);
++	}
++}
++EXPORT_SYMBOL_GPL(blk_bdev_poll_wait);
++
+ /*
+  * Helper to implement file_operations.iopoll.  Requires the bio to be stored
+  * in iocb->private, and cleared before freeing the bio.
+diff --git a/drivers/md/dm-crypt.c b/drivers/md/dm-crypt.c
+index d22ec336fab8..cd1524438fd0 100644
+--- a/drivers/md/dm-crypt.c
++++ b/drivers/md/dm-crypt.c
+@@ -8,8 +8,11 @@
+  * This file is released under the GPL.
+  */
+ 
++#include <linux/arch_topology.h>
++#include <linux/blk-bdev-poll.h>
+ #include <linux/completion.h>
+ #include <linux/err.h>
++#include <linux/highmem.h>
+ #include <linux/module.h>
+ #include <linux/hex.h>
+ #include <linux/init.h>
+@@ -28,6 +31,8 @@
+ #include <linux/backing-dev.h>
+ #include <linux/atomic.h>
+ #include <linux/scatterlist.h>
++#include <linux/sched/topology.h>
++#include <uapi/linux/sched/types.h>
+ #include <linux/rbtree.h>
+ #include <linux/ctype.h>
+ #include <asm/page.h>
+@@ -83,7 +88,11 @@ struct dm_crypt_io {
+ 	u8 *integrity_metadata;
+ 	bool integrity_metadata_from_pool:1;
+ 
+-	struct work_struct work;
++	union {
++		struct work_struct work;
++		struct kthread_work kwork;
++	};
++	struct kcryptd_pcore_worker *pcore_worker;
+ 
+ 	struct convert_context ctx;
+ 
+@@ -153,6 +162,13 @@ enum cipher_flags {
+ 	CRYPT_KEY_MAC_SIZE_SET,		/* The integrity_key_size option was used */
+ };
+ 
++struct kcryptd_pcore_worker {
++	struct kthread_worker *worker;
++	unsigned int cpu;
++	unsigned int applied_util_min;
++	bool is_top;
++};
++
+ /*
+  * The fields in here must be read only after initialization.
+  */
+@@ -164,6 +180,13 @@ struct crypt_config {
+ 
+ 	struct workqueue_struct *io_queue;
+ 	struct workqueue_struct *crypt_queue;
++	struct kcryptd_pcore_worker *pcore_workers;
++	unsigned int nr_pcores;
++	unsigned long pcore_min_cap;
++	atomic_t pcore_rr;
++	unsigned int bulk_util_min;
++	bool fast_xts;
++	bool nonrot;
+ 
+ 	spinlock_t write_thread_lock;
+ 	struct task_struct *write_thread;
+@@ -256,6 +279,72 @@ static unsigned int max_write_size = 0;
+ module_param(max_write_size, uint, 0644);
+ MODULE_PARM_DESC(max_write_size, "Maximum size of a write request");
+ 
++static bool fast_xts = true;
++module_param(fast_xts, bool, 0644);
++MODULE_PARM_DESC(fast_xts, "Use batched ARM64 CE AES-XTS plain64 fast path");
++
++static bool ssd_direct_write = true;
++module_param(ssd_direct_write, bool, 0644);
++MODULE_PARM_DESC(ssd_direct_write, "Submit encrypted writes directly on non-rotational devices");
++
++static bool bulk_pcore_hint = true;
++module_param(bulk_pcore_hint, bool, 0644);
++MODULE_PARM_DESC(bulk_pcore_hint, "Request capacity floor above smallest cores for bulk kcryptd work");
++
++static bool pcore_wq = true;
++module_param(pcore_wq, bool, 0644);
++MODULE_PARM_DESC(pcore_wq, "Dispatch bulk kcryptd work across per-CPU high-priority P-core workqueue");
++
++static bool pcore_prefer_idle = true;
++module_param(pcore_prefer_idle, bool, 0644);
++MODULE_PARM_DESC(pcore_prefer_idle, "Prefer idle P-cores when dispatching bulk kcryptd work");
++
++static bool pcore_prefer_top = true;
++module_param(pcore_prefer_top, bool, 0644);
++MODULE_PARM_DESC(pcore_prefer_top, "Prefer highest-capacity idle cores before secondary fast cores");
++
++static bool pcore_small_io;
++module_param(pcore_small_io, bool, 0644);
++MODULE_PARM_DESC(pcore_small_io, "Use dedicated fast-core workers for small <=PAGE_SIZE kcryptd work");
++
++static unsigned int inline_small_write_kb = 16;
++module_param(inline_small_write_kb, uint, 0644);
++MODULE_PARM_DESC(inline_small_write_kb, "Encrypt fast_xts writes up to this size in KiB inline in task context (0 disables)");
++
++static bool inline_pipe_tail_write = true;
++module_param(inline_pipe_tail_write, bool, 0644);
++MODULE_PARM_DESC(inline_pipe_tail_write, "Encrypt the final chunk of a pipelined sync direct write inline on the caller core");
++
++static unsigned int inline_small_read_kb = 16;
++module_param(inline_small_read_kb, uint, 0644);
++MODULE_PARM_DESC(inline_small_read_kb, "Decrypt fast_xts reads up to this size in KiB inline when outside hardirq (0 disables)");
++
++static unsigned int pcore_util_min = SCHED_CAPACITY_SCALE;
++module_param(pcore_util_min, uint, 0644);
++MODULE_PARM_DESC(pcore_util_min, "Persistent uclamp util_min hint for dedicated P-core kcryptd workers (0 disables)");
++
++static bool remote_cluster_write = false;
++module_param(remote_cluster_write, bool, 0644);
++MODULE_PARM_DESC(remote_cluster_write, "Prefer P-cores outside caller cache cluster for bulk write encryption");
++
++static bool remote_cluster_read = true;
++module_param(remote_cluster_read, bool, 0644);
++MODULE_PARM_DESC(remote_cluster_read, "Prefer remote-cluster idle P-cores first for bulk read decryption");
++
++static bool inline_poll_read = true;
++module_param(inline_poll_read, bool, 0644);
++MODULE_PARM_DESC(inline_poll_read, "Decrypt the final polled read chunk inline on the polling P-core");
++
++static bool inline_poll_last_only = true;
++module_param(inline_poll_last_only, bool, 0644);
++MODULE_PARM_DESC(inline_poll_last_only, "Only decrypt a polled read inline when no more NVMe requests remain in flight");
++
++static bool split_read_nomerge = false;
++module_param(split_read_nomerge, bool, 0644);
++MODULE_PARM_DESC(split_read_nomerge, "Mark dm-crypt split read pieces REQ_NOMERGE");
++
++static DEFINE_PER_CPU(struct dm_crypt_io *, dm_crypt_poll_deferred_read);
++
+ static unsigned get_max_request_sectors(struct dm_target *ti, struct bio *bio, bool no_split)
+ {
+ 	struct crypt_config *cc = ti->private;
+@@ -268,8 +357,10 @@ static unsigned get_max_request_sectors(struct dm_target *ti, struct bio *bio, b
+ 		val = min_not_zero(READ_ONCE(max_write_size),
+ 				   DM_CRYPT_DEFAULT_MAX_WRITE_SIZE);
+ 	} else {
+-		val = min_not_zero(READ_ONCE(max_read_size),
+-				   DM_CRYPT_DEFAULT_MAX_READ_SIZE);
++		val = READ_ONCE(max_read_size);
++		if (!val)
++			val = (cc->fast_xts && READ_ONCE(fast_xts)) ?
++				SZ_256K : DM_CRYPT_DEFAULT_MAX_READ_SIZE;
+ 	}
+ 
+ 	if (wrt || cc->used_tag_size)
+@@ -1509,6 +1600,105 @@ static void crypt_free_req(struct crypt_config *cc, void *req, struct bio *base_
+ 		crypt_free_req_skcipher(cc, req, base_bio);
+ }
+ 
++#if IS_REACHABLE(CONFIG_CRYPTO_AES_ARM64_CE_BLK)
++static blk_status_t crypt_convert_fast_xts(struct crypt_config *cc,
++					   struct convert_context *ctx,
++					   bool atomic)
++{
++	struct crypto_skcipher *tfm = cc->cipher_tfm.tfms[0];
++	unsigned int sector_size = cc->sector_size;
++	unsigned int sector_step = sector_size >> SECTOR_SHIFT;
++	bool large_iv = test_bit(CRYPT_IV_LARGE_SECTORS, &cc->cipher_flags);
++	bool encrypt = (bio_data_dir(ctx->bio_in) == WRITE);
++	u64 iv_step = large_iv ? 1 : sector_step;
++
++#ifndef CONFIG_HIGHMEM
++	while (ctx->iter_in.bi_size && ctx->iter_out.bi_size) {
++		struct arm64_xts_seg segs[16];
++		unsigned int nr_segs = 0;
++		u64 start_iv = large_iv ? (ctx->cc_sector >> cc->sector_shift) :
++					  ctx->cc_sector;
++
++		while (nr_segs < ARRAY_SIZE(segs) &&
++		       ctx->iter_in.bi_size && ctx->iter_out.bi_size) {
++			struct bio_vec bv_in = bio_iter_iovec(ctx->bio_in, ctx->iter_in);
++			struct bio_vec bv_out = bio_iter_iovec(ctx->bio_out, ctx->iter_out);
++			unsigned int chunk = round_down(min(bv_in.bv_len, bv_out.bv_len),
++							sector_size);
++			unsigned int n_sectors;
++
++			if (unlikely(!chunk))
++				return BLK_STS_IOERR;
++
++			segs[nr_segs].src = (const u8 *)page_address(bv_in.bv_page) +
++					    bv_in.bv_offset;
++			segs[nr_segs].dst = (u8 *)page_address(bv_out.bv_page) +
++					    bv_out.bv_offset;
++			segs[nr_segs].len = chunk;
++			nr_segs++;
++
++			n_sectors = chunk / sector_size;
++			ctx->cc_sector += (u64)n_sectors * sector_step;
++			ctx->tag_offset += n_sectors;
++			bio_advance_iter(ctx->bio_in, &ctx->iter_in, chunk);
++			bio_advance_iter(ctx->bio_out, &ctx->iter_out, chunk);
++		}
++
++		arm64_ce_aes_xts_plain64_crypt_segs(tfm, segs, nr_segs,
++						    sector_size, start_iv,
++						    iv_step, encrypt);
++		if (!atomic && in_task() && !in_softirq())
++			cond_resched();
++	}
++#else
++	while (ctx->iter_in.bi_size && ctx->iter_out.bi_size) {
++		struct bio_vec bv_in = bio_iter_iovec(ctx->bio_in, ctx->iter_in);
++		struct bio_vec bv_out = bio_iter_iovec(ctx->bio_out, ctx->iter_out);
++		unsigned int chunk = round_down(min(bv_in.bv_len, bv_out.bv_len),
++						sector_size);
++		unsigned int n_sectors;
++		u64 iv_sector;
++		u8 *src_base, *dst_base;
++
++		if (unlikely(!chunk))
++			return BLK_STS_IOERR;
++
++		n_sectors = chunk / sector_size;
++		iv_sector = large_iv ? (ctx->cc_sector >> cc->sector_shift) :
++				       ctx->cc_sector;
++
++		src_base = kmap_local_page(bv_in.bv_page);
++		if (bv_in.bv_page == bv_out.bv_page) {
++			arm64_ce_aes_xts_plain64_crypt(tfm,
++					src_base + bv_out.bv_offset,
++					src_base + bv_in.bv_offset,
++					chunk, sector_size, iv_sector,
++					iv_step, encrypt);
++		} else {
++			dst_base = kmap_local_page(bv_out.bv_page);
++			arm64_ce_aes_xts_plain64_crypt(tfm,
++					dst_base + bv_out.bv_offset,
++					src_base + bv_in.bv_offset,
++					chunk, sector_size, iv_sector,
++					iv_step, encrypt);
++			kunmap_local(dst_base);
++		}
++		kunmap_local(src_base);
++
++		ctx->cc_sector += (u64)n_sectors * sector_step;
++		ctx->tag_offset += n_sectors;
++		bio_advance_iter(ctx->bio_in, &ctx->iter_in, chunk);
++		bio_advance_iter(ctx->bio_out, &ctx->iter_out, chunk);
++
++		if (!atomic && in_task() && !in_softirq())
++			cond_resched();
++	}
++#endif
++
++	return BLK_STS_OK;
++}
++#endif
++
+ /*
+  * Encrypt / decrypt data from one bio to another one (can be the same one)
+  */
+@@ -1526,6 +1716,11 @@ static blk_status_t crypt_convert(struct crypt_config *cc,
+ 	if (reset_pending)
+ 		atomic_set(&ctx->cc_pending, 1);
+ 
++#if IS_REACHABLE(CONFIG_CRYPTO_AES_ARM64_CE_BLK)
++	if (cc->fast_xts && READ_ONCE(fast_xts) && reset_pending)
++		return crypt_convert_fast_xts(cc, ctx, atomic);
++#endif
++
+ 	while (ctx->iter_in.bi_size && ctx->iter_out.bi_size) {
+ 
+ 		r = crypt_alloc_req(cc, ctx);
+@@ -1964,7 +2159,8 @@ static void kcryptd_crypt_write_io_submit(struct dm_crypt_io *io, int async)
+ 	/* crypt_convert should have filled the clone bio */
+ 	BUG_ON(io->ctx.iter_out.bi_size);
+ 
+-	if ((likely(!async) && test_bit(DM_CRYPT_NO_OFFLOAD, &cc->flags)) ||
++	if ((likely(!async) && (test_bit(DM_CRYPT_NO_OFFLOAD, &cc->flags) ||
++				(READ_ONCE(ssd_direct_write) && cc->nonrot))) ||
+ 	    test_bit(DM_CRYPT_NO_WRITE_WORKQUEUE, &cc->flags)) {
+ 		dm_submit_bio_remap(io->base_bio, clone);
+ 		return;
+@@ -2068,7 +2264,7 @@ static void kcryptd_crypt_write_convert(struct dm_crypt_io *io)
+ 
+ 	crypt_inc_pending(io);
+ 	r = crypt_convert(cc, ctx,
+-			  test_bit(DM_CRYPT_NO_WRITE_WORKQUEUE, &cc->flags), true);
++			  test_bit(DM_CRYPT_NO_WRITE_WORKQUEUE, &cc->flags) || !in_task(), true);
+ 	/*
+ 	 * Crypto API backlogged the request, because its queue was full
+ 	 * and we're in softirq context, so continue from a workqueue
+@@ -2137,13 +2333,15 @@ static void kcryptd_crypt_read_convert(struct dm_crypt_io *io)
+ 
+ 	if (io->ctx.aead_recheck) {
+ 		r = crypt_convert(cc, &io->ctx,
+-				  test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags), true);
++				  test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags) ||
++				  !in_task() || in_softirq(), true);
+ 	} else {
+ 		crypt_convert_init(cc, &io->ctx, io->base_bio, io->base_bio,
+ 				   io->sector);
+ 
+ 		r = crypt_convert(cc, &io->ctx,
+-				  test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags), true);
++				  test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags) ||
++				  !in_task() || in_softirq(), true);
+ 	}
+ 	/*
+ 	 * Crypto API backlogged the request, because its queue was full
+@@ -2229,12 +2427,160 @@ static void kcryptd_crypt(struct work_struct *work)
+ 		kcryptd_crypt_write_convert(io);
+ }
+ 
++static void kcryptd_set_worker_uclamp(struct task_struct *task,
++				      unsigned int util_min)
++{
++	struct sched_attr attr = {
++		.size = sizeof(attr),
++		.sched_flags = SCHED_FLAG_KEEP_ALL | SCHED_FLAG_UTIL_CLAMP_MIN,
++		.sched_util_min = util_min,
++	};
++
++	sched_setattr_nocheck(task, &attr);
++}
++
++static void kcryptd_pcore_kwork(struct kthread_work *kwork)
++{
++	struct dm_crypt_io *io = container_of(kwork, struct dm_crypt_io, kwork);
++	struct kcryptd_pcore_worker *w = io->pcore_worker;
++	unsigned int target = min_t(unsigned int, READ_ONCE(pcore_util_min),
++				    SCHED_CAPACITY_SCALE);
++
++	if (unlikely(w && w->applied_util_min != target)) {
++		kcryptd_set_worker_uclamp(current, target);
++		w->applied_util_min = target;
++	}
++
++	if (bio_data_dir(io->base_bio) == READ)
++		kcryptd_crypt_read_convert(io);
++	else
++		kcryptd_crypt_write_convert(io);
++}
++
++static void kcryptd_bulk_crypt(struct work_struct *work)
++{
++	struct dm_crypt_io *io = container_of(work, struct dm_crypt_io, work);
++	unsigned int previous = sched_util_min_scope_enter(io->cc->bulk_util_min);
++
++	if (bio_data_dir(io->base_bio) == READ)
++		kcryptd_crypt_read_convert(io);
++	else
++		kcryptd_crypt_write_convert(io);
++	sched_util_min_scope_exit(previous);
++}
++
++static void kcryptd_queue_crypt_now(struct dm_crypt_io *io)
++{
++	struct crypt_config *cc = io->cc;
++
++	if (io->base_bio->bi_iter.bi_size > PAGE_SIZE ||
++	    READ_ONCE(pcore_small_io)) {
++		if (READ_ONCE(pcore_wq) && cc->pcore_workers && cc->nr_pcores) {
++			unsigned int nr = cc->nr_pcores;
++			unsigned int cur = raw_smp_processor_id();
++			int cur_cluster = topology_cluster_id(cur);
++			bool prefer_remote = (bio_data_dir(io->base_bio) == WRITE) ?
++					     READ_ONCE(remote_cluster_write) :
++					     READ_ONCE(remote_cluster_read);
++			bool prefer_idle = READ_ONCE(pcore_prefer_idle);
++			bool prefer_top = READ_ONCE(pcore_prefer_top);
++			unsigned int start = atomic_fetch_inc_relaxed(&cc->pcore_rr);
++			int chosen = -1;
++			int fb_top_idle = -1;
++			int fb_remote_idle = -1;
++			int fb_idle = -1;
++			int fb_top = -1;
++			int fb_any = -1;
++			unsigned int tries;
++
++			for (tries = 0; tries < nr; tries++) {
++				unsigned int slot = (start + tries) % nr;
++				struct kcryptd_pcore_worker *cand_w = &cc->pcore_workers[slot];
++				unsigned int cand = cand_w->cpu;
++				bool is_top = cand_w->is_top;
++				bool is_remote;
++				bool is_idle;
++
++				if (nr > 1 && cand == cur)
++					continue;
++				if (!cpu_online(cand))
++					continue;
++				if (arch_scale_cpu_capacity(cand) < cc->pcore_min_cap)
++					continue;
++
++				is_remote = !prefer_remote ||
++					    topology_cluster_id(cand) != cur_cluster;
++				is_idle = !prefer_idle || idle_cpu(cand);
++
++				if (is_idle) {
++					if (is_remote && (!prefer_top || is_top)) {
++						chosen = slot;
++						break;
++					}
++					if (prefer_top && is_top && fb_top_idle < 0)
++						fb_top_idle = slot;
++					if (is_remote && fb_remote_idle < 0)
++						fb_remote_idle = slot;
++					if (fb_idle < 0)
++						fb_idle = slot;
++				}
++				if (prefer_top && is_top && fb_top < 0)
++					fb_top = slot;
++				if (fb_any < 0)
++					fb_any = slot;
++			}
++			if (chosen < 0) {
++				if (fb_top_idle >= 0)
++					chosen = fb_top_idle;
++				else if (fb_remote_idle >= 0)
++					chosen = fb_remote_idle;
++				else if (fb_idle >= 0)
++					chosen = fb_idle;
++				else if (fb_top >= 0)
++					chosen = fb_top;
++				else if (fb_any >= 0)
++					chosen = fb_any;
++			}
++			if (likely(chosen >= 0)) {
++				struct kcryptd_pcore_worker *w = &cc->pcore_workers[chosen];
++
++				io->pcore_worker = w;
++				kthread_init_work(&io->kwork, kcryptd_pcore_kwork);
++				kthread_queue_work(w->worker, &io->kwork);
++				return;
++			}
++		}
++		if (io->base_bio->bi_iter.bi_size > PAGE_SIZE &&
++		    cc->bulk_util_min && READ_ONCE(bulk_pcore_hint)) {
++			INIT_WORK(&io->work, kcryptd_bulk_crypt);
++			queue_work(cc->crypt_queue, &io->work);
++			return;
++		}
++	}
++	INIT_WORK(&io->work, kcryptd_crypt);
++	queue_work(cc->crypt_queue, &io->work);
++}
++
++static void dm_crypt_poll_flush_deferred(bool inline_now)
++{
++	struct dm_crypt_io *io = raw_cpu_xchg(dm_crypt_poll_deferred_read, NULL);
++
++	if (!io)
++		return;
++	if (inline_now || !READ_ONCE(inline_poll_last_only))
++		kcryptd_crypt_read_convert(io);
++	else
++		kcryptd_queue_crypt_now(io);
++}
++
+ static void kcryptd_queue_crypt(struct dm_crypt_io *io)
+ {
+ 	struct crypt_config *cc = io->cc;
+ 
+-	if ((bio_data_dir(io->base_bio) == READ && test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags)) ||
+-	    (bio_data_dir(io->base_bio) == WRITE && test_bit(DM_CRYPT_NO_WRITE_WORKQUEUE, &cc->flags))) {
++	if ((bio_data_dir(io->base_bio) == READ &&
++	     test_bit(DM_CRYPT_NO_READ_WORKQUEUE, &cc->flags)) ||
++	    (bio_data_dir(io->base_bio) == WRITE &&
++	     test_bit(DM_CRYPT_NO_WRITE_WORKQUEUE, &cc->flags))) {
+ 		/*
+ 		 * in_hardirq(): Crypto API's skcipher_walk_first() refuses to work in hard IRQ context.
+ 		 * irqs_disabled(): the kernel may run some IO completion from the idle thread, but
+@@ -2250,8 +2596,43 @@ static void kcryptd_queue_crypt(struct dm_crypt_io *io)
+ 		}
+ 	}
+ 
+-	INIT_WORK(&io->work, kcryptd_crypt);
+-	queue_work(cc->crypt_queue, &io->work);
++	if (bio_data_dir(io->base_bio) == WRITE &&
++	    cc->fast_xts && READ_ONCE(fast_xts) &&
++	    !crypt_integrity_aead(cc) &&
++	    in_task() && !in_softirq() && !irqs_disabled()) {
++		unsigned int max_kb = READ_ONCE(inline_small_write_kb);
++
++		if ((max_kb && io->base_bio->bi_iter.bi_size <= (u64)max_kb * SZ_1K) ||
++		    (READ_ONCE(inline_pipe_tail_write) && blk_crypt_should_inline_write())) {
++			kcryptd_crypt_write_convert(io);
++			return;
++		}
++	}
++
++	if (bio_data_dir(io->base_bio) == READ &&
++	    READ_ONCE(inline_poll_read) && cc->fast_xts &&
++	    blk_in_bdev_poll()) {
++		struct dm_crypt_io *prev;
++
++		prev = raw_cpu_xchg(dm_crypt_poll_deferred_read, io);
++		if (prev)
++			kcryptd_queue_crypt_now(prev);
++		return;
++	}
++
++	if (bio_data_dir(io->base_bio) == READ &&
++	    cc->fast_xts && READ_ONCE(fast_xts) &&
++	    !crypt_integrity_aead(cc) &&
++	    !in_hardirq() && !irqs_disabled()) {
++		unsigned int max_kb = READ_ONCE(inline_small_read_kb);
++
++		if (max_kb && io->base_bio->bi_iter.bi_size <= (u64)max_kb * SZ_1K) {
++			kcryptd_crypt_read_convert(io);
++			return;
++		}
++	}
++
++	kcryptd_queue_crypt_now(io);
+ }
+ 
+ static void crypt_free_tfms_aead(struct crypt_config *cc)
+@@ -2706,6 +3087,15 @@ static void crypt_dtr(struct dm_target *ti)
+ 		destroy_workqueue(cc->io_queue);
+ 	if (cc->crypt_queue)
+ 		destroy_workqueue(cc->crypt_queue);
++	if (cc->pcore_workers) {
++		unsigned int i;
++
++		for (i = 0; i < cc->nr_pcores; i++) {
++			if (cc->pcore_workers[i].worker)
++				kthread_destroy_worker(cc->pcore_workers[i].worker);
++		}
++		kfree(cc->pcore_workers);
++	}
+ 
+ 	if (cc->workqueue_id)
+ 		ida_free(&workqueue_ida, cc->workqueue_id);
+@@ -2740,6 +3130,8 @@ static void crypt_dtr(struct dm_target *ti)
+ 	spin_lock(&dm_crypt_clients_lock);
+ 	WARN_ON(!dm_crypt_clients_n);
+ 	dm_crypt_clients_n--;
++	if (!dm_crypt_clients_n)
++		blk_unregister_crypt_poll_flush(dm_crypt_poll_flush_deferred);
+ 	crypt_calculate_pages_per_client();
+ 	spin_unlock(&dm_crypt_clients_lock);
+ 
+@@ -3176,6 +3568,127 @@ static int crypt_report_zones(struct dm_target *ti,
+ #define crypt_report_zones NULL
+ #endif
+ 
++static bool crypt_can_fast_xts(struct crypt_config *cc)
++{
++#if IS_REACHABLE(CONFIG_CRYPTO_AES_ARM64_CE_BLK)
++	struct crypto_tfm *tfm;
++
++	if (crypt_integrity_aead(cc) || cc->tuple_size ||
++	    cc->tfms_count != 1 || cc->iv_gen_ops != &crypt_iv_plain64_ops ||
++	    test_bit(CRYPT_ENCRYPT_PREPROCESS, &cc->cipher_flags) ||
++	    cc->iv_size != AES_BLOCK_SIZE ||
++	    (cc->sector_size & (AES_BLOCK_SIZE - 1)))
++		return false;
++
++	tfm = crypto_skcipher_tfm(cc->cipher_tfm.tfms[0]);
++	return !crypto_tfm_is_async(tfm) &&
++	       !strcmp(crypto_tfm_alg_driver_name(tfm), "xts-aes-ce");
++#else
++	return false;
++#endif
++}
++
++static unsigned int crypt_bulk_util_min(struct crypt_config *cc)
++{
++	unsigned long smallest = SCHED_CAPACITY_SCALE, largest = 0;
++	unsigned int cpu, i;
++
++	if (!IS_ENABLED(CONFIG_UCLAMP_TASK) || crypt_integrity_aead(cc) ||
++	    test_bit(DM_CRYPT_SAME_CPU, &cc->flags))
++		return 0;
++
++	for (i = 0; i < cc->tfms_count; i++)
++		if (crypto_tfm_is_async(crypto_skcipher_tfm(cc->cipher_tfm.tfms[i])))
++			return 0;
++
++	for_each_possible_cpu(cpu) {
++		unsigned long capacity = arch_scale_cpu_capacity(cpu);
++
++		smallest = min(smallest, capacity);
++		largest = max(largest, capacity);
++	}
++
++	if (smallest >= largest || smallest >= SCHED_CAPACITY_SCALE)
++		return 0;
++
++	sched_util_min_scope_prepare();
++	return smallest + 1;
++}
++
++static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
++				int wq_id)
++{
++	unsigned long smallest = SCHED_CAPACITY_SCALE, largest = 0, min_cap;
++	unsigned int cpu, count = 0, idx = 0;
++
++	if (test_bit(DM_CRYPT_SAME_CPU, &cc->flags))
++		return;
++
++	for_each_possible_cpu(cpu) {
++		unsigned long cap = arch_scale_cpu_capacity(cpu);
++
++		smallest = min(smallest, cap);
++		largest = max(largest, cap);
++	}
++	if (smallest >= largest)
++		return;
++
++	/*
++	 * Include every high-capacity core (>= 2/3 of peak capacity). This
++	 * keeps efficiency cores excluded on big.LITTLE SoCs once cpufreq has
++	 * normalized capacities (e.g. Apple M2 E-cores at cap 522/1024) while
++	 * admitting all middle + super cores on multi-tier performance chips
++	 * such as Apple M5 Pro/Max (cap 754 + 1024).
++	 */
++	min_cap = DIV_ROUND_UP(largest * 2, 3);
++	cc->pcore_min_cap = min_cap;
++
++	for_each_possible_cpu(cpu) {
++		if (arch_scale_cpu_capacity(cpu) >= min_cap)
++			count++;
++	}
++	if (!count)
++		return;
++
++	cc->pcore_workers = kcalloc(count, sizeof(*cc->pcore_workers), GFP_KERNEL);
++	if (!cc->pcore_workers)
++		return;
++
++	{
++		unsigned int util_min = min_t(unsigned int,
++					      READ_ONCE(pcore_util_min),
++					      SCHED_CAPACITY_SCALE);
++
++		for_each_possible_cpu(cpu) {
++			struct kthread_worker *kw;
++			unsigned long cap = arch_scale_cpu_capacity(cpu);
++			char name[32];
++
++			if (cap < min_cap)
++				continue;
++			snprintf(name, sizeof(name), "kcryptd_pc/%u", cpu);
++			kw = kthread_create_worker_on_cpu(cpu, 0, name);
++			if (IS_ERR(kw)) {
++				while (idx--)
++					kthread_destroy_worker(cc->pcore_workers[idx].worker);
++				kfree(cc->pcore_workers);
++				cc->pcore_workers = NULL;
++				return;
++			}
++			set_user_nice(kw->task, MIN_NICE);
++			if (util_min)
++				kcryptd_set_worker_uclamp(kw->task, util_min);
++			cc->pcore_workers[idx].worker = kw;
++			cc->pcore_workers[idx].cpu = cpu;
++			cc->pcore_workers[idx].applied_util_min = util_min;
++			cc->pcore_workers[idx].is_top = (cap == largest);
++			idx++;
++		}
++	}
++	cc->nr_pcores = count;
++	atomic_set(&cc->pcore_rr, 0);
++}
++
+ /*
+  * Construct an encryption mapping:
+  * <cipher> [<key>|:<key_size>:<user|logon>:<key_description>] <iv_offset> <dev_path> <start>
+@@ -3216,6 +3729,8 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
+ 
+ 	spin_lock(&dm_crypt_clients_lock);
+ 	dm_crypt_clients_n++;
++	if (dm_crypt_clients_n == 1)
++		blk_register_crypt_poll_flush(dm_crypt_poll_flush_deferred);
+ 	crypt_calculate_pages_per_client();
+ 	spin_unlock(&dm_crypt_clients_lock);
+ 
+@@ -3392,6 +3907,11 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
+ 		goto bad;
+ 	}
+ 
++	cc->fast_xts = crypt_can_fast_xts(cc);
++	cc->nonrot = !blk_queue_rot(bdev_get_queue(cc->dev->bdev));
++	cc->bulk_util_min = crypt_bulk_util_min(cc);
++	crypt_init_pcore_wq(cc, devname, wq_id);
++
+ 	spin_lock_init(&cc->write_thread_lock);
+ 	cc->write_tree = RB_ROOT;
+ 
+@@ -3426,7 +3946,7 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
+ static void crypt_accept_partial_bio(struct bio *bio, unsigned int n_sectors)
+ {
+ 	dm_accept_partial_bio(bio, n_sectors);
+-	if (bio_data_dir(bio) == READ)
++	if (bio_data_dir(bio) == READ && READ_ONCE(split_read_nomerge))
+ 		bio->bi_opf |= REQ_NOMERGE;
+ }
+ 
+diff --git a/drivers/md/dm.c b/drivers/md/dm.c
+index eb9e32995b79..2c0b4d3a26ab 100644
+--- a/drivers/md/dm.c
++++ b/drivers/md/dm.c
+@@ -32,6 +32,7 @@
+ #include <linux/part_stat.h>
+ #include <linux/blk-crypto.h>
+ #include <linux/blk-crypto-profile.h>
++#include <linux/blk-bdev-poll.h>
+ 
+ #define DM_MSG_PREFIX "core"
+ 
+@@ -266,6 +267,108 @@ static void (*_exits[])(void) = {
+ 	dm_statistics_exit,
+ };
+ 
++static const struct block_device_operations dm_blk_dops;
++
++static bool dm_can_poll_bdev(struct block_device *bdev)
++{
++	struct mapped_device *md;
++	struct dm_table *map;
++	struct dm_dev_internal *dd;
++	int srcu_idx;
++	bool can_poll = false;
++
++	if (bdev->bd_disk->fops != &dm_blk_dops)
++		return false;
++	md = bdev->bd_disk->private_data;
++	if (!md)
++		return false;
++	map = dm_get_live_table(md, &srcu_idx);
++	if (map) {
++		list_for_each_entry(dd, dm_table_get_devices(map), list) {
++			if (blk_bdev_can_poll_direct(dd->dm_dev->bdev)) {
++				can_poll = true;
++				break;
++			}
++		}
++	}
++	dm_put_live_table(md, srcu_idx);
++	return can_poll;
++}
++
++static int dm_poll_bdev_once(struct block_device *bdev)
++{
++	struct mapped_device *md;
++	struct dm_table *map;
++	struct dm_dev_internal *dd;
++	int srcu_idx, ret = 0;
++
++	if (bdev->bd_disk->fops != &dm_blk_dops)
++		return 0;
++	md = bdev->bd_disk->private_data;
++	if (!md)
++		return 0;
++	map = dm_get_live_table(md, &srcu_idx);
++	if (map) {
++		list_for_each_entry(dd, dm_table_get_devices(map), list)
++			ret += blk_bdev_poll_once(dd->dm_dev->bdev);
++	}
++	dm_put_live_table(md, srcu_idx);
++	return ret;
++}
++
++static void dm_poll_bdev_wait(struct block_device *bdev,
++			      struct task_struct *const *waiter,
++			      ktime_t deadline)
++{
++	struct mapped_device *md;
++	struct dm_table *map;
++	struct dm_dev_internal *dd;
++	struct block_device *single = NULL;
++	unsigned int nr_devs = 0;
++	int srcu_idx;
++
++	if (bdev->bd_disk->fops != &dm_blk_dops)
++		return;
++	md = bdev->bd_disk->private_data;
++	if (!md)
++		return;
++	map = dm_get_live_table(md, &srcu_idx);
++	if (map) {
++		list_for_each_entry(dd, dm_table_get_devices(map), list) {
++			single = dd->dm_dev->bdev;
++			if (++nr_devs > 1)
++				break;
++		}
++		if (nr_devs == 1 && single) {
++			blk_bdev_poll_wait(single, waiter, deadline);
++		} else if (nr_devs > 1) {
++			unsigned int spins = 0;
++
++			while (READ_ONCE(*waiter) && !need_resched()) {
++				int ret = 0;
++
++				list_for_each_entry(dd, dm_table_get_devices(map), list)
++					ret += blk_bdev_poll_once(dd->dm_dev->bdev);
++				if (!ret) {
++					cpu_relax();
++					if ((++spins & 15) == 0 &&
++					    !ktime_before(ktime_get(), deadline))
++						break;
++				} else {
++					spins = 0;
++				}
++			}
++		}
++	}
++	dm_put_live_table(md, srcu_idx);
++}
++
++static const struct blk_dm_poller_ops dm_poller_ops = {
++	.can_poll = dm_can_poll_bdev,
++	.poll_once = dm_poll_bdev_once,
++	.poll_wait = dm_poll_bdev_wait,
++};
++
+ static int __init dm_init(void)
+ {
+ 	const int count = ARRAY_SIZE(_inits);
+@@ -282,6 +385,7 @@ static int __init dm_init(void)
+ 			goto bad;
+ 	}
+ 
++	blk_register_dm_poller(&dm_poller_ops);
+ 	return 0;
+ bad:
+ 	while (i--)
+@@ -294,6 +398,8 @@ static void __exit dm_exit(void)
+ {
+ 	int i = ARRAY_SIZE(_exits);
+ 
++	blk_unregister_dm_poller(&dm_poller_ops);
++
+ 	while (i--)
+ 		_exits[i]();
+ 
+diff --git a/drivers/nvme/host/apple-m5-sleep.h b/drivers/nvme/host/apple-m5-sleep.h
+index 3326fd068bd2..a7e505e64022 100644
+--- a/drivers/nvme/host/apple-m5-sleep.h
++++ b/drivers/nvme/host/apple-m5-sleep.h
+@@ -549,6 +549,7 @@ static int apple_nvme_m5_prepare(struct apple_nvme *anv)
+ 	apple_nvme_disable_queue(&anv->ioq);
+ 	WRITE_ONCE(anv->m5.phase, APPLE_M5_ANS_PREPARED);
+ 	mutex_unlock(&anv->disable_lock);
++	apple_nvme_stop_late_cqe_timer(anv);
+ 	apple_nvme_keep_link_powered(anv);
+ 	/* SART snapshot comes in supplier suspend_late; last-check validates it. */
+ 	apple_sleep_coproc_set_ready(anv->dev, true);
+@@ -605,6 +606,7 @@ static int apple_nvme_m5_resume(struct apple_nvme *anv)
+ 
+ 	if (READ_ONCE(anv->m5.phase) == APPLE_M5_ANS_PREPARED) {
+ 		apple_sleep_coproc_set_ready(anv->dev, false);
++		apple_nvme_start_late_cqe_timer(anv);
+ 		/* No SHN, idle or domain change occurred. Controller reset only. */
+ 		return apple_nvme_m5_unprepare(anv);
+ 	}
+@@ -619,6 +621,7 @@ static int apple_nvme_m5_resume(struct apple_nvme *anv)
+ 		goto failed;
+ 	WRITE_ONCE(anv->sleep_restarted, true);
+ 	mutex_unlock(&anv->disable_lock);
++	apple_nvme_start_late_cqe_timer(anv);
+ 	return apple_nvme_m5_rebuild(anv, true);
+ failed:
+ 	apple_nvme_m5_fail_locked(anv, ret);
+diff --git a/drivers/nvme/host/apple.c b/drivers/nvme/host/apple.c
+index 829a62de45ca..036461cd9003 100644
+--- a/drivers/nvme/host/apple.c
++++ b/drivers/nvme/host/apple.c
+@@ -22,6 +22,7 @@
+ #include <linux/fault-inject.h>
+ #include <linux/dma-mapping.h>
+ #include <linux/dmapool.h>
++#include <linux/hrtimer.h>
+ #include <linux/interrupt.h>
+ #include <linux/io-64-nonatomic-lo-hi.h>
+ #include <linux/io.h>
+@@ -385,6 +386,10 @@ struct apple_nvme {
+ 	spinlock_t lock;
+ 	/* Non-polled (admin + interrupt I/O) requests submitted to hardware. */
+ 	unsigned int irq_inflight;
++	unsigned int admin_inflight;
++	struct hrtimer late_cqe_timer;
++	bool late_cqe_timer_init;
++	bool late_cqe_timer_ready;
+ 	/*
+ 	 * Controller stops that completed: a cleared CC.EN the controller
+ 	 * acknowledged, or, pre-M4, ANS held in reset.
+@@ -473,6 +478,13 @@ module_param(s2idle_power_off, bool, 0644);
+ MODULE_PARM_DESC(s2idle_power_off,
+ 		 "Post-M4: full ANS + APCIe power-off during s2idle after CC.SHN (default Y; 0644 opt-out)");
+ 
++static bool piggyback_cq = true;
++module_param(piggyback_cq, bool, 0644);
++MODULE_PARM_DESC(piggyback_cq,
++		 "Reap pending IO completions while holding controller lock on submit (default Y)");
++
++static DEFINE_PER_CPU(unsigned int, apple_nvme_piggyback_depth);
++
+ static_assert(sizeof(struct nvme_command) == 64);
+ static_assert(sizeof(struct apple_nvmmu_tcb) == 128);
+ 
+@@ -584,6 +596,8 @@ static inline void apple_nvme_account_irq_submit(struct apple_nvme_queue *q,
+ 	if (q->is_adminq || !(req->cmd_flags & REQ_POLLED)) {
+ 		iod->irq_counted = true;
+ 		WRITE_ONCE(anv->irq_inflight, anv->irq_inflight + 1);
++		if (q->is_adminq)
++			WRITE_ONCE(anv->admin_inflight, anv->admin_inflight + 1);
+ 	}
+ }
+ 
+@@ -596,6 +610,8 @@ static inline void apple_nvme_account_irq_done(struct apple_nvme *anv,
+ 	if (iod->irq_counted) {
+ 		iod->irq_counted = false;
+ 		WRITE_ONCE(anv->irq_inflight, anv->irq_inflight - 1);
++		if (iod->q && iod->q->is_adminq)
++			WRITE_ONCE(anv->admin_inflight, anv->admin_inflight - 1);
+ 	}
+ }
+ 
+@@ -1019,17 +1035,65 @@ static void apple_nvme_ring_locked(struct apple_nvme_queue *q,
+ 	writel(q->sq_tail, q->sq_db);
+ }
+ 
++static bool apple_nvme_drain_cq(struct apple_nvme_queue *q, bool force,
++				struct io_comp_batch *iob,
++				struct rq_list *direct, bool from_poll);
++static inline void apple_nvme_mark_polled_cqes(struct apple_nvme *anv);
++static void apple_nvme_complete_batch(struct io_comp_batch *iob);
++static void apple_nvme_complete_direct(struct rq_list *direct);
++
++static void apple_nvme_piggyback_drain_locked(struct apple_nvme *anv,
++					      struct apple_nvme_queue *q,
++					      struct io_comp_batch *iob,
++					      struct rq_list *direct,
++					      bool *reaped)
++{
++	if (!READ_ONCE(piggyback_cq) || q->is_adminq ||
++	    raw_cpu_read(apple_nvme_piggyback_depth) ||
++	    apple_nvme_m5_retained(anv) || READ_ONCE(anv->detached) ||
++	    apple_nvme_m5_fenced(anv))
++		return;
++
++	if (apple_nvme_drain_cq(q, false, iob, direct, true)) {
++		apple_nvme_mark_polled_cqes(anv);
++		*reaped = true;
++	}
++}
++
++static void apple_nvme_piggyback_complete(struct io_comp_batch *iob,
++					  struct rq_list *direct)
++{
++	/*
++	 * Runs inside blk-mq's dispatch RCU read-side section; disable BH so
++	 * downstream endio handlers treat this completion context as atomic.
++	 */
++	local_bh_disable();
++	raw_cpu_inc(apple_nvme_piggyback_depth);
++	apple_nvme_complete_direct(direct);
++	if (!rq_list_empty(&iob->req_list))
++		apple_nvme_complete_batch(iob);
++	raw_cpu_dec(apple_nvme_piggyback_depth);
++	local_bh_enable();
++}
++
+ static void apple_nvme_submit_cmd(struct apple_nvme_queue *q,
+ 				  struct request *req)
+ {
+ 	struct apple_nvme *anv = queue_to_apple_nvme(q);
++	DEFINE_IO_COMP_BATCH(iob);
++	struct rq_list direct = {};
++	bool reaped = false;
+ 
+ 	if (anv->hw->has_lsq_nvmmu)
+ 		apple_nvme_fill_tcb(q, req);
+ 
+ 	spin_lock_irq(&anv->lock);
+ 	apple_nvme_ring_locked(q, req);
++	apple_nvme_piggyback_drain_locked(anv, q, &iob, &direct, &reaped);
+ 	spin_unlock_irq(&anv->lock);
++
++	if (reaped)
++		apple_nvme_piggyback_complete(&iob, &direct);
+ }
+ 
+ /*
+@@ -1369,9 +1433,34 @@ apple_nvme_queue_tagset(struct apple_nvme *anv, struct apple_nvme_queue *q)
+ 		return anv->tagset.tags[0];
+ }
+ 
++static inline bool apple_nvme_try_complete_req(struct request *req,
++					       __le16 status,
++					       union nvme_result result,
++					       bool from_poll)
++{
++	struct nvme_request *rq;
++	struct nvme_ctrl *ctrl;
++
++	if (!from_poll)
++		return nvme_try_complete_req(req, status, result);
++
++	rq = nvme_req(req);
++	ctrl = rq->ctrl;
++	if (!(ctrl->quirks & NVME_QUIRK_SKIP_CID_GEN))
++		rq->genctr++;
++	rq->status = le16_to_cpu(status) >> 1;
++	rq->result = result;
++	nvme_should_fail(req);
++	if (unlikely(blk_should_fake_timeout(req->q)))
++		return true;
++	WRITE_ONCE(req->state, MQ_RQ_COMPLETE);
++	return false;
++}
++
+ static inline void apple_nvme_handle_cqe(struct apple_nvme_queue *q,
+ 					 struct io_comp_batch *iob,
+-					 struct rq_list *direct, u16 idx)
++					 struct rq_list *direct, u16 idx,
++					 bool from_poll)
+ {
+ 	struct apple_nvme *anv = queue_to_apple_nvme(q);
+ 	struct nvme_completion *cqe = &q->cqes[idx];
+@@ -1411,7 +1500,8 @@ static inline void apple_nvme_handle_cqe(struct apple_nvme_queue *q,
+ 		return;
+ 	}
+ 
+-	if (!nvme_try_complete_req(req, cqe->status, cqe->result) &&
++	if (!apple_nvme_try_complete_req(req, cqe->status, cqe->result,
++					 from_poll) &&
+ 	    !blk_mq_add_to_batch(req, iob,
+ 				 nvme_req(req)->status != NVME_SC_SUCCESS,
+ 				 apple_nvme_complete_batch))
+@@ -1433,7 +1523,7 @@ static inline void apple_nvme_update_cq_head(struct apple_nvme_queue *q)
+ 
+ static bool apple_nvme_poll_cq(struct apple_nvme_queue *q,
+ 			       struct io_comp_batch *iob,
+-			       struct rq_list *direct)
++			       struct rq_list *direct, bool from_poll)
+ {
+ 	bool found = false;
+ 
+@@ -1446,7 +1536,8 @@ static bool apple_nvme_poll_cq(struct apple_nvme_queue *q,
+ 		 */
+ 		dma_rmb();
+ 		apple_nvme_handle_cqe(q, iob, direct,
+-				      apple_nvme_cq_head(q->cq_state));
++				      apple_nvme_cq_head(q->cq_state),
++				      from_poll);
+ 		apple_nvme_update_cq_head(q);
+ 	}
+ 
+@@ -1458,12 +1549,12 @@ static bool apple_nvme_poll_cq(struct apple_nvme_queue *q,
+ 
+ static bool apple_nvme_drain_cq(struct apple_nvme_queue *q, bool force,
+ 				struct io_comp_batch *iob,
+-				struct rq_list *direct)
++				struct rq_list *direct, bool from_poll)
+ {
+ 	if (!apple_nvme_queue_enabled(q) && !force)
+ 		return false;
+ 
+-	return apple_nvme_poll_cq(q, iob, direct);
++	return apple_nvme_poll_cq(q, iob, direct, from_poll);
+ }
+ 
+ static inline void apple_nvme_mark_polled_cqes(struct apple_nvme *anv)
+@@ -1490,7 +1581,7 @@ static bool apple_nvme_handle_cq(struct apple_nvme_queue *q, bool force)
+ 	bool found;
+ 
+ 	spin_lock_irqsave(&anv->lock, flags);
+-	found = apple_nvme_drain_cq(q, force, &iob, &direct);
++	found = apple_nvme_drain_cq(q, force, &iob, &direct, false);
+ 	/* Let a completion interrupt waiting for these entries claim them. */
+ 	if (found && !force)
+ 		apple_nvme_mark_polled_cqes(anv);
+@@ -1504,9 +1595,9 @@ static bool apple_nvme_handle_queues(struct apple_nvme *anv,
+ 				     struct io_comp_batch *iob,
+ 				     struct rq_list *direct)
+ {
+-	bool found = apple_nvme_drain_cq(&anv->ioq, false, iob, direct);
++	bool found = apple_nvme_drain_cq(&anv->ioq, false, iob, direct, false);
+ 
+-	found |= apple_nvme_drain_cq(&anv->adminq, false, iob, direct);
++	found |= apple_nvme_drain_cq(&anv->adminq, false, iob, direct, false);
+ 	return found;
+ }
+ 
+@@ -1629,6 +1720,44 @@ static bool apple_nvme_wait_late_cqe(struct apple_nvme *anv,
+ 	return claimed;
+ }
+ 
++static enum hrtimer_restart apple_nvme_late_cqe_timer_fn(struct hrtimer *timer)
++{
++	struct apple_nvme *anv = container_of(timer, struct apple_nvme, late_cqe_timer);
++
++	if (!READ_ONCE(anv->late_cqe_timer_ready) ||
++	    apple_nvme_m5_retained(anv) || READ_ONCE(anv->detached) ||
++	    apple_nvme_m5_fenced(anv) || !apple_nvme_queue_enabled(&anv->ioq))
++		return HRTIMER_NORESTART;
++
++	if (apple_nvme_cqe_pending(&anv->ioq))
++		apple_nvme_handle_cq(&anv->ioq, false);
++
++	return HRTIMER_NORESTART;
++}
++
++static void apple_nvme_start_late_cqe_timer(struct apple_nvme *anv)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&anv->lock, flags);
++	if (anv->late_cqe_timer_init)
++		WRITE_ONCE(anv->late_cqe_timer_ready, true);
++	spin_unlock_irqrestore(&anv->lock, flags);
++}
++
++static void apple_nvme_stop_late_cqe_timer(struct apple_nvme *anv)
++{
++	unsigned long flags;
++	bool was_init;
++
++	spin_lock_irqsave(&anv->lock, flags);
++	was_init = anv->late_cqe_timer_init;
++	WRITE_ONCE(anv->late_cqe_timer_ready, false);
++	spin_unlock_irqrestore(&anv->lock, flags);
++	if (was_init)
++		hrtimer_cancel(&anv->late_cqe_timer);
++}
++
+ static irqreturn_t apple_nvme_irq(int irq, void *data)
+ {
+ 	struct apple_nvme *anv = data;
+@@ -1645,14 +1774,20 @@ static irqreturn_t apple_nvme_irq(int irq, void *data)
+ 	WRITE_ONCE(anv->polled_cqes, false);
+ 	/*
+ 	 * The CQ keeps its interrupt when the queue is also polled, and a
+-	 * poller usually reaps the entry before this handler runs. Skip the
+-	 * late-CQE wait only when no interrupt-driven or admin command is in
+-	 * flight, and still claim the interrupt if a poller reaped entries.
++	 * poller or submit piggyback usually reaps the entry before this
++	 * handler runs. Wait for late CQEs on admin commands or when nothing
++	 * was reaped since the last IRQ; otherwise claim immediately and arm
++	 * a soft backstop timer while I/O commands remain in flight.
+ 	 */
+-	if (!handled && (anv->irq_inflight || !polled))
++	if (!handled && (!polled || anv->admin_inflight))
+ 		handled = apple_nvme_wait_late_cqe(anv, &iob, &direct);
+-	if (!handled && polled)
++	if (!handled && polled) {
+ 		handled = true;
++		if (anv->irq_inflight && anv->late_cqe_timer_ready)
++			hrtimer_start(&anv->late_cqe_timer,
++				      ns_to_ktime(200 * NSEC_PER_USEC),
++				      HRTIMER_MODE_REL_SOFT);
++	}
+ 	spin_unlock_irqrestore(&anv->lock, flags);
+ 
+ 	apple_nvme_finish_completions(&iob, &direct);
+@@ -1841,7 +1976,10 @@ static void apple_nvme_submit_cmds(struct apple_nvme_queue *q,
+ 				   struct rq_list *rqlist)
+ {
+ 	struct apple_nvme *anv = queue_to_apple_nvme(q);
++	DEFINE_IO_COMP_BATCH(iob);
++	struct rq_list direct = {};
+ 	struct request *req;
++	bool reaped = false;
+ 
+ 	if (rq_list_empty(rqlist))
+ 		return;
+@@ -1849,7 +1987,11 @@ static void apple_nvme_submit_cmds(struct apple_nvme_queue *q,
+ 	spin_lock_irq(&anv->lock);
+ 	while ((req = rq_list_pop(rqlist)))
+ 		apple_nvme_ring_locked(q, req);
++	apple_nvme_piggyback_drain_locked(anv, q, &iob, &direct, &reaped);
+ 	spin_unlock_irq(&anv->lock);
++
++	if (reaped)
++		apple_nvme_piggyback_complete(&iob, &direct);
+ }
+ 
+ /*
+@@ -2017,6 +2159,7 @@ static void apple_nvme_disable_legacy(struct apple_nvme *anv, bool shutdown)
+ 
+ 	spin_lock_irqsave(&anv->lock, flags);
+ 	WRITE_ONCE(anv->irq_inflight, 0);
++	WRITE_ONCE(anv->admin_inflight, 0);
+ 	WRITE_ONCE(anv->polled_cqes, false);
+ 	spin_unlock_irqrestore(&anv->lock, flags);
+ 
+@@ -2129,6 +2272,7 @@ static int apple_nvme_disable_locked(struct apple_nvme *anv, bool shutdown)
+ 	apple_nvme_reap_and_cancel(anv, true);
+ 	spin_lock_irqsave(&anv->lock, flags);
+ 	WRITE_ONCE(anv->irq_inflight, 0);
++	WRITE_ONCE(anv->admin_inflight, 0);
+ 	WRITE_ONCE(anv->polled_cqes, false);
+ 	spin_unlock_irqrestore(&anv->lock, flags);
+ 	if (shutdown) {
+@@ -2373,7 +2517,7 @@ static int apple_nvme_poll(struct blk_mq_hw_ctx *hctx,
+ 	spin_lock_irqsave(&anv->lock, flags);
+ 	if (!apple_nvme_m5_retained(anv) && !READ_ONCE(anv->detached) &&
+ 	    !apple_nvme_m5_fenced(anv)) {
+-		found = apple_nvme_drain_cq(q, false, iob, &direct);
++		found = apple_nvme_drain_cq(q, false, iob, &direct, true);
+ 		if (found)
+ 			apple_nvme_mark_polled_cqes(anv);
+ 	}
+@@ -3492,6 +3636,9 @@ static struct apple_nvme *apple_nvme_alloc(struct platform_device *pdev)
+ 	INIT_WORK(&anv->remove_work, apple_nvme_remove_dead_ctrl_work);
+ 	INIT_WORK(&anv->recovery_work, apple_nvme_recovery_work);
+ 	spin_lock_init(&anv->lock);
++	hrtimer_setup(&anv->late_cqe_timer, apple_nvme_late_cqe_timer_fn,
++		      CLOCK_MONOTONIC, HRTIMER_MODE_REL_SOFT);
++	anv->late_cqe_timer_init = true;
+ 
+ 	ret = apple_nvme_queue_alloc(anv, &anv->adminq);
+ 	if (ret)
+@@ -3718,6 +3865,7 @@ static int apple_nvme_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	INIT_DELAYED_WORK(&anv->flush_dwork, apple_nvme_flush_work);
++	apple_nvme_start_late_cqe_timer(anv);
+ 
+ 	if (anv->hw->sleep_traced && (!anv->hw->sleep_untested || sleep_untested)) {
+ 		if (anv->hw->sleep_untested)
+@@ -3764,6 +3912,7 @@ static void apple_nvme_remove(struct platform_device *pdev)
+ 		apple_sleep_coproc_unregister(anv->dev);
+ 	if (apple_nvme_m5_fenced(anv)) {
+ 		WRITE_ONCE(anv->removing, true);
++		apple_nvme_stop_late_cqe_timer(anv);
+ 		guard(mutex)(&anv->disable_lock);
+ 		apple_nvme_m5_fail_locked(anv, -ESHUTDOWN);
+ 		return;
+@@ -3779,8 +3928,11 @@ static void apple_nvme_remove(struct platform_device *pdev)
+ 	cancel_delayed_work_sync(&anv->flush_dwork);
+ 	nvme_remove_namespaces(&anv->ctrl);
+ 	/* A quarantined controller keeps everything it may still DMA into. */
+-	if (apple_nvme_disable(anv, true))
++	if (apple_nvme_disable(anv, true)) {
++		apple_nvme_stop_late_cqe_timer(anv);
+ 		return;
++	}
++	apple_nvme_stop_late_cqe_timer(anv);
+ 	if (anv->ctrl.admin_q && !blk_queue_dying(anv->ctrl.admin_q)) {
+ 		/*
+ 		 * If the controller was reset during removal, it's possible
+@@ -3809,6 +3961,7 @@ static void apple_nvme_shutdown(struct platform_device *pdev)
+ 
+ 	WRITE_ONCE(anv->removing, true);
+ 	if (apple_nvme_m5_fenced(anv)) {
++		apple_nvme_stop_late_cqe_timer(anv);
+ 		guard(mutex)(&anv->disable_lock);
+ 		apple_nvme_m5_fail_locked(anv, -ESHUTDOWN);
+ 		return;
+@@ -3816,8 +3969,11 @@ static void apple_nvme_shutdown(struct platform_device *pdev)
+ 	WRITE_ONCE(anv->final_shutdown, true);
+ 	apple_nvme_set_reset_ready(anv, false);
+ 	flush_delayed_work(&anv->flush_dwork);
+-	if (apple_nvme_disable(anv, true))
++	if (apple_nvme_disable(anv, true)) {
++		apple_nvme_stop_late_cqe_timer(anv);
+ 		return;
++	}
++	apple_nvme_stop_late_cqe_timer(anv);
+ 	cancel_work_sync(&anv->recovery_work);
+ 	cancel_work_sync(&anv->ctrl.reset_work);
+ 	/*
+@@ -4009,6 +4165,7 @@ static int apple_nvme_resume(struct device *dev)
+ 		}
+ 		/* The reset work waits for ANS first, if it's still coming up. */
+ 		WRITE_ONCE(anv->suspended, false);
++		apple_nvme_start_late_cqe_timer(anv);
+ 		return nvme_try_sched_reset(&anv->ctrl);
+ 	}
+ 	if (anv->hw->warm_sleep) {
+@@ -4027,6 +4184,7 @@ static int apple_nvme_resume(struct device *dev)
+ 			WRITE_ONCE(anv->fw_sleep_restart, true);
+ 		anv->fw_sleep_idled = false;
+ 	}
++	apple_nvme_start_late_cqe_timer(anv);
+ 	return nvme_reset_ctrl(&anv->ctrl);
+ }
+ 
+@@ -4171,6 +4329,7 @@ static int apple_nvme_suspend(struct device *dev)
+ 		if (ret)
+ 			return ret;
+ 	}
++	apple_nvme_stop_late_cqe_timer(anv);
+ 	/*
+ 	 * Only the NVMe controller was disabled. Its owned RTKit session stays
+ 	 * live, so resume rebuilds queues without clearing CPU_CONTROL.RUN.
+@@ -4184,6 +4343,7 @@ static int apple_nvme_suspend(struct device *dev)
+ 			anv->sleep_failed = false;
+ 			anv->sleep_stop = false;
+ 			WRITE_ONCE(anv->suspended, false);
++			apple_nvme_start_late_cqe_timer(anv);
+ 			nvme_try_sched_reset(&anv->ctrl);
+ 			return -EIO;
+ 		}
+@@ -4191,6 +4351,7 @@ static int apple_nvme_suspend(struct device *dev)
+ 			dev_err(dev, "refusing to sleep: NVMe shutdown notification didn't complete\n");
+ 			anv->sleep_stop = false;
+ 			WRITE_ONCE(anv->suspended, false);
++			apple_nvme_start_late_cqe_timer(anv);
+ 			nvme_try_sched_reset(&anv->ctrl);
+ 			return -EIO;
+ 		}
+@@ -4265,6 +4426,7 @@ static int apple_nvme_suspend(struct device *dev)
+ 		if (ret && anv->fw_sleep_idled) {
+ 			anv->fw_sleep_idled = false;
+ 			WRITE_ONCE(anv->fw_sleep_restart, true);
++			apple_nvme_start_late_cqe_timer(anv);
+ 			nvme_reset_ctrl(&anv->ctrl);
+ 		}
+ 	}
+diff --git a/fs/btrfs/bio.c b/fs/btrfs/bio.c
+index 00efb318aff8..752fc19ff550 100644
+--- a/fs/btrfs/bio.c
++++ b/fs/btrfs/bio.c
+@@ -6,6 +6,9 @@
+ 
+ #include <linux/blk_types.h>
+ #include <linux/bio.h>
++#include <linux/crc32.h>
++#include <linux/moduleparam.h>
++#include <linux/unaligned.h>
+ #include "bio.h"
+ #include "ctree.h"
+ #include "volumes.h"
+@@ -16,6 +19,38 @@
+ #include "file-item.h"
+ #include "raid-stripe-tree.h"
+ 
++static unsigned int verify_read_part_kb = 128;
++module_param(verify_read_part_kb, uint, 0644);
++MODULE_PARM_DESC(verify_read_part_kb, "Split verified data reads into chunks of this size in KiB (0 disables)");
++
++static unsigned int verify_read_tail_kb = 128;
++module_param(verify_read_tail_kb, uint, 0644);
++MODULE_PARM_DESC(verify_read_tail_kb, "Maximum size in KiB of the final inline tail chunk for split verified reads");
++
++static bool defer_read_csum = true;
++module_param(defer_read_csum, bool, 0644);
++MODULE_PARM_DESC(defer_read_csum, "Overlap direct read checksum tree lookup with NVMe media read");
++
++static bool verify_read_nomerge = true;
++module_param(verify_read_nomerge, bool, 0644);
++MODULE_PARM_DESC(verify_read_nomerge, "Mark split verified data reads REQ_NOMERGE");
++
++static bool inline_read_endio = true;
++module_param(inline_read_endio, bool, 0644);
++MODULE_PARM_DESC(inline_read_endio, "Verify data read checksums inline in sleepable task context");
++
++static bool inline_write_endio = true;
++module_param(inline_write_endio, bool, 0644);
++MODULE_PARM_DESC(inline_write_endio, "Finish sync direct data writes inline in sleepable task context");
++
++static bool inline_write_softirq = true;
++module_param(inline_write_softirq, bool, 0644);
++MODULE_PARM_DESC(inline_write_softirq, "Finish unsplit sync direct data writes inline in softirq context");
++
++static unsigned int async_csum_min_kb = 128;
++module_param(async_csum_min_kb, uint, 0644);
++MODULE_PARM_DESC(async_csum_min_kb, "Minimum write bio size in KiB for async checksum calculation");
++
+ static struct bio_set btrfs_bioset;
+ static struct bio_set btrfs_clone_bioset;
+ static struct bio_set btrfs_repair_bioset;
+@@ -103,6 +138,7 @@ static struct btrfs_bio *btrfs_split_bio(struct btrfs_fs_info *fs_info,
+ 	bbio->can_use_append = orig_bbio->can_use_append;
+ 	bbio->is_scrub = orig_bbio->is_scrub;
+ 	bbio->is_remap = orig_bbio->is_remap;
++	bbio->sync_direct_write = orig_bbio->sync_direct_write;
+ 
+ 	atomic_inc(&orig_bbio->pending_ios);
+ 	return bbio;
+@@ -142,6 +178,13 @@ void btrfs_bio_end_io(struct btrfs_bio *bbio, blk_status_t status)
+ 		 */
+ 		bbio->bio.bi_status = READ_ONCE(bbio->status);
+ 
++		if (bio_op(&bbio->bio) == REQ_OP_READ && is_data_bbio(bbio) &&
++		    bbio->csum_owner == bbio && bbio->csum &&
++		    bbio->csum != bbio->csum_inline) {
++			kvfree(bbio->csum);
++			bbio->csum = NULL;
++		}
++
+ 		if (bbio_has_ordered_extent(bbio)) {
+ 			struct btrfs_ordered_extent *ordered = bbio->ordered;
+ 
+@@ -153,6 +196,25 @@ void btrfs_bio_end_io(struct btrfs_bio *bbio, blk_status_t status)
+ 	}
+ }
+ 
++void btrfs_finish_deferred_read_csum(struct btrfs_bio *bbio)
++{
++	int ret;
++
++	ret = btrfs_lookup_bio_sums_range(bbio, bbio->csum_logical,
++					  bbio->csum_len);
++	atomic_set_release(&bbio->csum_state, ret ? -1 : 1);
++	if (unlikely(ret))
++		cmpxchg(&bbio->status, BLK_STS_OK, errno_to_blk_status(ret));
++	if (atomic_dec_and_test(&bbio->pending_ios)) {
++		bbio->bio.bi_status = READ_ONCE(bbio->status);
++		if (bbio->csum && bbio->csum != bbio->csum_inline) {
++			kvfree(bbio->csum);
++			bbio->csum = NULL;
++		}
++		bbio->end_io(bbio);
++	}
++}
++
+ static int next_repair_mirror(const struct btrfs_failed_bio *fbio, int cur_mirror)
+ {
+ 	if (cur_mirror == fbio->num_copies)
+@@ -330,6 +392,19 @@ static void btrfs_check_read_bio(struct btrfs_bio *bbio, struct btrfs_device *de
+ 	/* Clear the I/O error. A failed repair will reset it. */
+ 	bbio->bio.bi_status = BLK_STS_OK;
+ 
++	if (bbio->csum_owner) {
++		struct btrfs_bio *owner = bbio->csum_owner;
++		int state;
++
++		while ((state = atomic_read_acquire(&owner->csum_state)) == 0)
++			cond_resched();
++		if (unlikely(state < 0))
++			status = BLK_STS_IOERR;
++		else
++			bbio->csum = owner->csum ?
++				owner->csum + bbio->csum_offset : NULL;
++	}
++
+ 	btrfs_bio_for_each_block(paddr, &bbio->bio, iter, step) {
+ 		paddrs[(offset / step) % nr_steps] = paddr;
+ 		offset += step;
+@@ -341,7 +416,7 @@ static void btrfs_check_read_bio(struct btrfs_bio *bbio, struct btrfs_device *de
+ 							 paddrs, fbio);
+ 		}
+ 	}
+-	if (bbio->csum != bbio->csum_inline)
++	if (!bbio->csum_owner && bbio->csum && bbio->csum != bbio->csum_inline)
+ 		kvfree(bbio->csum);
+ 
+ 	if (fbio)
+@@ -396,6 +471,81 @@ static void simple_end_io_work(struct work_struct *work)
+ 	btrfs_bio_end_io(bbio, bbio->bio.bi_status);
+ }
+ 
++static bool btrfs_try_inline_read_endio(struct btrfs_bio *bbio)
++{
++	struct btrfs_inode *inode = bbio->inode;
++	struct btrfs_fs_info *fs_info = inode->root->fs_info;
++	const u32 sectorsize = fs_info->sectorsize;
++	const u32 step = min(sectorsize, PAGE_SIZE);
++	const u32 nr_steps = sectorsize / step;
++	struct bvec_iter iter = bbio->saved_iter;
++	phys_addr_t paddrs[BTRFS_MAX_BLOCKSIZE / PAGE_SIZE];
++	phys_addr_t paddr;
++	u32 offset = 0;
++
++	const u8 *csum_base = bbio->csum;
++
++	if (bbio->bio.bi_pool == &btrfs_repair_bioset ||
++	    btrfs_is_data_reloc_root(inode->root))
++		return false;
++
++	if (bbio->csum_owner) {
++		struct btrfs_bio *owner = bbio->csum_owner;
++		int state = atomic_read_acquire(&owner->csum_state);
++
++		if (unlikely(state <= 0))
++			return false;
++		csum_base = owner->csum ? owner->csum + bbio->csum_offset : NULL;
++	}
++
++	if (csum_base) {
++		if (!IS_ENABLED(CONFIG_HIGHMEM) &&
++		    fs_info->csum_type == BTRFS_CSUM_TYPE_CRC32 &&
++		    sectorsize <= PAGE_SIZE) {
++			const u8 *expected = csum_base;
++			struct bio_vec bvec;
++
++			bio_for_each_bvec(bvec, &bbio->bio, iter) {
++				const u8 *addr = page_address(bvec.bv_page) +
++						 bvec.bv_offset;
++				u32 len = bvec.bv_len;
++				u32 off = 0;
++
++				while (off < len) {
++					u32 csum = ~crc32c(~(u32)0, addr + off,
++							   sectorsize);
++
++					if (unlikely(csum != get_unaligned_le32(expected)))
++						return false;
++					expected += 4;
++					off += sectorsize;
++				}
++			}
++		} else {
++			btrfs_bio_for_each_block(paddr, &bbio->bio, &iter, step) {
++				paddrs[(offset / step) % nr_steps] = paddr;
++				offset += step;
++
++				if (IS_ALIGNED(offset, sectorsize)) {
++					u8 csum[BTRFS_CSUM_SIZE];
++					const u8 *expected = csum_base +
++						((offset - sectorsize) >> fs_info->sectorsize_bits) *
++						fs_info->csum_size;
++
++					btrfs_calculate_block_csum_pages(fs_info, paddrs, csum);
++					if (unlikely(memcmp(csum, expected, fs_info->csum_size) != 0))
++						return false;
++				}
++			}
++		}
++		if (!bbio->csum_owner && bbio->csum && bbio->csum != bbio->csum_inline)
++			kvfree(bbio->csum);
++	}
++
++	btrfs_bio_end_io(bbio, BLK_STS_OK);
++	return true;
++}
++
+ static void btrfs_simple_end_io(struct bio *bio)
+ {
+ 	struct btrfs_bio *bbio = btrfs_bio(bio);
+@@ -406,6 +556,29 @@ static void btrfs_simple_end_io(struct bio *bio)
+ 
+ 	if (bio->bi_status)
+ 		btrfs_log_dev_io_error(bio, dev);
++	else if (is_data_bbio(bbio)) {
++		if (bio_op(bio) == REQ_OP_READ &&
++		    in_task() && !in_softirq() && !irqs_disabled() &&
++		    READ_ONCE(inline_read_endio) &&
++		    btrfs_try_inline_read_endio(bbio))
++			return;
++		if (bio_op(bio) == REQ_OP_WRITE &&
++		    bbio->sync_direct_write && !bio_is_zone_append(bio)) {
++			if (in_task() && !in_softirq() && !irqs_disabled() &&
++			    READ_ONCE(inline_write_endio)) {
++				btrfs_bio_end_io(bbio, BLK_STS_OK);
++				return;
++			}
++			if (READ_ONCE(inline_write_softirq) &&
++			    bbio->bio.bi_pool != &btrfs_clone_bioset &&
++			    atomic_read_acquire(&bbio->pending_ios) == 1 &&
++			    READ_ONCE(bbio->status) == BLK_STS_OK &&
++			    bbio_has_ordered_extent(bbio)) {
++				btrfs_dio_end_io_inline(bbio);
++				return;
++			}
++		}
++	}
+ 
+ 	INIT_WORK(&bbio->end_io_work, simple_end_io_work);
+ 	queue_work(btrfs_end_io_wq(fs_info, bio), &bbio->end_io_work);
+@@ -605,6 +778,9 @@ static void btrfs_submit_bio(struct bio *bio, struct btrfs_io_context *bioc,
+ 
+ static int btrfs_bio_csum(struct btrfs_bio *bbio)
+ {
++	unsigned int min_kb = READ_ONCE(async_csum_min_kb);
++	u64 min_bytes = min_kb ? (u64)min_kb * SZ_1K : BTRFS_ASYNC_CSUM_MIN_SIZE;
++
+ 	if (bbio->bio.bi_opf & REQ_META)
+ 		return btree_csum_one_bio(bbio);
+ 	/*
+@@ -612,8 +788,7 @@ static int btrfs_bio_csum(struct btrfs_bio *bbio)
+ 	 * (stable writes for buffered I/O, bounce buffers for direct I/O), so
+ 	 * the checksum can be generated in parallel with the device write.
+ 	 */
+-	return btrfs_csum_one_bio(bbio,
+-			bbio->bio.bi_iter.bi_size >= BTRFS_ASYNC_CSUM_MIN_SIZE);
++	return btrfs_csum_one_bio(bbio, bbio->bio.bi_iter.bi_size >= min_bytes);
+ }
+ 
+ /*
+@@ -772,6 +947,17 @@ static u64 btrfs_append_map_length(struct btrfs_bio *bbio, u64 map_length)
+ 	return map_length;
+ }
+ 
++static bool btrfs_read_needs_verify(const struct btrfs_bio *bbio)
++{
++	const struct btrfs_inode *inode = bbio->inode;
++
++	return bio_op(&bbio->bio) == REQ_OP_READ && is_data_bbio(bbio) &&
++	       !(bbio->bio.bi_opf & REQ_RAHEAD) &&
++	       !bbio->is_scrub && !(inode->flags & BTRFS_INODE_NODATASUM) &&
++	       !test_bit(BTRFS_FS_STATE_NO_DATA_CSUMS,
++			 &inode->root->fs_info->fs_state);
++}
++
+ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
+ {
+ 	struct btrfs_inode *inode = bbio->inode;
+@@ -782,6 +968,7 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
+ 	u64 map_length = length;
+ 	struct btrfs_io_context *bioc = NULL;
+ 	struct btrfs_io_stripe smap;
++	bool separate_read = false;
+ 	blk_status_t status;
+ 	int ret;
+ 
+@@ -812,6 +999,130 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
+ 	map_length = min(map_length, length);
+ 	if (bbio->can_use_append)
+ 		map_length = btrfs_append_map_length(bbio, map_length);
++	{
++		unsigned int part_kb = READ_ONCE(verify_read_part_kb);
++		unsigned int tail_kb = READ_ONCE(verify_read_tail_kb);
++		u64 part_bytes = round_down((u64)part_kb * SZ_1K, fs_info->sectorsize);
++		u64 tail_bytes = tail_kb ?
++			max_t(u64, fs_info->sectorsize,
++			      round_down((u64)tail_kb * SZ_1K, fs_info->sectorsize)) :
++			part_bytes;
++
++		/*
++		 * Fast path for single-stripe contiguous verified reads: do one
++		 * btrfs_map_block() and one btrfs_lookup_bio_sums() for the whole
++		 * bio, then split and hand each piece its checksum slice.
++		 */
++		if (!bioc && map_length == length &&
++		    bbio->bio.bi_pool != &btrfs_clone_bioset &&
++		    part_bytes >= fs_info->sectorsize &&
++		    map_length > tail_bytes &&
++		    btrfs_read_needs_verify(bbio)) {
++			bool nomerge = bbio->sync_direct_read &&
++				       READ_ONCE(verify_read_nomerge);
++			bool defer = READ_ONCE(defer_read_csum) &&
++				     bbio->sync_direct_read &&
++				     bbio->deferred_csum_slot &&
++				     !*bbio->deferred_csum_slot &&
++				     !btrfs_is_data_reloc_root(inode->root);
++			u8 *all_csum = NULL;
++			size_t csum_off = 0;
++
++			bbio->saved_iter = bio->bi_iter;
++			if (defer) {
++				*bbio->deferred_csum_slot = bbio;
++				bbio->deferred_csum_slot = NULL;
++				bbio->csum = NULL;
++				bbio->csum_owner = bbio;
++				bbio->csum_logical = logical;
++				bbio->csum_len = length;
++				atomic_set(&bbio->csum_state, 0);
++				atomic_inc(&bbio->pending_ios);
++			} else {
++				ret = btrfs_lookup_bio_sums(bbio);
++				status = errno_to_blk_status(ret);
++				if (status)
++					goto fail;
++
++				all_csum = bbio->csum;
++				bbio->csum = NULL;
++			}
++
++			while (bbio->bio.bi_iter.bi_size > tail_bytes) {
++				struct btrfs_bio *split;
++				u64 chunk = min(part_bytes,
++						bbio->bio.bi_iter.bi_size - tail_bytes);
++				size_t slice_csum = (chunk >> fs_info->sectorsize_bits) *
++						    fs_info->csum_size;
++
++				split = btrfs_split_bio(fs_info, bbio, chunk);
++				if (IS_ERR(split))
++					break;
++				if (defer) {
++					split->csum_owner = bbio;
++					split->csum_offset = csum_off;
++				} else if (all_csum) {
++					if (slice_csum <= BTRFS_BIO_INLINE_CSUM_SIZE) {
++						split->csum = split->csum_inline;
++					} else {
++						split->csum = kmalloc(slice_csum, GFP_NOFS);
++						if (!split->csum) {
++							btrfs_bio_end_io(split, BLK_STS_RESOURCE);
++							smap.physical += chunk;
++							csum_off += slice_csum;
++							break;
++						}
++					}
++					memcpy(split->csum, all_csum + csum_off, slice_csum);
++				}
++				split->saved_iter = split->bio.bi_iter;
++				if (nomerge)
++					split->bio.bi_opf |= REQ_NOMERGE;
++				btrfs_bio_counter_inc_blocked(fs_info);
++				btrfs_submit_bio(&split->bio, NULL, &smap, mirror_num);
++				smap.physical += chunk;
++				csum_off += slice_csum;
++			}
++
++			if (defer) {
++				bbio->csum_offset = csum_off;
++			} else if (all_csum) {
++				size_t rem_csum = (bbio->bio.bi_iter.bi_size >>
++						   fs_info->sectorsize_bits) *
++						  fs_info->csum_size;
++
++				if (rem_csum <= BTRFS_BIO_INLINE_CSUM_SIZE) {
++					memcpy(bbio->csum_inline, all_csum + csum_off, rem_csum);
++					bbio->csum = bbio->csum_inline;
++					if (all_csum != bbio->csum_inline)
++						kvfree(all_csum);
++				} else if (csum_off == 0) {
++					bbio->csum = all_csum;
++				} else {
++					memmove(all_csum, all_csum + csum_off, rem_csum);
++					bbio->csum = all_csum;
++				}
++			}
++			bbio->saved_iter = bbio->bio.bi_iter;
++			if (nomerge)
++				bbio->bio.bi_opf |= REQ_NOMERGE;
++			btrfs_submit_bio(&bbio->bio, NULL, &smap, mirror_num);
++			return true;
++		}
++
++		if (part_bytes >= fs_info->sectorsize &&
++		    btrfs_read_needs_verify(bbio)) {
++			if (map_length > part_bytes) {
++				map_length = part_bytes;
++				if (bbio->sync_direct_read) {
++					bbio->split_verify_read = true;
++					separate_read = true;
++				}
++			} else if (bbio->split_verify_read) {
++				separate_read = true;
++			}
++		}
++	}
+ 
+ 	if (map_length < length) {
+ 		struct btrfs_bio *split;
+@@ -826,6 +1137,8 @@ static bool btrfs_submit_chunk(struct btrfs_bio *bbio, int mirror_num)
+ 		bbio = split;
+ 		bio = &bbio->bio;
+ 	}
++	if (separate_read && READ_ONCE(verify_read_nomerge))
++		bio->bi_opf |= REQ_NOMERGE;
+ 
+ 	/*
+ 	 * Save the iter for the end_io handler and preload the checksums for
+diff --git a/fs/btrfs/bio.h b/fs/btrfs/bio.h
+index baf0506bc59a..c80229df84be 100644
+--- a/fs/btrfs/bio.h
++++ b/fs/btrfs/bio.h
+@@ -16,7 +16,7 @@ struct btrfs_bio;
+ struct btrfs_fs_info;
+ struct btrfs_inode;
+ 
+-#define BTRFS_BIO_INLINE_CSUM_SIZE	64
++#define BTRFS_BIO_INLINE_CSUM_SIZE	256
+ 
+ typedef void (*btrfs_bio_end_io_t)(struct btrfs_bio *bbio);
+ 
+@@ -44,6 +44,12 @@ struct btrfs_bio {
+ 			u8 *csum;
+ 			u8 csum_inline[BTRFS_BIO_INLINE_CSUM_SIZE];
+ 			struct bvec_iter saved_iter;
++			struct btrfs_bio *csum_owner;
++			struct btrfs_bio **deferred_csum_slot;
++			u64 csum_logical;
++			u32 csum_len;
++			u32 csum_offset;
++			atomic_t csum_state;
+ 		};
+ 
+ 		/*
+@@ -95,6 +101,15 @@ struct btrfs_bio {
+ 	/* Whether the bio is written using zone append. */
+ 	bool can_use_append:1;
+ 
++	/* A synchronous direct reader is waiting for this submission. */
++	bool sync_direct_read:1;
++
++	/* A synchronous direct writer is waiting for this submission. */
++	bool sync_direct_write:1;
++
++	/* This bio is part of a read split for parallel checksum verification. */
++	bool split_verify_read:1;
++
+ 	/*
+ 	 * This member must come last, bio_alloc_bioset will allocate enough
+ 	 * bytes for entire btrfs_bio but relies on bio being last.
+@@ -116,6 +131,8 @@ struct btrfs_bio *btrfs_bio_alloc(unsigned int nr_vecs, blk_opf_t opf,
+ 				  struct btrfs_inode *inode, u64 file_offset,
+ 				  btrfs_bio_end_io_t end_io, void *private);
+ void btrfs_bio_end_io(struct btrfs_bio *bbio, blk_status_t status);
++void btrfs_dio_end_io_inline(struct btrfs_bio *bbio);
++void btrfs_finish_deferred_read_csum(struct btrfs_bio *bbio);
+ 
+ /* Submit using blkcg_punt_bio_submit. */
+ #define REQ_BTRFS_CGROUP_PUNT			REQ_FS_PRIVATE
+diff --git a/fs/btrfs/direct-io.c b/fs/btrfs/direct-io.c
+index 1184da49acfd..971b5120218f 100644
+--- a/fs/btrfs/direct-io.c
++++ b/fs/btrfs/direct-io.c
+@@ -1,7 +1,9 @@
+ // SPDX-License-Identifier: GPL-2.0
+ 
++#include <linux/blk-bdev-poll.h>
+ #include <linux/fsverity.h>
+ #include <linux/iomap.h>
++#include <linux/moduleparam.h>
+ #include "ctree.h"
+ #include "delalloc-space.h"
+ #include "direct-io.h"
+@@ -13,6 +15,38 @@
+ #include "bio.h"
+ #include "ordered-data.h"
+ 
++static unsigned int pipeline_write_kb = 256;
++module_param(pipeline_write_kb, uint, 0644);
++MODULE_PARM_DESC(pipeline_write_kb, "Chunk size in KiB for pipelined bounced direct writes (0 disables)");
++
++static bool pipeline_write_nomerge = true;
++module_param(pipeline_write_nomerge, bool, 0644);
++MODULE_PARM_DESC(pipeline_write_nomerge, "Mark pipelined bounced direct writes REQ_NOMERGE");
++
++static unsigned int dio_poll_min_kb = 64;
++module_param(dio_poll_min_kb, uint, 0644);
++MODULE_PARM_DESC(dio_poll_min_kb, "Minimum sync direct I/O size in KiB for hybrid polling (0 disables)");
++
++static unsigned int dio_poll_max_us = 1000;
++module_param(dio_poll_max_us, uint, 0644);
++MODULE_PARM_DESC(dio_poll_max_us, "Maximum hybrid poll time in microseconds for sync direct I/O");
++
++static unsigned int dio_poll_read_sleep_us = 0;
++module_param(dio_poll_read_sleep_us, uint, 0644);
++MODULE_PARM_DESC(dio_poll_read_sleep_us, "Initial sleep in microseconds before polling sync direct reads");
++
++static unsigned int dio_poll_write_sleep_us = 0;
++module_param(dio_poll_write_sleep_us, uint, 0644);
++MODULE_PARM_DESC(dio_poll_write_sleep_us, "Initial sleep in microseconds before polling sync direct writes");
++
++static bool dio_poll_reads = true;
++module_param(dio_poll_reads, bool, 0644);
++MODULE_PARM_DESC(dio_poll_reads, "Enable hybrid polling for sync direct reads");
++
++static bool dio_poll_writes = true;
++module_param(dio_poll_writes, bool, 0644);
++MODULE_PARM_DESC(dio_poll_writes, "Enable hybrid polling for sync direct writes");
++
+ struct btrfs_dio_data {
+ 	loff_t old_isize;
+ 	struct extent_changeset *data_reserved;
+@@ -20,6 +54,10 @@ struct btrfs_dio_data {
+ 	bool data_space_reserved;
+ 	bool nocow_done;
+ 	bool updated_isize;
++	bool sync_direct_read;
++	bool sync_direct_write;
++	bool shared_ordered;
++	struct btrfs_bio *deferred_csum_bbio;
+ };
+ 
+ struct btrfs_dio_private {
+@@ -491,7 +529,16 @@ static int btrfs_dio_iomap_begin(struct inode *inode, loff_t start,
+ 		}
+ 	}
+ 
+-	memset(dio_data, 0, sizeof(*dio_data));
++	{
++		bool sync_read = dio_data->sync_direct_read;
++		bool sync_write = dio_data->sync_direct_write;
++		struct btrfs_bio *deferred_csum = dio_data->deferred_csum_bbio;
++
++		memset(dio_data, 0, sizeof(*dio_data));
++		dio_data->sync_direct_read = sync_read;
++		dio_data->sync_direct_write = sync_write;
++		dio_data->deferred_csum_bbio = deferred_csum;
++	}
+ 
+ 	/*
+ 	 * We always try to allocate data space and must do it before locking
+@@ -747,7 +794,8 @@ static int btrfs_dio_iomap_end(struct inode *inode, loff_t pos, loff_t length,
+ 		 * So for the OE at dio_data->ordered, it's the part that is not
+ 		 * submitted, and should be marked as fully truncated.
+ 		 */
+-		btrfs_mark_ordered_extent_truncated(dio_data->ordered, 0);
++		btrfs_mark_ordered_extent_truncated(dio_data->ordered,
++				dio_data->shared_ordered ? written : 0);
+ 		btrfs_finish_ordered_extent(dio_data->ordered,
+ 					    pos + written, length - written, true);
+ 		ret = -ENOTBLK;
+@@ -784,6 +832,18 @@ static void btrfs_dio_end_io(struct btrfs_bio *bbio)
+ 	iomap_dio_bio_end_io(bio);
+ }
+ 
++void btrfs_dio_end_io_inline(struct btrfs_bio *bbio)
++{
++	struct btrfs_dio_private *dip =
++		container_of(bbio, struct btrfs_dio_private, bbio);
++	struct btrfs_ordered_extent *ordered = bbio->ordered;
++	struct bio *bio = &bbio->bio;
++
++	btrfs_finish_ordered_extent_put(ordered, dip->file_offset, dip->bytes);
++	bio->bi_private = bbio->private;
++	iomap_dio_bio_end_io(bio);
++}
++
+ static int btrfs_extract_ordered_extent(struct btrfs_bio *bbio,
+ 					struct btrfs_ordered_extent *ordered)
+ {
+@@ -832,6 +892,10 @@ static void btrfs_dio_submit_io(const struct iomap_iter *iter, struct bio *bio,
+ 
+ 	btrfs_bio_init(bbio, BTRFS_I(iter->inode), file_offset,
+ 		       btrfs_dio_end_io, bio->bi_private);
++	bbio->sync_direct_read = dio_data->sync_direct_read;
++	bbio->sync_direct_write = dio_data->sync_direct_write;
++	if (dio_data->sync_direct_read && !dio_data->deferred_csum_bbio)
++		bbio->deferred_csum_slot = &dio_data->deferred_csum_bbio;
+ 
+ 	dip->file_offset = file_offset;
+ 	dip->bytes = bio->bi_iter.bi_size;
+@@ -844,16 +908,33 @@ static void btrfs_dio_submit_io(const struct iomap_iter *iter, struct bio *bio,
+ 	 * remaining pages is blocked on the outstanding ordered extent.
+ 	 */
+ 	if (iter->flags & IOMAP_WRITE) {
+-		int ret;
+-
+-		ret = btrfs_extract_ordered_extent(bbio, dio_data->ordered);
+-		if (ret) {
+-			btrfs_finish_ordered_extent(dio_data->ordered,
+-						    file_offset, dip->bytes,
+-						    !ret);
+-			bio->bi_status = errno_to_blk_status(ret);
+-			iomap_dio_bio_end_io(bio);
+-			return;
++		if (dio_data->shared_ordered) {
++			bool is_last = (file_offset + dip->bytes ==
++					dio_data->ordered->file_offset +
++					dio_data->ordered->num_bytes);
++
++			refcount_inc(&dio_data->ordered->refs);
++			bbio->ordered = dio_data->ordered;
++			if (READ_ONCE(pipeline_write_nomerge))
++				bio->bi_opf |= REQ_NOMERGE;
++			if (is_last) {
++				blk_crypt_inline_write_begin();
++				btrfs_submit_bbio(bbio, 0);
++				blk_crypt_inline_write_end();
++				return;
++			}
++		} else {
++			int ret;
++
++			ret = btrfs_extract_ordered_extent(bbio, dio_data->ordered);
++			if (ret) {
++				btrfs_finish_ordered_extent(dio_data->ordered,
++							    file_offset, dip->bytes,
++							    !ret);
++				bio->bi_status = errno_to_blk_status(ret);
++				iomap_dio_bio_end_io(bio);
++				return;
++			}
+ 		}
+ 	}
+ 
+@@ -867,7 +948,60 @@ static const struct iomap_ops btrfs_dio_iomap_ops = {
+ 	.iomap_next             = btrfs_dio_iomap_next,
+ };
+ 
++static void btrfs_dio_after_submit(const struct kiocb *iocb, void *private)
++{
++	struct btrfs_dio_data *data = private;
++	struct btrfs_bio *bbio;
++
++	if (!data || !data->deferred_csum_bbio)
++		return;
++	bbio = data->deferred_csum_bbio;
++	data->deferred_csum_bbio = NULL;
++	btrfs_finish_deferred_read_csum(bbio);
++}
++
++static size_t btrfs_pipeline_write_size(const struct iomap_iter *iter)
++{
++	struct btrfs_dio_data *data = iter->private;
++	unsigned int kb = READ_ONCE(pipeline_write_kb);
++
++	if (!kb || !data->ordered ||
++	    !test_bit(BTRFS_ORDERED_REGULAR, &data->ordered->flags))
++		return 0;
++	data->shared_ordered = true;
++	return (size_t)kb * SZ_1K;
++}
++
++static bool btrfs_dio_poll_cfg(const struct kiocb *iocb, size_t size,
++			       bool is_write, struct iomap_dio_poll_cfg *cfg)
++{
++	unsigned int min_kb = READ_ONCE(dio_poll_min_kb);
++	unsigned int max_us = READ_ONCE(dio_poll_max_us);
++	struct btrfs_fs_info *fs_info;
++	struct btrfs_device *dev;
++
++	if (!min_kb || !max_us || size < (size_t)min_kb * SZ_1K)
++		return false;
++	if (is_write ? !READ_ONCE(dio_poll_writes) : !READ_ONCE(dio_poll_reads))
++		return false;
++	fs_info = BTRFS_I(file_inode(iocb->ki_filp))->root->fs_info;
++	if (fs_info->fs_devices->num_devices != 1)
++		return false;
++	dev = READ_ONCE(fs_info->fs_devices->latest_dev);
++	if (!dev || !dev->bdev)
++		return false;
++
++	cfg->bdev = dev->bdev;
++	cfg->max_us = max_us;
++	cfg->sleep_us = is_write ? READ_ONCE(dio_poll_write_sleep_us) :
++				   READ_ONCE(dio_poll_read_sleep_us);
++	return true;
++}
++
+ static const struct iomap_dio_ops btrfs_dio_ops = {
++	.pipeline_write_size	= btrfs_pipeline_write_size,
++	.after_submit		= btrfs_dio_after_submit,
++	.poll_cfg		= btrfs_dio_poll_cfg,
+ 	.submit_io		= btrfs_dio_submit_io,
+ 	.bio_set		= &btrfs_dio_bioset,
+ };
+@@ -875,7 +1009,9 @@ static const struct iomap_dio_ops btrfs_dio_ops = {
+ static ssize_t btrfs_dio_read(struct kiocb *iocb, struct iov_iter *iter,
+ 			      size_t done_before)
+ {
+-	struct btrfs_dio_data data = { 0 };
++	struct btrfs_dio_data data = {
++		.sync_direct_read = is_sync_kiocb(iocb),
++	};
+ 
+ 	return iomap_dio_rw(iocb, iter, &btrfs_dio_iomap_ops, &btrfs_dio_ops,
+ 			    IOMAP_DIO_PARTIAL | IOMAP_DIO_FSBLOCK_ALIGNED, &data, done_before);
+@@ -903,15 +1039,24 @@ static bool need_stable_write(struct btrfs_inode *inode)
+ static struct iomap_dio *btrfs_dio_write(struct kiocb *iocb, struct iov_iter *iter,
+ 					 size_t done_before)
+ {
+-	struct btrfs_dio_data data = { 0 };
++	struct btrfs_dio_data data = {
++		.sync_direct_write = is_sync_kiocb(iocb),
++	};
+ 	unsigned int dio_flags = IOMAP_DIO_PARTIAL | IOMAP_DIO_FSBLOCK_ALIGNED;
++	struct inode *inode = file_inode(iocb->ki_filp);
+ 
+-	if (need_stable_write(BTRFS_I(file_inode(iocb->ki_filp)))) {
++	if (need_stable_write(BTRFS_I(inode))) {
+ 		/* For now no support for BOUNCE and NOWAIT direct write. */
+ 		if (iocb->ki_flags & IOCB_NOWAIT)
+ 			return ERR_PTR(-EAGAIN);
+ 
+ 		dio_flags |= IOMAP_DIO_BOUNCE;
++		if (READ_ONCE(pipeline_write_kb) && is_sync_kiocb(iocb) &&
++		    !(iocb->ki_flags & (IOCB_ATOMIC | IOCB_DSYNC | IOCB_SYNC |
++					IOCB_HIPRI | IOCB_APPEND)) &&
++		    !(BTRFS_I(inode)->flags & BTRFS_INODE_NODATASUM) &&
++		    iov_iter_count(iter) >= SZ_512K)
++			dio_flags |= IOMAP_DIO_PIPELINE_BOUNCE;
+ 	}
+ 
+ 	return __iomap_dio_rw(iocb, iter, &btrfs_dio_iomap_ops, &btrfs_dio_ops,
+diff --git a/fs/btrfs/extent_io.c b/fs/btrfs/extent_io.c
+index 15a508a682e3..ef12d3daf808 100644
+--- a/fs/btrfs/extent_io.c
++++ b/fs/btrfs/extent_io.c
+@@ -2003,11 +2003,15 @@ static noinline_for_stack int extent_writepage_io(struct btrfs_inode *inode,
+ 			 * there must be an ordered extent.
+ 			 */
+ 			ASSERT(ordered != NULL);
+-			spin_lock(&inode->ordered_tree_lock);
+-			set_bit(BTRFS_ORDERED_TRUNCATED, &ordered->flags);
+-			ordered->truncated_len = min(ordered->truncated_len,
+-						     cur - ordered->file_offset);
+-			spin_unlock(&inode->ordered_tree_lock);
++			{
++				unsigned long irq_flags;
++
++				spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
++				set_bit(BTRFS_ORDERED_TRUNCATED, &ordered->flags);
++				ordered->truncated_len = min(ordered->truncated_len,
++							     cur - ordered->file_offset);
++				spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
++			}
+ 			btrfs_put_ordered_extent(ordered);
+ 
+ 			btrfs_mark_ordered_io_finished(inode, cur, fs_info->sectorsize, true);
+diff --git a/fs/btrfs/file-item.c b/fs/btrfs/file-item.c
+index 54dc340b10fd..c7fd73bb76fb 100644
+--- a/fs/btrfs/file-item.c
++++ b/fs/btrfs/file-item.c
+@@ -345,7 +345,8 @@ static int search_csum_tree(struct btrfs_fs_info *fs_info,
+  *
+  * Return: BLK_STS_RESOURCE if allocating memory fails, BLK_STS_OK otherwise.
+  */
+-int btrfs_lookup_bio_sums(struct btrfs_bio *bbio)
++int btrfs_lookup_bio_sums_range(struct btrfs_bio *bbio, u64 orig_disk_bytenr,
++				u32 orig_len)
+ {
+ 	struct btrfs_inode *inode = bbio->inode;
+ 	struct btrfs_fs_info *fs_info = inode->root->fs_info;
+@@ -353,8 +354,6 @@ int btrfs_lookup_bio_sums(struct btrfs_bio *bbio)
+ 	BTRFS_PATH_AUTO_FREE(path);
+ 	const u32 sectorsize = fs_info->sectorsize;
+ 	const u32 csum_size = fs_info->csum_size;
+-	u32 orig_len = bio->bi_iter.bi_size;
+-	u64 orig_disk_bytenr = bio->bi_iter.bi_sector << SECTOR_SHIFT;
+ 	const unsigned int nblocks = orig_len >> fs_info->sectorsize_bits;
+ 	int ret = 0;
+ 	u32 bio_offset = 0;
+@@ -510,6 +509,15 @@ int btrfs_lookup_bio_sums(struct btrfs_bio *bbio)
+ 	return ret;
+ }
+ 
++int btrfs_lookup_bio_sums(struct btrfs_bio *bbio)
++{
++	struct bio *bio = &bbio->bio;
++
++	return btrfs_lookup_bio_sums_range(bbio,
++					   bio->bi_iter.bi_sector << SECTOR_SHIFT,
++					   bio->bi_iter.bi_size);
++}
++
+ /*
+  * Search for checksums for a given logical range.
+  *
+diff --git a/fs/btrfs/file-item.h b/fs/btrfs/file-item.h
+index 6c678787c770..df0f9fa5cee4 100644
+--- a/fs/btrfs/file-item.h
++++ b/fs/btrfs/file-item.h
+@@ -53,6 +53,8 @@ static inline u32 btrfs_file_extent_calc_inline_size(u32 datasize)
+ 
+ int btrfs_del_csums(struct btrfs_trans_handle *trans,
+ 		    struct btrfs_root *root, u64 bytenr, u64 len);
++int btrfs_lookup_bio_sums_range(struct btrfs_bio *bbio, u64 orig_disk_bytenr,
++				u32 orig_len);
+ int btrfs_lookup_bio_sums(struct btrfs_bio *bbio);
+ int btrfs_insert_hole_extent(struct btrfs_trans_handle *trans,
+ 			     struct btrfs_root *root, u64 objectid, u64 pos,
+diff --git a/fs/btrfs/ordered-data.c b/fs/btrfs/ordered-data.c
+index b32d4eabe0ab..f2c9eff65909 100644
+--- a/fs/btrfs/ordered-data.c
++++ b/fs/btrfs/ordered-data.c
+@@ -251,19 +251,23 @@ static void insert_ordered_extent(struct btrfs_ordered_extent *entry)
+ 	/* One ref for the tree. */
+ 	refcount_inc(&entry->refs);
+ 
+-	spin_lock(&inode->ordered_tree_lock);
+-	node = tree_insert(&inode->ordered_tree, entry->file_offset,
+-			   &entry->rb_node);
+-	if (unlikely(node)) {
+-		struct btrfs_ordered_extent *exist =
+-			rb_entry(node, struct btrfs_ordered_extent, rb_node);
++	{
++		unsigned long irq_flags;
+ 
+-		btrfs_panic(fs_info, -EEXIST,
++		spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
++		node = tree_insert(&inode->ordered_tree, entry->file_offset,
++				   &entry->rb_node);
++		if (unlikely(node)) {
++			struct btrfs_ordered_extent *exist =
++				rb_entry(node, struct btrfs_ordered_extent, rb_node);
++
++			btrfs_panic(fs_info, -EEXIST,
+ "overlapping ordered extents, existing oe file_offset %llu num_bytes %llu flags 0x%lx, new oe file_offset %llu num_bytes %llu flags 0x%lx",
+-			    exist->file_offset, exist->num_bytes, exist->flags,
+-			    entry->file_offset, entry->num_bytes, entry->flags);
++				    exist->file_offset, exist->num_bytes, exist->flags,
++				    entry->file_offset, entry->num_bytes, entry->flags);
++		}
++		spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ 	}
+-	spin_unlock(&inode->ordered_tree_lock);
+ 
+ 	spin_lock(&root->ordered_extent_lock);
+ 	list_add_tail(&entry->root_extent_list,
+@@ -347,9 +351,11 @@ void btrfs_add_ordered_sum(struct btrfs_ordered_extent *entry,
+ {
+ 	struct btrfs_inode *inode = entry->inode;
+ 
+-	spin_lock(&inode->ordered_tree_lock);
++	unsigned long irq_flags;
++
++	spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 	list_add_tail(&sum->list, &entry->csum_list);
+-	spin_unlock(&inode->ordered_tree_lock);
++	spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ }
+ 
+ void btrfs_mark_ordered_extent_error(struct btrfs_ordered_extent *ordered)
+@@ -363,11 +369,13 @@ void btrfs_mark_ordered_extent_truncated(struct btrfs_ordered_extent *ordered,
+ {
+ 	struct btrfs_inode *inode = ordered->inode;
+ 
++	unsigned long irq_flags;
++
+ 	ASSERT(truncate_len <= ordered->num_bytes);
+-	spin_lock(&inode->ordered_tree_lock);
++	spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 	set_bit(BTRFS_ORDERED_TRUNCATED, &ordered->flags);
+ 	ordered->truncated_len = min(ordered->truncated_len, truncate_len);
+-	spin_unlock(&inode->ordered_tree_lock);
++	spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ }
+ 
+ static void finish_ordered_fn(struct btrfs_work *work)
+@@ -434,10 +442,12 @@ void btrfs_finish_ordered_extent(struct btrfs_ordered_extent *ordered,
+ 
+ 	trace_btrfs_finish_ordered_extent(inode, file_offset, len, uptodate);
+ 
+-	spin_lock(&inode->ordered_tree_lock);
++	unsigned long irq_flags;
++
++	spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 	ret = can_finish_ordered_extent(ordered, file_offset, len,
+ 					uptodate);
+-	spin_unlock(&inode->ordered_tree_lock);
++	spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ 
+ 	/*
+ 	 * If this is a COW write it means we created new extent maps for the
+@@ -474,6 +484,26 @@ void btrfs_finish_ordered_extent(struct btrfs_ordered_extent *ordered,
+ 		btrfs_queue_ordered_fn(ordered);
+ }
+ 
++void btrfs_finish_ordered_extent_put(struct btrfs_ordered_extent *ordered,
++				     u64 file_offset, u64 len)
++{
++	struct btrfs_inode *inode = ordered->inode;
++	unsigned long irq_flags;
++	bool ret;
++
++	trace_btrfs_finish_ordered_extent(inode, file_offset, len, true);
++
++	spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
++	ret = can_finish_ordered_extent(ordered, file_offset, len, true);
++	spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
++
++	trace_btrfs_ordered_extent_put(inode, ordered);
++	WARN_ON_ONCE(refcount_dec_and_test(&ordered->refs));
++
++	if (ret)
++		btrfs_queue_ordered_fn(ordered);
++}
++
+ /*
+  * Mark all ordered extents io inside the specified range finished.
+  *
+@@ -497,7 +527,9 @@ void btrfs_mark_ordered_io_finished(struct btrfs_inode *inode,
+ 
+ 	trace_btrfs_writepage_end_io_hook(inode, file_offset, end - 1, uptodate);
+ 
+-	spin_lock(&inode->ordered_tree_lock);
++	unsigned long irq_flags;
++
++	spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 	while (cur < end) {
+ 		u64 entry_end;
+ 		u64 this_end;
+@@ -549,13 +581,13 @@ void btrfs_mark_ordered_io_finished(struct btrfs_inode *inode,
+ 		ASSERT(len < U32_MAX);
+ 
+ 		if (can_finish_ordered_extent(entry, cur, len, uptodate)) {
+-			spin_unlock(&inode->ordered_tree_lock);
++			spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ 			btrfs_queue_ordered_fn(entry);
+-			spin_lock(&inode->ordered_tree_lock);
++			spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 		}
+ 		cur += len;
+ 	}
+-	spin_unlock(&inode->ordered_tree_lock);
++	spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ }
+ 
+ /*
+@@ -583,7 +615,9 @@ bool btrfs_dec_test_ordered_pending(struct btrfs_inode *inode,
+ 	struct btrfs_ordered_extent *entry = NULL;
+ 	bool finished = false;
+ 
+-	spin_lock(&inode->ordered_tree_lock);
++	unsigned long irq_flags;
++
++	spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 	if (cached && *cached) {
+ 		entry = *cached;
+ 		goto have_entry;
+@@ -620,7 +654,7 @@ bool btrfs_dec_test_ordered_pending(struct btrfs_inode *inode,
+ 		refcount_inc(&entry->refs);
+ 		trace_btrfs_ordered_extent_dec_test_pending(inode, entry);
+ 	}
+-	spin_unlock(&inode->ordered_tree_lock);
++	spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ 	return finished;
+ }
+ 
+@@ -685,15 +719,19 @@ void btrfs_remove_ordered_extent(struct btrfs_ordered_extent *entry)
+ 	percpu_counter_add_batch(&fs_info->ordered_bytes, -entry->num_bytes,
+ 				 fs_info->delalloc_batch);
+ 
+-	spin_lock(&btrfs_inode->ordered_tree_lock);
+-	node = &entry->rb_node;
+-	rb_erase(node, &btrfs_inode->ordered_tree);
+-	RB_CLEAR_NODE(node);
+-	if (btrfs_inode->ordered_tree_last == node)
+-		btrfs_inode->ordered_tree_last = NULL;
+-	set_bit(BTRFS_ORDERED_COMPLETE, &entry->flags);
+-	pending = test_and_clear_bit(BTRFS_ORDERED_PENDING, &entry->flags);
+-	spin_unlock(&btrfs_inode->ordered_tree_lock);
++	{
++		unsigned long irq_flags;
++
++		spin_lock_irqsave(&btrfs_inode->ordered_tree_lock, irq_flags);
++		node = &entry->rb_node;
++		rb_erase(node, &btrfs_inode->ordered_tree);
++		RB_CLEAR_NODE(node);
++		if (btrfs_inode->ordered_tree_last == node)
++			btrfs_inode->ordered_tree_last = NULL;
++		set_bit(BTRFS_ORDERED_COMPLETE, &entry->flags);
++		pending = test_and_clear_bit(BTRFS_ORDERED_PENDING, &entry->flags);
++		spin_unlock_irqrestore(&btrfs_inode->ordered_tree_lock, irq_flags);
++	}
+ 
+ 	/*
+ 	 * The current running transaction is waiting on us, we need to let it
+@@ -979,7 +1017,9 @@ struct btrfs_ordered_extent *btrfs_lookup_ordered_extent(struct btrfs_inode *ino
+ 	struct rb_node *node;
+ 	struct btrfs_ordered_extent *entry = NULL;
+ 
+-	spin_lock(&inode->ordered_tree_lock);
++	unsigned long irq_flags;
++
++	spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 	node = ordered_tree_search(inode, file_offset);
+ 	if (!node)
+ 		goto out;
+@@ -992,7 +1032,7 @@ struct btrfs_ordered_extent *btrfs_lookup_ordered_extent(struct btrfs_inode *ino
+ 		trace_btrfs_ordered_extent_lookup(inode, entry);
+ 	}
+ out:
+-	spin_unlock(&inode->ordered_tree_lock);
++	spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ 	return entry;
+ }
+ 
+@@ -1005,7 +1045,9 @@ struct btrfs_ordered_extent *btrfs_lookup_ordered_range(
+ 	struct rb_node *node;
+ 	struct btrfs_ordered_extent *entry = NULL;
+ 
+-	spin_lock(&inode->ordered_tree_lock);
++	unsigned long irq_flags;
++
++	spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 	node = ordered_tree_search(inode, file_offset);
+ 	if (!node) {
+ 		node = ordered_tree_search(inode, file_offset + len);
+@@ -1032,7 +1074,7 @@ struct btrfs_ordered_extent *btrfs_lookup_ordered_range(
+ 		refcount_inc(&entry->refs);
+ 		trace_btrfs_ordered_extent_lookup_range(inode, entry);
+ 	}
+-	spin_unlock(&inode->ordered_tree_lock);
++	spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ 	return entry;
+ }
+ 
+@@ -1047,7 +1089,9 @@ void btrfs_get_ordered_extents_for_logging(struct btrfs_inode *inode,
+ 
+ 	btrfs_assert_inode_locked(inode);
+ 
+-	spin_lock(&inode->ordered_tree_lock);
++	unsigned long irq_flags;
++
++	spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 	for (n = rb_first(&inode->ordered_tree); n; n = rb_next(n)) {
+ 		struct btrfs_ordered_extent *ordered;
+ 
+@@ -1061,7 +1105,7 @@ void btrfs_get_ordered_extents_for_logging(struct btrfs_inode *inode,
+ 		refcount_inc(&ordered->refs);
+ 		trace_btrfs_ordered_extent_lookup_for_logging(inode, ordered);
+ 	}
+-	spin_unlock(&inode->ordered_tree_lock);
++	spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ }
+ 
+ /*
+@@ -1074,7 +1118,9 @@ btrfs_lookup_first_ordered_extent(struct btrfs_inode *inode, u64 file_offset)
+ 	struct rb_node *node;
+ 	struct btrfs_ordered_extent *entry = NULL;
+ 
+-	spin_lock(&inode->ordered_tree_lock);
++	unsigned long irq_flags;
++
++	spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 	node = ordered_tree_search(inode, file_offset);
+ 	if (!node)
+ 		goto out;
+@@ -1083,7 +1129,7 @@ btrfs_lookup_first_ordered_extent(struct btrfs_inode *inode, u64 file_offset)
+ 	refcount_inc(&entry->refs);
+ 	trace_btrfs_ordered_extent_lookup_first(inode, entry);
+ out:
+-	spin_unlock(&inode->ordered_tree_lock);
++	spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ 	return entry;
+ }
+ 
+@@ -1105,7 +1151,9 @@ struct btrfs_ordered_extent *btrfs_lookup_first_ordered_range(
+ 	struct rb_node *next;
+ 	struct btrfs_ordered_extent *entry = NULL;
+ 
+-	spin_lock(&inode->ordered_tree_lock);
++	unsigned long irq_flags;
++
++	spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 	node = inode->ordered_tree.rb_node;
+ 	/*
+ 	 * Here we don't want to use tree_search() which will use tree->last
+@@ -1160,7 +1208,7 @@ struct btrfs_ordered_extent *btrfs_lookup_first_ordered_range(
+ 		trace_btrfs_ordered_extent_lookup_first_range(inode, entry);
+ 	}
+ 
+-	spin_unlock(&inode->ordered_tree_lock);
++	spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ 	return entry;
+ }
+ 
+@@ -1305,6 +1353,7 @@ struct btrfs_ordered_extent *btrfs_split_ordered_extent(
+ 	 * trimming and silence tools like KCSAN.
+ 	 */
+ 	spin_lock_irq(&root->ordered_extent_lock);
++	/* IRQs are disabled by ordered_extent_lock, blocking softirqs. */
+ 	spin_lock(&inode->ordered_tree_lock);
+ 
+ 	/*
+diff --git a/fs/btrfs/ordered-data.h b/fs/btrfs/ordered-data.h
+index 8d5d5ba1e02f..f546bda1834c 100644
+--- a/fs/btrfs/ordered-data.h
++++ b/fs/btrfs/ordered-data.h
+@@ -171,6 +171,8 @@ void btrfs_put_ordered_extent(struct btrfs_ordered_extent *entry);
+ void btrfs_remove_ordered_extent(struct btrfs_ordered_extent *entry);
+ void btrfs_finish_ordered_extent(struct btrfs_ordered_extent *ordered,
+ 				 u64 file_offset, u64 len, bool uptodate);
++void btrfs_finish_ordered_extent_put(struct btrfs_ordered_extent *ordered,
++				     u64 file_offset, u64 len);
+ void btrfs_mark_ordered_io_finished(struct btrfs_inode *inode,
+ 				    u64 file_offset, u64 num_bytes, bool uptodate);
+ bool btrfs_dec_test_ordered_pending(struct btrfs_inode *inode,
+diff --git a/fs/btrfs/space-info.c b/fs/btrfs/space-info.c
+index 39a28e1bec8a..3b3c8e1bd312 100644
+--- a/fs/btrfs/space-info.c
++++ b/fs/btrfs/space-info.c
+@@ -2,6 +2,7 @@
+ 
+ #include <linux/spinlock.h>
+ #include <linux/minmax.h>
++#include <linux/moduleparam.h>
+ #include "misc.h"
+ #include "ctree.h"
+ #include "space-info.h"
+@@ -17,6 +18,22 @@
+ #include "zoned.h"
+ #include "delayed-inode.h"
+ 
++static bool alloc_chunk_before_commit = true;
++module_param(alloc_chunk_before_commit, bool, 0644);
++MODULE_PARM_DESC(alloc_chunk_before_commit, "Allow metadata chunk allocation before forcing COMMIT_TRANS when unallocated space is available and pinned bytes are modest");
++
++static unsigned int max_meta_alloc_mb = 2048;
++module_param(max_meta_alloc_mb, uint, 0644);
++MODULE_PARM_DESC(max_meta_alloc_mb, "Maximum metadata space_info total_bytes in MiB for pre-commit chunk allocation");
++
++static unsigned int meta_overcommit_shift = 2;
++module_param(meta_overcommit_shift, uint, 0644);
++MODULE_PARM_DESC(meta_overcommit_shift, "Right-shift divisor for FLUSH_ALL metadata overcommit headroom (default 2, range 1..6)");
++
++static unsigned int meta_overcommit_max_mb = 6144;
++module_param(meta_overcommit_max_mb, uint, 0644);
++MODULE_PARM_DESC(meta_overcommit_max_mb, "Upper cap in MiB for widened FLUSH_ALL metadata overcommit headroom (0 disables cap)");
++
+ /*
+  * HOW DOES SPACE RESERVATION WORK
+  *
+@@ -450,7 +467,8 @@ static u64 calc_effective_data_chunk_size(const struct btrfs_fs_info *fs_info)
+ }
+ 
+ static u64 calc_available_free_space(const struct btrfs_space_info *space_info,
+-				     enum btrfs_reserve_flush_enum flush)
++				     enum btrfs_reserve_flush_enum flush,
++				     bool allow_wide_overcommit)
+ {
+ 	struct btrfs_fs_info *fs_info = space_info->fs_info;
+ 	bool has_per_profile;
+@@ -503,10 +521,24 @@ static u64 calc_available_free_space(const struct btrfs_space_info *space_info,
+ 	 * 1/2th of the space. If we can flush, don't let us overcommit
+ 	 * too much, let it overcommit up to 1/64th of the space.
+ 	 */
+-	if (flush == BTRFS_RESERVE_FLUSH_ALL || flush == BTRFS_RESERVE_FLUSH_ALL_STEAL)
+-		avail >>= 6;
+-	else
++	if (flush == BTRFS_RESERVE_FLUSH_ALL || flush == BTRFS_RESERVE_FLUSH_ALL_STEAL) {
++		u64 stock = avail >> 6;
++
++		if (allow_wide_overcommit) {
++			unsigned int shift = clamp_t(unsigned int,
++						     READ_ONCE(meta_overcommit_shift),
++						     1U, 6U);
++			u64 max_oc = (u64)READ_ONCE(meta_overcommit_max_mb) * SZ_1M;
++
++			avail >>= shift;
++			if (max_oc && avail > max(stock, max_oc))
++				avail = max(stock, max_oc);
++		} else {
++			avail = stock;
++		}
++	} else {
+ 		avail >>= 1;
++	}
+ 
+ 	/*
+ 	 * On the zoned mode, we always allocate one zone as one chunk.
+@@ -525,7 +557,7 @@ static inline bool check_can_overcommit(const struct btrfs_space_info *space_inf
+ 					u64 space_info_used_bytes, u64 bytes,
+ 					enum btrfs_reserve_flush_enum flush)
+ {
+-	const u64 avail = calc_available_free_space(space_info, flush);
++	const u64 avail = calc_available_free_space(space_info, flush, true);
+ 
+ 	return (space_info_used_bytes + bytes < space_info->total_bytes + avail);
+ }
+@@ -967,7 +999,7 @@ static u64 btrfs_calc_reclaim_metadata_size(const struct btrfs_space_info *space
+ 
+ 	lockdep_assert_held(&space_info->lock);
+ 
+-	avail = calc_available_free_space(space_info, BTRFS_RESERVE_FLUSH_ALL);
++	avail = calc_available_free_space(space_info, BTRFS_RESERVE_FLUSH_ALL, true);
+ 	used = btrfs_space_info_used(space_info, true);
+ 
+ 	/*
+@@ -1049,7 +1081,7 @@ static bool need_preemptive_reclaim(const struct btrfs_space_info *space_info)
+ 	 * much delalloc we need for the background flusher to kick in.
+ 	 */
+ 
+-	thresh = calc_available_free_space(space_info, BTRFS_RESERVE_FLUSH_ALL);
++	thresh = calc_available_free_space(space_info, BTRFS_RESERVE_FLUSH_ALL, false);
+ 	used = space_info->bytes_used + space_info->bytes_reserved +
+ 	       space_info->bytes_readonly + global_rsv_size;
+ 	if (used < space_info->total_bytes)
+@@ -1243,8 +1275,17 @@ static void do_async_reclaim_metadata_space(struct btrfs_space_info *space_info)
+ 		 * commit the transaction.  If nothing has changed the next go
+ 		 * around then we can force a chunk allocation.
+ 		 */
+-		if (flush_state == ALLOC_CHUNK_FORCE && !commit_cycles)
+-			flush_state++;
++		if (flush_state == ALLOC_CHUNK_FORCE && !commit_cycles) {
++			u64 max_meta = min_t(u64,
++				(u64)READ_ONCE(max_meta_alloc_mb) * SZ_1M,
++				btrfs_super_total_bytes(fs_info->super_copy) >> 4);
++
++			if (!READ_ONCE(alloc_chunk_before_commit) ||
++			    space_info->full ||
++			    space_info->total_bytes >= max_meta ||
++			    space_info->bytes_pinned >= (space_info->total_bytes >> 1))
++				flush_state++;
++		}
+ 
+ 		if (flush_state > final_state) {
+ 			commit_cycles++;
+diff --git a/fs/btrfs/tree-log.c b/fs/btrfs/tree-log.c
+index a00094604e54..a1b382ae1b75 100644
+--- a/fs/btrfs/tree-log.c
++++ b/fs/btrfs/tree-log.c
+@@ -5415,12 +5415,14 @@ static int btrfs_log_changed_extents(struct btrfs_trans_handle *trans,
+ 		set_bit(BTRFS_ORDERED_LOGGED, &ordered->flags);
+ 
+ 		if (!test_bit(BTRFS_ORDERED_COMPLETE, &ordered->flags)) {
+-			spin_lock(&inode->ordered_tree_lock);
++			unsigned long irq_flags;
++
++			spin_lock_irqsave(&inode->ordered_tree_lock, irq_flags);
+ 			if (!test_bit(BTRFS_ORDERED_COMPLETE, &ordered->flags)) {
+ 				set_bit(BTRFS_ORDERED_PENDING, &ordered->flags);
+ 				atomic_inc(&trans->transaction->pending_ordered);
+ 			}
+-			spin_unlock(&inode->ordered_tree_lock);
++			spin_unlock_irqrestore(&inode->ordered_tree_lock, irq_flags);
+ 		}
+ 		btrfs_put_ordered_extent(ordered);
+ 	}
+diff --git a/fs/iomap/direct-io.c b/fs/iomap/direct-io.c
+index 8b4039d16ce8..cfb517f8624a 100644
+--- a/fs/iomap/direct-io.c
++++ b/fs/iomap/direct-io.c
+@@ -5,6 +5,8 @@
+  */
+ #include <linux/bio-integrity.h>
+ #include <linux/blk-crypto.h>
++#include <linux/blk-bdev-poll.h>
++#include <linux/hrtimer.h>
+ #include <linux/fscrypt.h>
+ #include <linux/pagemap.h>
+ #include <linux/iomap.h>
+@@ -43,6 +45,7 @@ struct iomap_dio {
+ 		struct {
+ 			struct iov_iter		*iter;
+ 			struct task_struct	*waiter;
++			struct blk_plug		*plug;
+ 		} submit;
+ 
+ 		/* used for aio completion: */
+@@ -336,10 +339,16 @@ static ssize_t iomap_dio_bio_iter_one(struct iomap_iter *iter,
+ 		struct iomap_dio *dio, loff_t pos, unsigned int alignment,
+ 		blk_opf_t op)
+ {
++	size_t pipe_limit = 0;
+ 	unsigned int nr_vecs;
+ 	struct bio *bio;
+ 	ssize_t ret;
+ 
++	if ((dio->flags & IOMAP_DIO_PIPELINE_BOUNCE) &&
++	    dio->submit.plug == current->plug &&
++	    dio->dops && dio->dops->pipeline_write_size)
++		pipe_limit = dio->dops->pipeline_write_size(iter);
++
+ 	if (dio->flags & IOMAP_DIO_BOUNCE)
+ 		nr_vecs = bio_iov_bounce_nr_vecs(dio->submit.iter, op);
+ 	else
+@@ -354,10 +363,14 @@ static ssize_t iomap_dio_bio_iter_one(struct iomap_iter *iter,
+ 	bio->bi_end_io = iomap_dio_bio_end_io;
+ 
+ 
+-	if (dio->flags & IOMAP_DIO_BOUNCE)
++	if (dio->flags & IOMAP_DIO_BOUNCE) {
++		size_t limit = iomap_max_bio_size(&iter->iomap);
++
++		if (pipe_limit)
++			limit = min(limit, pipe_limit);
+ 		ret = bio_iov_iter_bounce(bio, dio->submit.iter,
+-				iomap_max_bio_size(&iter->iomap), alignment);
+-	else
++				limit, alignment);
++	} else
+ 		ret = bio_iov_iter_get_pages(bio, dio->submit.iter,
+ 					     bdev_dma_alignment(bio->bi_bdev),
+ 					     alignment - 1);
+@@ -393,6 +406,10 @@ static ssize_t iomap_dio_bio_iter_one(struct iomap_iter *iter,
+ 	if (iov_iter_count(dio->submit.iter))
+ 		dio->iocb->ki_flags &= ~IOCB_HIPRI;
+ 	iomap_dio_submit_bio(iter, dio, bio, pos);
++	if (pipe_limit && iov_iter_count(dio->submit.iter)) {
++		blk_finish_plug(dio->submit.plug);
++		blk_start_plug(dio->submit.plug);
++	}
+ 	return ret;
+ 
+ out_bio_release_pages:
+@@ -720,7 +737,8 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
+ 	dio->i_size = i_size_read(inode);
+ 	dio->dops = dops;
+ 	dio->error = 0;
+-	dio->flags = dio_flags & (IOMAP_DIO_FSBLOCK_ALIGNED | IOMAP_DIO_BOUNCE);
++	dio->flags = dio_flags & (IOMAP_DIO_FSBLOCK_ALIGNED | IOMAP_DIO_BOUNCE |
++				  IOMAP_DIO_PIPELINE_BOUNCE);
+ 	dio->done_before = done_before;
+ 
+ 	dio->submit.iter = iter;
+@@ -812,6 +830,7 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
+ 	inode_dio_begin(inode);
+ 
+ 	blk_start_plug(&plug);
++	dio->submit.plug = &plug;
+ 	while ((ret = iomap_iter(&iomi, ops)) > 0) {
+ 		iomi.status = iomap_dio_iter(&iomi, dio);
+ 
+@@ -823,6 +842,9 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
+ 
+ 	blk_finish_plug(&plug);
+ 
++	if (dops && dops->after_submit)
++		dops->after_submit(iocb, private);
++
+ 	/*
+ 	 * We only report that we've read data up to i_size.
+ 	 * Revert iter to a state corresponding to that as some callers (such
+@@ -880,6 +902,32 @@ __iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
+ 			return ERR_PTR(-EIOCBQUEUED);
+ 		}
+ 
++		if (dio->dops && dio->dops->poll_cfg &&
++		    READ_ONCE(dio->submit.waiter)) {
++			struct iomap_dio_poll_cfg pcfg = {};
++
++			if (dio->dops->poll_cfg(iocb, dio->size,
++						!!(dio->flags & IOMAP_DIO_WRITE),
++						&pcfg) &&
++			    pcfg.bdev && pcfg.max_us &&
++			    blk_bdev_can_poll_direct(pcfg.bdev)) {
++				ktime_t now = ktime_get();
++				ktime_t deadline = ktime_add_us(now, pcfg.max_us);
++
++				if (pcfg.sleep_us && READ_ONCE(dio->submit.waiter)) {
++					ktime_t wake = ktime_add_us(now, pcfg.sleep_us);
++
++					set_current_state(TASK_UNINTERRUPTIBLE);
++					if (READ_ONCE(dio->submit.waiter))
++						schedule_hrtimeout(&wake, HRTIMER_MODE_ABS);
++					__set_current_state(TASK_RUNNING);
++				}
++
++				blk_bdev_poll_wait(pcfg.bdev, &dio->submit.waiter,
++						   deadline);
++			}
++		}
++
+ 		for (;;) {
+ 			set_current_state(TASK_UNINTERRUPTIBLE);
+ 			if (!READ_ONCE(dio->submit.waiter))
+diff --git a/include/crypto/aes.h b/include/crypto/aes.h
+index 3279cfa54608..e7c67201b66d 100644
+--- a/include/crypto/aes.h
++++ b/include/crypto/aes.h
+@@ -224,6 +224,14 @@ asmlinkage void ce_aes_xts_encrypt(u8 out[], u8 const in[], u32 const rk1[],
+ asmlinkage void ce_aes_xts_decrypt(u8 out[], u8 const in[], u32 const rk1[],
+ 				   int rounds, int bytes, u32 const rk2[],
+ 				   u8 iv[], int first);
++asmlinkage void ce_aes_xts_encrypt_pretw(u8 out[], u8 const in[],
++					 u32 const rk1[], int rounds,
++					 int sector_bytes, u8 const tweaks[],
++					 int n_sectors);
++asmlinkage void ce_aes_xts_decrypt_pretw(u8 out[], u8 const in[],
++					 u32 const rk1[], int rounds,
++					 int sector_bytes, u8 const tweaks[],
++					 int n_sectors);
+ asmlinkage void ce_aes_essiv_cbc_encrypt(u8 out[], u8 const in[],
+ 					 u32 const rk1[], int rounds,
+ 					 int blocks, u8 iv[], u32 const rk2[]);
+@@ -398,4 +406,24 @@ void aescfb_encrypt(const struct aes_enckey *key, u8 *dst, const u8 *src,
+ void aescfb_decrypt(const struct aes_enckey *key, u8 *dst, const u8 *src,
+ 		    int len, const u8 iv[AES_BLOCK_SIZE]);
+ 
++#if IS_REACHABLE(CONFIG_CRYPTO_AES_ARM64_CE_BLK)
++struct crypto_skcipher;
++struct arm64_xts_seg {
++	u8 *dst;
++	const u8 *src;
++	unsigned int len;
++};
++void arm64_ce_aes_xts_plain64_crypt(struct crypto_skcipher *tfm,
++				    u8 *dst, const u8 *src,
++				    unsigned int nbytes,
++				    unsigned int sector_size,
++				    u64 iv_sector, u64 iv_step, bool encrypt);
++void arm64_ce_aes_xts_plain64_crypt_segs(struct crypto_skcipher *tfm,
++					 const struct arm64_xts_seg *segs,
++					 unsigned int nr_segs,
++					 unsigned int sector_size,
++					 u64 iv_sector, u64 iv_step,
++					 bool encrypt);
++#endif
++
+ #endif
+diff --git a/include/linux/blk-bdev-poll.h b/include/linux/blk-bdev-poll.h
+new file mode 100644
+index 000000000000..055759b677b5
+--- /dev/null
++++ b/include/linux/blk-bdev-poll.h
+@@ -0,0 +1,33 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++#ifndef _LINUX_BLK_BDEV_POLL_H
++#define _LINUX_BLK_BDEV_POLL_H
++
++#include <linux/ktime.h>
++#include <linux/types.h>
++
++struct block_device;
++struct task_struct;
++
++struct blk_dm_poller_ops {
++	bool (*can_poll)(struct block_device *bdev);
++	int (*poll_once)(struct block_device *bdev);
++	void (*poll_wait)(struct block_device *bdev,
++			  struct task_struct *const *waiter,
++			  ktime_t deadline);
++};
++
++void blk_register_dm_poller(const struct blk_dm_poller_ops *ops);
++void blk_unregister_dm_poller(const struct blk_dm_poller_ops *ops);
++void blk_register_crypt_poll_flush(void (*fn)(bool inline_now));
++void blk_unregister_crypt_poll_flush(void (*fn)(bool inline_now));
++bool blk_in_bdev_poll(void);
++void blk_crypt_inline_write_begin(void);
++void blk_crypt_inline_write_end(void);
++bool blk_crypt_should_inline_write(void);
++bool blk_bdev_can_poll_direct(struct block_device *bdev);
++int blk_bdev_poll_once(struct block_device *bdev);
++void blk_bdev_poll_wait(struct block_device *bdev,
++			struct task_struct *const *waiter,
++			ktime_t deadline);
++
++#endif
+diff --git a/include/linux/iomap.h b/include/linux/iomap.h
+index bc7ae6327dbf..3797b273c5e5 100644
+--- a/include/linux/iomap.h
++++ b/include/linux/iomap.h
+@@ -619,7 +619,17 @@ struct iomap_read_ops {
+ #define IOMAP_DIO_UNWRITTEN	(1 << 0)	/* covers unwritten extent(s) */
+ #define IOMAP_DIO_COW		(1 << 1)	/* covers COW extent(s) */
+ 
++struct iomap_dio_poll_cfg {
++	struct block_device *bdev;
++	unsigned int max_us;
++	unsigned int sleep_us;
++};
++
+ struct iomap_dio_ops {
++	size_t (*pipeline_write_size)(const struct iomap_iter *iter);
++	void (*after_submit)(const struct kiocb *iocb, void *private);
++	bool (*poll_cfg)(const struct kiocb *iocb, size_t size, bool is_write,
++			 struct iomap_dio_poll_cfg *cfg);
+ 	int (*end_io)(struct kiocb *iocb, ssize_t size, int error,
+ 		      unsigned flags);
+ 	void (*submit_io)(const struct iomap_iter *iter, struct bio *bio,
+@@ -672,6 +682,7 @@ struct iomap_dio_ops {
+  * completions to user context for reads when this is set.
+  */
+ #define IOMAP_DIO_BOUNCE		(1 << 4)
++#define IOMAP_DIO_PIPELINE_BOUNCE	(1 << 5)
+ 
+ ssize_t iomap_dio_rw(struct kiocb *iocb, struct iov_iter *iter,
+ 		const struct iomap_ops *ops, const struct iomap_dio_ops *dops,
+diff --git a/include/linux/sched.h b/include/linux/sched.h
+index a6f978d4f3fe..c4026ded8b81 100644
+--- a/include/linux/sched.h
++++ b/include/linux/sched.h
+@@ -1985,9 +1985,11 @@ extern void sched_set_fifo_secondary(struct task_struct *p);
+ extern void sched_set_normal(struct task_struct *p, int nice);
+ extern int sched_setattr(struct task_struct *, const struct sched_attr *);
+ #ifdef CONFIG_UCLAMP_TASK
++void sched_util_min_scope_prepare(void);
+ unsigned int sched_util_min_scope_enter(unsigned int value);
+ void sched_util_min_scope_exit(unsigned int previous);
+ #else
++static inline void sched_util_min_scope_prepare(void) { }
+ static inline unsigned int sched_util_min_scope_enter(unsigned int value) { return 0; }
+ static inline void sched_util_min_scope_exit(unsigned int previous) { }
+ #endif
+diff --git a/kernel/sched/core.c b/kernel/sched/core.c
+index 2b30a9901e0c..1b8ff986f34e 100644
+--- a/kernel/sched/core.c
++++ b/kernel/sched/core.c
+@@ -1993,6 +1993,18 @@ static unsigned int uclamp_scope_set(unsigned int value, bool raise)
+ 	return previous;
+ }
+ 
++/**
++ * sched_util_min_scope_prepare - activate utilization clamping before I/O
++ *
++ * May sleep and take the CPU hotplug read lock. Call from setup if later
++ * scope entry must not take the locks needed to patch the static key.
++ */
++void sched_util_min_scope_prepare(void)
++{
++	static_branch_enable(&sched_uclamp_used);
++}
++EXPORT_SYMBOL_GPL(sched_util_min_scope_prepare);
++
+ /**
+  * sched_util_min_scope_enter - request a temporary current-task capacity floor
+  * @value: capacity hint, 0..1024, subject to user, cgroup and system caps
+diff --git a/kernel/sched/syscalls.c b/kernel/sched/syscalls.c
+index b215b0ead9a6..43717324cc53 100644
+--- a/kernel/sched/syscalls.c
++++ b/kernel/sched/syscalls.c
+@@ -182,6 +182,7 @@ int idle_cpu(int cpu)
+ {
+ 	return idle_rq(cpu_rq(cpu));
+ }
++EXPORT_SYMBOL_GPL(idle_cpu);
+ 
+ /**
+  * idle_task - return the idle task for a given CPU.
+diff --git a/lib/crypto/arm64/aes-ce.S b/lib/crypto/arm64/aes-ce.S
+index b853e02f7b1e..b8eff6e00c66 100644
+--- a/lib/crypto/arm64/aes-ce.S
++++ b/lib/crypto/arm64/aes-ce.S
+@@ -143,3 +143,261 @@
+ #define MAX_STRIDE	5
+ 
+ #include "aes-modes.S"
++
++	/*
++	 * 8-way interleaved AES rounds across v0..v7 with preloaded round keys
++	 * v17..v31, saturating wide Apple Silicon CE AES pipelines.
++	 */
++	.macro		round_8x, de, mc, k
++	aes\de		v0.16b, \k\().16b
++	aes\mc		v0.16b, v0.16b
++	aes\de		v1.16b, \k\().16b
++	aes\mc		v1.16b, v1.16b
++	aes\de		v2.16b, \k\().16b
++	aes\mc		v2.16b, v2.16b
++	aes\de		v3.16b, \k\().16b
++	aes\mc		v3.16b, v3.16b
++	aes\de		v4.16b, \k\().16b
++	aes\mc		v4.16b, v4.16b
++	aes\de		v5.16b, \k\().16b
++	aes\mc		v5.16b, v5.16b
++	aes\de		v6.16b, \k\().16b
++	aes\mc		v6.16b, v6.16b
++	aes\de		v7.16b, \k\().16b
++	aes\mc		v7.16b, v7.16b
++	.endm
++
++	.macro		fin_round_8x, de, k, k2
++	aes\de		v0.16b, \k\().16b
++	aes\de		v1.16b, \k\().16b
++	aes\de		v2.16b, \k\().16b
++	aes\de		v3.16b, \k\().16b
++	aes\de		v4.16b, \k\().16b
++	aes\de		v5.16b, \k\().16b
++	aes\de		v6.16b, \k\().16b
++	aes\de		v7.16b, \k\().16b
++	eor		v0.16b, v0.16b, \k2\().16b
++	eor		v1.16b, v1.16b, \k2\().16b
++	eor		v2.16b, v2.16b, \k2\().16b
++	eor		v3.16b, v3.16b, \k2\().16b
++	eor		v4.16b, v4.16b, \k2\().16b
++	eor		v5.16b, v5.16b, \k2\().16b
++	eor		v6.16b, v6.16b, \k2\().16b
++	eor		v7.16b, v7.16b, \k2\().16b
++	.endm
++
++	.macro		do_block_8x, enc, rounds
++	.ifc		\enc, e
++	tbz		\rounds, #2, .L8x\@
++	round_8x	e, mc, v17
++	round_8x	e, mc, v18
++	tbz		\rounds, #1, .L8x\@
++	round_8x	e, mc, v19
++	round_8x	e, mc, v20
++.L8x\@:	.irp		key, v21, v22, v23, v24, v25, v26, v27, v28, v29
++	round_8x	e, mc, \key
++	.endr
++	fin_round_8x	e, v30, v31
++	.else
++	tbz		\rounds, #2, .L8x\@
++	round_8x	d, imc, v17
++	round_8x	d, imc, v18
++	tbz		\rounds, #1, .L8x\@
++	round_8x	d, imc, v19
++	round_8x	d, imc, v20
++.L8x\@:	.irp		key, v21, v22, v23, v24, v25, v26, v27, v28, v29
++	round_8x	d, imc, \key
++	.endr
++	fin_round_8x	d, v30, v31
++	.endif
++	.endm
++
++	/*
++	 * Multiply four 128-bit XTS tweaks (s0..s3) by x^4 in GF(2^128) in
++	 * parallel into d0..d3, using v0..v7 as scratch and xtsmask (v16, with
++	 * byte 8 = 0x87 and bytes 9..15 = 0).
++	 */
++	.macro		xts_mul_x4_4x, d0, d1, d2, d3, s0, s1, s2, s3
++	shl		\d0\().2d, \s0\().2d, #4
++	shl		\d1\().2d, \s1\().2d, #4
++	shl		\d2\().2d, \s2\().2d, #4
++	shl		\d3\().2d, \s3\().2d, #4
++	ushr		v0.2d, \s0\().2d, #60
++	ushr		v1.2d, \s1\().2d, #60
++	ushr		v2.2d, \s2\().2d, #60
++	ushr		v3.2d, \s3\().2d, #60
++	pmull2		v4.8h, v0.16b, xtsmask.16b
++	pmull2		v5.8h, v1.16b, xtsmask.16b
++	pmull2		v6.8h, v2.16b, xtsmask.16b
++	pmull2		v7.8h, v3.16b, xtsmask.16b
++	zip1		v4.2d, v4.2d, v0.2d
++	zip1		v5.2d, v5.2d, v1.2d
++	zip1		v6.2d, v6.2d, v2.2d
++	zip1		v7.2d, v7.2d, v3.2d
++	eor		\d0\().16b, \d0\().16b, v4.16b
++	eor		\d1\().16b, \d1\().16b, v5.16b
++	eor		\d2\().16b, \d2\().16b, v6.16b
++	eor		\d3\().16b, \d3\().16b, v7.16b
++	.endm
++
++	/*
++	 * Multiply all eight 128-bit XTS tweaks (v8..v15) by x^8 in GF(2^128)
++	 * in place using baseline ARMv8-A 8-bit pmull2 + byte-granularity ext.
++	 * Uses v0..v5 as scratch and reads xtsmask (v16).
++	 */
++	.macro		xts_mul_x8_8x
++	movi		v0.16b, #0
++	ext		v1.16b, v0.16b, xtsmask.16b, #9
++	pmull2		v2.8h, v8.16b,  v1.16b
++	pmull2		v3.8h, v9.16b,  v1.16b
++	pmull2		v4.8h, v10.16b, v1.16b
++	pmull2		v5.8h, v11.16b, v1.16b
++	ext		v8.16b,  v0.16b, v8.16b,  #15
++	ext		v9.16b,  v0.16b, v9.16b,  #15
++	ext		v10.16b, v0.16b, v10.16b, #15
++	ext		v11.16b, v0.16b, v11.16b, #15
++	ext		v2.16b,  v2.16b, v0.16b,  #14
++	ext		v3.16b,  v3.16b, v0.16b,  #14
++	ext		v4.16b,  v4.16b, v0.16b,  #14
++	ext		v5.16b,  v5.16b, v0.16b,  #14
++	eor		v8.16b,  v8.16b,  v2.16b
++	eor		v9.16b,  v9.16b,  v3.16b
++	eor		v10.16b, v10.16b, v4.16b
++	eor		v11.16b, v11.16b, v5.16b
++	pmull2		v2.8h, v12.16b, v1.16b
++	pmull2		v3.8h, v13.16b, v1.16b
++	pmull2		v4.8h, v14.16b, v1.16b
++	pmull2		v5.8h, v15.16b, v1.16b
++	ext		v12.16b, v0.16b, v12.16b, #15
++	ext		v13.16b, v0.16b, v13.16b, #15
++	ext		v14.16b, v0.16b, v14.16b, #15
++	ext		v15.16b, v0.16b, v15.16b, #15
++	ext		v2.16b,  v2.16b, v0.16b,  #14
++	ext		v3.16b,  v3.16b, v0.16b,  #14
++	ext		v4.16b,  v4.16b, v0.16b,  #14
++	ext		v5.16b,  v5.16b, v0.16b,  #14
++	eor		v12.16b, v12.16b, v2.16b
++	eor		v13.16b, v13.16b, v3.16b
++	eor		v14.16b, v14.16b, v4.16b
++	eor		v15.16b, v15.16b, v5.16b
++	.endm
++
++	/*
++	 * ce_aes_xts_encrypt_pretw(u8 out[], u8 const in[], u32 const rk1[],
++	 *			    int rounds, int sector_bytes,
++	 *			    u8 const tweaks[], int n_sectors)
++	 * ce_aes_xts_decrypt_pretw(u8 out[], u8 const in[], u32 const rk1[],
++	 *			    int rounds, int sector_bytes,
++	 *			    u8 const tweaks[], int n_sectors)
++	 *
++	 * Preconditions: sector_bytes > 0 && (sector_bytes & 127) == 0,
++	 * n_sectors > 0, and tweaks[0..n_sectors-1] hold pre-encrypted
++	 * 16-byte initial tweaks. Loads rk1 once across all n_sectors and
++	 * processes 8 blocks (128 bytes) per iteration with parallel tweak
++	 * advancement.
++	 */
++SYM_FUNC_START(ce_aes_xts_encrypt_pretw)
++	frame_push	0
++	stp		d8, d9, [sp, #-64]!
++	stp		d10, d11, [sp, #16]
++	stp		d12, d13, [sp, #32]
++	stp		d14, d15, [sp, #48]
++	xts_load_mask	v0
++	enc_prepare	w3, x2, x8
++.Lxts_enc_pretw_sector:
++	ld1		{v8.16b}, [x5], #16
++	mov		w9, w4
++	next_tweak	v9,  v8,  v0
++	next_tweak	v10, v9,  v0
++	next_tweak	v11, v10, v0
++	xts_mul_x4_4x	v12, v13, v14, v15, v8, v9, v10, v11
++	b		.Lxts_enc_pretw_8x
++.Lxts_enc_pretw_next:
++	xts_mul_x8_8x
++.Lxts_enc_pretw_8x:
++	prfm		pldl1strm, [x1, #256]
++	ld1		{v0.16b-v3.16b}, [x1], #64
++	ld1		{v4.16b-v7.16b}, [x1], #64
++	eor		v0.16b, v0.16b, v8.16b
++	eor		v1.16b, v1.16b, v9.16b
++	eor		v2.16b, v2.16b, v10.16b
++	eor		v3.16b, v3.16b, v11.16b
++	eor		v4.16b, v4.16b, v12.16b
++	eor		v5.16b, v5.16b, v13.16b
++	eor		v6.16b, v6.16b, v14.16b
++	eor		v7.16b, v7.16b, v15.16b
++	do_block_8x	e, w3
++	eor		v0.16b, v0.16b, v8.16b
++	eor		v1.16b, v1.16b, v9.16b
++	eor		v2.16b, v2.16b, v10.16b
++	eor		v3.16b, v3.16b, v11.16b
++	eor		v4.16b, v4.16b, v12.16b
++	eor		v5.16b, v5.16b, v13.16b
++	eor		v6.16b, v6.16b, v14.16b
++	eor		v7.16b, v7.16b, v15.16b
++	st1		{v0.16b-v3.16b}, [x0], #64
++	st1		{v4.16b-v7.16b}, [x0], #64
++	subs		w9, w9, #128
++	bgt		.Lxts_enc_pretw_next
++	subs		w6, w6, #1
++	bgt		.Lxts_enc_pretw_sector
++	ldp		d14, d15, [sp, #48]
++	ldp		d12, d13, [sp, #32]
++	ldp		d10, d11, [sp, #16]
++	ldp		d8, d9, [sp], #64
++	frame_pop
++	ret
++SYM_FUNC_END(ce_aes_xts_encrypt_pretw)
++
++SYM_FUNC_START(ce_aes_xts_decrypt_pretw)
++	frame_push	0
++	stp		d8, d9, [sp, #-64]!
++	stp		d10, d11, [sp, #16]
++	stp		d12, d13, [sp, #32]
++	stp		d14, d15, [sp, #48]
++	xts_load_mask	v0
++	dec_prepare	w3, x2, x8
++.Lxts_dec_pretw_sector:
++	ld1		{v8.16b}, [x5], #16
++	mov		w9, w4
++	next_tweak	v9,  v8,  v0
++	next_tweak	v10, v9,  v0
++	next_tweak	v11, v10, v0
++	xts_mul_x4_4x	v12, v13, v14, v15, v8, v9, v10, v11
++	b		.Lxts_dec_pretw_8x
++.Lxts_dec_pretw_next:
++	xts_mul_x8_8x
++.Lxts_dec_pretw_8x:
++	prfm		pldl1strm, [x1, #256]
++	ld1		{v0.16b-v3.16b}, [x1], #64
++	ld1		{v4.16b-v7.16b}, [x1], #64
++	eor		v0.16b, v0.16b, v8.16b
++	eor		v1.16b, v1.16b, v9.16b
++	eor		v2.16b, v2.16b, v10.16b
++	eor		v3.16b, v3.16b, v11.16b
++	eor		v4.16b, v4.16b, v12.16b
++	eor		v5.16b, v5.16b, v13.16b
++	eor		v6.16b, v6.16b, v14.16b
++	eor		v7.16b, v7.16b, v15.16b
++	do_block_8x	d, w3
++	eor		v0.16b, v0.16b, v8.16b
++	eor		v1.16b, v1.16b, v9.16b
++	eor		v2.16b, v2.16b, v10.16b
++	eor		v3.16b, v3.16b, v11.16b
++	eor		v4.16b, v4.16b, v12.16b
++	eor		v5.16b, v5.16b, v13.16b
++	eor		v6.16b, v6.16b, v14.16b
++	eor		v7.16b, v7.16b, v15.16b
++	st1		{v0.16b-v3.16b}, [x0], #64
++	st1		{v4.16b-v7.16b}, [x0], #64
++	subs		w9, w9, #128
++	bgt		.Lxts_dec_pretw_next
++	subs		w6, w6, #1
++	bgt		.Lxts_dec_pretw_sector
++	ldp		d14, d15, [sp, #48]
++	ldp		d12, d13, [sp, #32]
++	ldp		d10, d11, [sp, #16]
++	ldp		d8, d9, [sp], #64
++	frame_pop
++	ret
++SYM_FUNC_END(ce_aes_xts_decrypt_pretw)
+diff --git a/lib/crypto/arm64/aes.h b/lib/crypto/arm64/aes.h
+index 9e9e45a6f787..16dd415a56bc 100644
+--- a/lib/crypto/arm64/aes.h
++++ b/lib/crypto/arm64/aes.h
+@@ -152,6 +152,8 @@ EXPORT_SYMBOL_NS_GPL(ce_aes_ctr_encrypt, "CRYPTO_INTERNAL");
+ EXPORT_SYMBOL_NS_GPL(ce_aes_xctr_encrypt, "CRYPTO_INTERNAL");
+ EXPORT_SYMBOL_NS_GPL(ce_aes_xts_encrypt, "CRYPTO_INTERNAL");
+ EXPORT_SYMBOL_NS_GPL(ce_aes_xts_decrypt, "CRYPTO_INTERNAL");
++EXPORT_SYMBOL_NS_GPL(ce_aes_xts_encrypt_pretw, "CRYPTO_INTERNAL");
++EXPORT_SYMBOL_NS_GPL(ce_aes_xts_decrypt_pretw, "CRYPTO_INTERNAL");
+ EXPORT_SYMBOL_NS_GPL(ce_aes_essiv_cbc_encrypt, "CRYPTO_INTERNAL");
+ EXPORT_SYMBOL_NS_GPL(ce_aes_essiv_cbc_decrypt, "CRYPTO_INTERNAL");
+ #if IS_MODULE(CONFIG_CRYPTO_AES_ARM64_CE_CCM)
