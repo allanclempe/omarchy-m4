@@ -1,5 +1,5 @@
 diff --git a/cli/omarchy_m_test/changes.py b/cli/omarchy_m_test/changes.py
-index 6ca2b34a..0cba65a8 100644
+index 6ca2b34a..9babce8e 100644
 --- a/cli/omarchy_m_test/changes.py
 +++ b/cli/omarchy_m_test/changes.py
 @@ -14,18 +14,23 @@ radio is back. Never over SSH or without a local seat (presence.py), even if
@@ -16,10 +16,10 @@ index 6ca2b34a..0cba65a8 100644
 -activated on a saved connection set to connect automatically, so
 +`sudo -n modprobe brcmfmac` on Broadcom Macs; `sudo -n modprobe -r
 +btcentauri_t6050 apple_centauri_t6050`, then `sudo -n modprobe
-+apple_centauri_t6050` and `sudo -n modprobe btcentauri_t6050` on T6050 Apple
-+N1 Macs whose device tree and kernel support warm-reset reload via
-+aurora-silicon/linux#3955), as a boot or omarchy-mac's resume recovery starts
-+it. Only with a rejoin path: presence allows it (never over SSH, so never over
++apple_centauri_t6050` on T6050 Apple N1 Macs whose device tree and kernel
++support warm-reset reload via aurora-silicon/linux#3955, with `btcentauri_t6050`
++loaded again by its restorer after the rejoin watch ends), as a boot or
++omarchy-mac's resume recovery starts it. Only with a rejoin path: presence allows it (never over SSH, so never over
 +an SSH session carried by this Wi-Fi, and only at a local seat), the interface
 +is driven by a supported Mac Wi-Fi driver and associated, and NetworkManager
 +has it activated on a saved connection set to connect automatically, so
@@ -292,7 +292,7 @@ index 6ca2b34a..0cba65a8 100644
 +    # failure never shifts the Wi-Fi rejoin clock or masks the Wi-Fi first-join verdict.
      return None, False
 diff --git a/cli/omarchy_m_test/network.py b/cli/omarchy_m_test/network.py
-index aeb1233d..20f1a716 100644
+index aeb1233d..7eb4b841 100644
 --- a/cli/omarchy_m_test/network.py
 +++ b/cli/omarchy_m_test/network.py
 @@ -16,7 +16,8 @@ reproduces a first join the way a boot does, by reloading the driver
@@ -305,17 +305,18 @@ index aeb1233d..20f1a716 100644
      that connects automatically, which NetworkManager then rejoins by itself;
    - only on a 5 GHz (or 6 GHz) network: on 2.4 GHz it's skipped;
    - only after the human agrees (Wi-Fi drops for up to a minute) and sudo
-@@ -79,6 +80,9 @@ RELOAD_WARNING = (
+@@ -79,6 +80,10 @@ RELOAD_WARNING = (
      f"Wi-Fi drops now and is watched for {WATCH_SECONDS} s; it should come back by itself, and if it doesn't, "
      "the connection is brought back up afterwards (up to about two minutes without Wi-Fi in all)."
  )
 +RELOAD_WARNING_CENTAURI = (
-+    RELOAD_WARNING + " On Apple N1 Macs this also warm-resets the shared radio, so Bluetooth drops briefly and comes back with Wi-Fi."
++    RELOAD_WARNING
++    + f" On Apple N1 Macs this also warm-resets the shared radio, so Bluetooth drops during the check and is loaded again once the rejoin watch ends (up to {WATCH_SECONDS} s)."
 +)
  RELOAD_QUESTION = "Reload the Wi-Fi driver now?"
  PAIRING_QUESTION = (
      "Put a Bluetooth device (headphones, a mouse or a keyboard) in pairing mode and pair it: "
-@@ -152,14 +156,14 @@ def first_join(ctx: Context) -> dict:
+@@ -152,14 +157,14 @@ def first_join(ctx: Context) -> dict:
          return _automatic(FIRST_JOIN, "skip", [*evidence, "skipped: the check needs a 5 GHz network; join one and run it again"])
  
      ui = ctx.ui or Ui(ctx.host)
@@ -333,7 +334,7 @@ index aeb1233d..20f1a716 100644
      return _automatic(FIRST_JOIN, *_judge(watched, evidence))
  
 diff --git a/cli/tests/test_network.py b/cli/tests/test_network.py
-index 6daed556..6396a235 100644
+index 6daed556..d05785d0 100644
 --- a/cli/tests/test_network.py
 +++ b/cli/tests/test_network.py
 @@ -12,11 +12,15 @@ from __future__ import annotations
@@ -462,7 +463,7 @@ index 6daed556..6396a235 100644
 +        self.assertLess(commands.index(CENTAURI_LOAD), commands.index(WATCH))
 +        # Companion Bluetooth driver is restored after WATCH so BT never delays or masks Wi-Fi first-join.
 +        self.assertLess(commands.index(WATCH), commands.index(CENTAURI_BT_LOAD))
-+        self.assertIn("Bluetooth drops briefly", host.output)
++        self.assertIn("Bluetooth drops during the check and is loaded again once the rejoin watch ends", host.output)
 +        self.assertTrue(host.state.wifi_driver)
 +        self.assertTrue(host.bt_driver)
 +        self.assertTrue(host.state.connection_active)
