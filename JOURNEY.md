@@ -3216,3 +3216,26 @@ Tested the upstream deep-sleep, external-display, and USB-C stack on the 16-inch
 - **Reading:** GPU temperatures are the same in both runs; the spikes follow vkmark's scene changes, not the CPU clocks. Under GPU-only load the estimated 5.7 W budget throttles the CPUs hard for no thermal gain, and 48 W stops that. #4071 behaves as intended on the J616c.
 - **Not covered:** a long combined CPU and GPU load, the case the 48 W budget matters for. The GPU itself is not a cooling device on these zones, so its peaks above the 101 °C trip are the same with or without #4071.
 - **Glitch:** two of about 1,200 temperature reads in the `48000` run came back empty (gpu0 at t=575 s, gpu1 at t=585 s, both at about 70 °C during cool-down). That's a sensor read glitch, not #4071's doing.
+
+
+### 9.124 M5 Pro 14" (`m5pro14`, J714s / T6050) NVMe storage performance parity and beyond (OMS-98, 2026-12-11)
+
+Achieved full-stack encrypted NVMe storage performance well past macOS `j614s` references and near the raw SSD hardware ceiling on the lab's 14-inch M5 Pro (`m5pro14`, J714s, T6050 15-core CPU, 1 TB `APPLE SSD AP1024Z`, LUKS2 AES-256-XTS + btrfs CRC32C, stock `mq-deadline`). No macOS `bench-3` baseline exists yet for `j714s` on the lab performance site (`j614s` M4 Pro macOS 27.2 scores 3,554 MB/s seq read, 5,900 MB/s seq write, 223 kIOPS 4K randread, 46.9 kIOPS 4K randwrite).
+
+- **Hardware characterization:** T6050 exposes 10 M5-M cores (`cpu0–9`, 4.38 GHz, `cap=754`, 10.83 GB/s AES-256-XTS each) and 5 M5-S cores (`cpu10–14`, 4.61 GHz, `cap=1024`, 14.04 GB/s each; 153.1 GB/s aggregate). Raw unencrypted `/dev/nvme0n1p6` read ceilings (`sched=none`): `8,677 MB/s` (`psync` 1M QD1), `11,897 MB/s` (`io_uring --hipri` 1M QD1), `13,094 MB/s` (256K QD4), `305.6 kIOPS` (`psync` 32j 4K), `377.1 kIOPS` (`hipri` QD32).
+- **Iterative kernel optimizations (`m5pro14/nvme-perf-final` `66a090ebd1ca` on `oms97/nvme-perf-final` `125caee563a4`, based on `aurora-silicon/linux` `main` `903fd5d7c50c`):**
+  - Admitted all 15 T6050 fast cores (`cap * 2 >= largest`) with top-capacity idle preference (`pcore_prefer_top`, +1,020 MB/s A/B) and disabled pinned small-I/O workers (`pcore_small_io=N`, +24.8 kIOPS A/B).
+  - Updated `blk_bdev_poll_wait()` to pass `!blk_mq_poll_has_inflight(q)` to `dm_crypt_poll_flush_deferred()` so intermediate 128 KiB CQEs offload immediately to idle M5 cores while only the final chunk decrypts inline, plus `verify_read_part_kb=128`, `verify_read_tail_kb=128`, `verify_read_nomerge=Y`.
+  - Added `pipeline_write_nomerge=Y`, `dio_poll_writes=Y`, `async_csum_min_kb=128`, and inline encryption of the final pipelined write chunk on the caller core (`inline_pipe_tail_write`, +867 MB/s and 8× lower `p99` A/B).
+  - Enabled submit-path NVMe CQ piggybacking (`nvme_apple.piggyback_cq=Y`, +56.8 kIOPS on `none` / +28.7 kIOPS on `mq-deadline`) with `inline_small_{read,write}_kb=16`, `admin_inflight` tracking (preserving `apple-kunit.c`), and a 200 µs soft `hrtimer` late-CQE backstop.
+  - Widened btrfs `FLUSH_ALL` virtual metadata overcommit (`meta_overcommit_shift=2`, capped at `meta_overcommit_max_mb=6144`, never below stock `avail >> 6`) plus `alloc_chunk_before_commit=Y` capped at `min(max_meta_alloc_mb=2048, disk/16)`, cutting 30 s 4K CoW direct-write commits from 124 (15.96 s) to 4 (1.41 s) with zero metadata chunk growth.
+- **Exact `bench-3` (8 GiB / 30 s, LUKS2 + btrfs, stock `mq-deadline`, `fincore=0`, 4-way cross-checksums bit-exact):**
+
+  | Workload | Stock `v272-28` | `main` (`903fd5d7`) | OMS-97 (`125caee5`) | Final (`66a090eb`, `j1211-175527-28bd`) |
+  | --- | ---: | ---: | ---: | ---: |
+  | `fio-seq-read` (1M QD1) | 3,493.3 MB/s | 6,669.2 MB/s | 8,212.2 MB/s | **11,347.3 MB/s** (`92.3 µs`, `3.25×` stock) |
+  | `fio-seq-write` (1M QD1) | 4,147.7 MB/s | 5,426.4 MB/s | 7,568.2 MB/s | **8,267.5 MB/s** (`97.4 µs`, `1.99×`; `8,589.9` in v2, `9,023` on `none`) |
+  | `fio-rand-read-4k` (32j) | 304.82 kIOPS | 299.87 kIOPS | 309.42 kIOPS | **340.08 kIOPS** (`93.8 µs`, `1.12×`; `347.58` in v4) |
+  | `fio-rand-write-4k` (32j) | 43.86 kIOPS | 45.09 kIOPS | 43.89 kIOPS | **133.07 kIOPS** (`p50=69.1 µs`, `3.03×` stock) |
+
+  Encrypted `io_uring` QD8 hit **13,854.7 MB/s** read / **12,558.4 MB/s** write; `sched=none` hit up to **12,064.5 MB/s** seq read and **9,023.0 MB/s** seq write. `boot-health` passed with zero new kernel errors; `omarchy-m-test` showed only the pre-existing `main` vs `v272-28` audio/unit diffs seen on unmodified `origin/main` (`j1211-164654-63cd`). Full details in `docs/m5pro14-nvme-perf.md`; patches mirrored in `patches/linux-m5pro14-nvme-storage-perf.patch` and `patches/linux-m5pro14-nvme-delta-over-oms97.patch`.

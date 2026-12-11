@@ -1,0 +1,85 @@
+# M5 Pro 14" (`m5pro14`, J714s / T6050) NVMe Storage Performance
+
+## Target and Baseline Context
+
+- **Device:** Apple MacBook Pro 14-inch (M5 Pro, 2026), board `J714s`, SoC `T6050`, 15-core CPU, 1 TB `APPLE SSD AP1024Z`, LUKS2 (`aes-xts-plain64`, 512-bit key) + btrfs (`crc32c`, `chattr +m` on scratch file), stock I/O scheduler `mq-deadline`.
+- **Benchmark:** Exact `bench-3` storage suite (`fio 3.43`, 8 GiB scratch file with `chattr +m`, `direct=1`, `ioengine=psync`, `--thread`):
+  - `fio-seq-read`: `--rw=read --bs=1m --size=8g --iodepth=1`
+  - `fio-seq-write`: `--rw=write --bs=1m --size=8g --iodepth=1 --refill_buffers`
+  - `fio-rand-read-4k`: `--rw=randread --bs=4k --numjobs=32 --iodepth=1 --size=256m --offset_increment=256m --time_based --runtime=30 --norandommap --randrepeat=0 --group_reporting`
+  - `fio-rand-write-4k`: same + `--refill_buffers`
+- **macOS reference note:** No macOS `bench-3` storage baseline exists yet for `j714s` on the lab performance site. For scale, `j614s` (M4 Pro 2 TB, macOS 27.2) scores `3,554 MB/s` seq read, `5,900 MB/s` seq write, `223 kIOPS` rand 4K read, and `46.9 kIOPS` rand 4K write.
+
+## Hardware Characterization on `m5pro14`
+
+- **CPU topology (T6050, 15 cores across 3 clusters):**
+  - `cpu0–9`: M5-M cores (`4.38 GHz`, `cpu_capacity = 754`, clusters 0 and 1) — `10.83 GB/s/core` AES-256-XTS (`106.3 GB/s` aggregate across 10 cores)
+  - `cpu10–14`: M5-S cores (`4.61 GHz`, `cpu_capacity = 1024`, cluster 2) — `14.04 GB/s/core` AES-256-XTS (`63.6 GB/s` aggregate across 5 cores)
+  - Aggregate AES-256-XTS across all 15 cores: `153.1 GB/s`
+- **Raw unencrypted NVMe read ceilings (`/dev/nvme0n1p6`, `sched=none`):**
+  - `psync` 1M QD1: `8,676.7 MB/s` (`120.6 µs`)
+  - `io_uring --hipri` 1M QD1: `11,897.4 MB/s` (`84.7 µs` mean, `71.2 µs` p50)
+  - `io_uring --hipri` 256K QD4: `13,094.4 MB/s` (`78.0 µs`)
+  - `psync` 4K `randread` 32 jobs: `305.6 kIOPS`
+  - `io_uring --hipri` 4K `randread` QD32 / QD64: `377.1 kIOPS` / `493.5 kIOPS`
+
+## Results Summary
+
+All numbers below are exact `bench-3` (8 GiB sequential / 30 s random) over full LUKS2 AES-256-XTS + btrfs CRC32C under stock `mq-deadline` unless noted, with `fincore = 0` and bit-exact 4-way cross-checksums (`fast_xts=1` vs `0`, direct vs buffered).
+
+| Workload (`bench-3`, `mq-deadline`) | Stock `v272-28` | Upstream `main` (`903fd5d7`) | OMS-97 (`125caee5`) | `m5pro14/nvme-perf-final` (`66a090eb`) | Speedup vs Stock | Speedup vs `main` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `fio-seq-read` (1M QD1) | 3,493.3 MB/s | 6,669.2 MB/s | 8,212.2 MB/s | **11,347.3 MB/s** (`92.3 µs`, `p50=89.6 µs`, `p99=107.0 µs`) | **3.25×** | **1.70×** |
+| `fio-seq-write` (1M QD1) | 4,147.7 MB/s | 5,426.4 MB/s | 7,568.2 MB/s | **8,267.5–8,589.9 MB/s** (`96.6–97.4 µs`, `p50=93.7–94.7 µs`) | **1.99–2.07×** | **1.52–1.58×** |
+| `fio-rand-read-4k` (32j QD1) | 304.82 kIOPS | 299.87 kIOPS | 309.42 kIOPS | **340.08–347.58 kIOPS** (`91.8–93.8 µs`, `p50=87.6–88.6 µs`) | **1.12–1.14×** | **1.13–1.16×** |
+| `fio-rand-write-4k` (32j QD1) | 43.86 kIOPS | 45.09 kIOPS | 43.89 kIOPS | **133.07 kIOPS** (`p50=69.1 µs`, `p99=1.35 ms`, 4 commits / 1.41 s) | **3.03×** | **2.95×** |
+
+Additional measurements on `m5pro14/nvme-perf-final` (`66a090eb`, `j1211-175527-28bd`) and `v2`/`v4`:
+
+- **Encrypted `io_uring` QD8 (`mq-deadline`, LUKS2 + btrfs):** **13,854.7 MB/s** read / **12,558.4 MB/s** write.
+- **Encrypted `sched=none` (2 GiB fresh sequential file, `v2`/`v4`/`final`):** up to **12,064.5 MB/s** (`86.7 µs`) seq read, **9,023.0 MB/s** (`88.2 µs`) seq write, **343.1 kIOPS** 4K randread, **124.7–130.0 kIOPS** 4K randwrite.
+- **Vs raw unencrypted NVMe:** Encrypted LUKS2 + btrfs `psync` QD1 read (`11,347–12,065 MB/s`) beats raw unencrypted `psync` QD1 (`8,677 MB/s`) by +31–39% by driving 8-way internal NVMe parallelism from a single 1 MiB `pread`, and encrypted 4K `randread` (`340–348 kIOPS`) reaches **90–92%** of the raw polled `io_uring --hipri` QD32 hardware ceiling (`377.1 kIOPS`).
+
+## Root Causes and Optimizations
+
+Built on top of the OMS-97 foundation (`125caee563a4`, based on `aurora-silicon/linux` `main` `903fd5d7c50c`), six T6050 / M5 Pro bottlenecks were identified and fixed in `m5pro14/nvme-perf-final` (`66a090ebd1ca`):
+
+1. **15-core heterogeneous fast-core worker admission (`drivers/md/dm-crypt.c`):**
+   - OMS-97 admitted only CPUs with `cap > smallest`, which on T6050 excluded all 10 M5-M cores (`cap=754`, 10.83 GB/s AES-XTS each) and left only 5 `kcryptd_pc` workers (`cpu10–14`), collapsing 8×128 KiB reads to `3,186 MB/s`.
+   - Admitting `cap * 2 >= largest` keeps low-capacity M1–M4 E-cores out while admitting all 15 T6050 fast cores, with `pcore_prefer_top` (`is_top` for `cap == largest`) scheduling idle M5-S cores first (`+1,020 MB/s` measured A/B).
+   - Keeping `pcore_small_io=N` avoids contending pinned bulk workers against 32 random-4K threads (`+24.8 kIOPS` measured A/B).
+2. **Last-only inline decrypt in `blk_bdev_poll_wait()` (`block/blk-core.c`, `drivers/md/dm-crypt.c`, `include/linux/blk-bdev-poll.h`):**
+   - Previously `blk_bdev_poll_wait()` flushed `dm_crypt_poll_deferred_read` synchronously on every poll iteration that found a CQE. Because NVMe delivers 8×128 KiB CQEs spaced ~8.5 µs apart, the polling core serially decrypted 4–5 chunks inline instead of offloading chunks `0..6` immediately to idle M5 cores.
+   - Checking `blk_mq_poll_has_inflight(q)` via `sbitmap_any_bit_set` on the tag bitmap after `iob.complete(&iob)` frees completed tags lets `dm_crypt_poll_flush_deferred(bool inline_now)` offload intermediate chunks immediately (<0.5 µs) and decrypt only the final in-flight chunk inline on the polling core.
+   - Combined with `verify_read_part_kb=128`, `verify_read_tail_kb=128`, and `verify_read_nomerge=Y` (`fs/btrfs/bio.c`), `fio-seq-read` under stock `mq-deadline` jumped from `8,212 MB/s` → **11,347–11,438 MB/s** (`12,065 MB/s` on `none`).
+3. **Inline encryption of the final pipelined write chunk + `REQ_NOMERGE` (`fs/btrfs/direct-io.c`, `drivers/md/dm-crypt.c`, `block/blk-core.c`):**
+   - Setting `pipeline_write_nomerge=Y` (`REQ_NOMERGE` on shared-ordered pipelined writes) and `dio_poll_writes=Y` prevents `mq-deadline` from merging pipelined write chunks and eliminates IRQ wakeup latency on sync writes.
+   - Marking the final chunk of a pipelined sync direct write (`file_offset + dip->bytes == ordered->file_offset + ordered->num_bytes`) via a sleep-safe per-CPU `current` hint (`blk_crypt_inline_write_begin`/`end`) encrypts the last 256 KiB inline on the caller core while hot in L2 from `bio_iov_iter_bounce()` (`+867 MB/s` and 8× lower `p99`: `1,073 µs → 136 µs` measured A/B).
+   - Note: `fio-seq-write` spends ~25 µs/MiB in userspace (`usr=20–21%`) inside `fio --refill_buffers`; kernel `pwrite(1M)` latency is `95.9–97.4 µs` (`~10.8 GB/s` effective kernel throughput).
+4. **Small-I/O inline fast-XTS + submit-path NVMe CQ piggybacking (`drivers/nvme/host/apple.c`, `drivers/md/dm-crypt.c`):**
+   - `nvme_apple.piggyback_cq=Y` reaps pending I/O CQEs while `anv->lock` is already held on submit (`apple_nvme_submit_cmd` and `apple_nvme_submit_cmds`), completing 4K reads and writes in task context across all 15 CPUs so `dm-crypt` (`inline_small_read_kb=16`, `inline_small_write_kb=16`) and `btrfs` (`inline_read_endio`, `inline_write_endio`) run inline with zero hardirq bottleneck or kworker hops (`+56.8 kIOPS` on `none`, `+28.7 kIOPS` on `mq-deadline`).
+   - `apple_nvme` tracks `admin_inflight` so admin commands always wait in `apple_nvme_wait_late_cqe()` (preserving `apple-kunit.c` semantics), and arms a 200 µs `HRTIMER_MODE_REL_SOFT` backstop timer if `apple_nvme_irq()` claims a `polled` interrupt while I/O commands remain in flight.
+5. **Bounded btrfs virtual metadata overcommit + pre-commit chunk cap (`fs/btrfs/space-info.c`):**
+   - Stock btrfs triggered **124 full `COMMIT_TRANS` stalls (15.96 s out of 30 s)** during 32-thread 4K CoW direct writes because `calc_available_free_space()` caps `FLUSH_ALL` overcommit at `avail >> 6` (only ~624 MiB out of 39 GiB usable DUP free space on a 120 GiB partition), while pending ordered extents hold pessimistic worst-case `bytes_may_use` reservations.
+   - Widening `FLUSH_ALL` virtual overcommit to `avail >> 2` (`meta_overcommit_shift=2`) with an upper cap `meta_overcommit_max_mb=6144` (never below stock `avail >> 6`, and scaling smoothly to `0` as unallocated space drops) plus `alloc_chunk_before_commit=Y` capped at `min(max_meta_alloc_mb=2048, disk/16)` cut 30 s commits from **124 → 4 (`1.41 s`)**, jumping `fio-rand-write-4k` from **45.1 → 133.1 kIOPS** (`p50=69.1 µs`) with zero metadata chunk growth during the final run.
+
+## Approaches Tested and Rejected
+
+- **`dio_poll_min_kb=4`:** 32 threads spinning on 15 cores collapsed 4K `randread` (`345.7 → 190.3 kIOPS`, `p99=4.05 ms`). Kept at `64`.
+- **`pcore_small_io=1`:** Pinned bulk workers hurt 4K `randread` by `-24.8 kIOPS`. Default `false`.
+- **`inline_small_write_kb=256`:** Inlining all 4 write chunks serialized encryption (`8,911 → 6,066 MB/s`). Kept at `16` + final-chunk-only inline.
+- **`pipeline_write_head_kb=64` / `128`:** Adding a 5th write chunk disrupted L2/cluster locality for `fio --refill_buffers`, dropping `fio-seq-write` by `-1,000 to -1,365 MB/s`. Dropped.
+- **`verify_read_tail_kb=64`:** Splitting 1 MiB into 9 chunks (`7×128K + 2×64K`) lost `-297 MB/s` vs uniform `8×128K` (`11,141` vs `11,438 MB/s`) on 8 GiB `mq-deadline`. Kept at `128`.
+- **Uncapped `alloc_chunk_before_commit`:** Grew real `Metadata, DUP` allocation to `18.25 GiB` during 30 s 4K `randwrite`. Replaced by bounded `meta_overcommit_shift=2` (`max 6 GiB`) + `2 GiB` real-chunk cap.
+
+## Verification
+
+- **Patches:**
+  - `patches/linux-m5pro14-nvme-storage-perf.patch` (full patch against `aurora-silicon/linux` `main` `903fd5d7c50c5fc7ff26e981833f03724464b3d8`)
+  - `patches/linux-m5pro14-nvme-delta-over-oms97.patch` (delta against `oms97/nvme-perf-final` `125caee563a4`, `scripts/checkpatch.pl --no-tree`: 0 errors, 0 warnings across 764 lines)
+- **Lab jobs on `m5pro14` (`7.3.0-lab66a090eb-9d73`, build `b1211-175335-758c`, job `j1211-175527-28bd`):**
+  - `boot-health`: PASS
+  - `new_kernel_errors`: None (zero NVMe, dm-crypt, or btrfs warnings/errors in `dmesg`)
+  - 4-way 64 MiB cross-checksum (`fast_xts=1` vs `0`, DIO vs buffered): bit-exact match
+  - `fincore` on 8 GiB scratch file: `0`
+  - `omarchy-m-test`: same pre-existing `main` vs `v272-28` audio/unit diffs observed on unmodified `origin/main` (`j1211-164654-63cd`), zero storage regressions

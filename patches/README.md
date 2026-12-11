@@ -197,3 +197,30 @@ python3 -I tools/asahi/run-host-tests.py --only t6041-sleep-apcie-auto
 ```
 
 To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 403bd959de3818734301c445d1b524a853caa348 HEAD > patches/linux-t6041-sleep-wake-auto-apcie.patch`.
+
+
+## linux-m5pro14-nvme-storage-perf.patch / linux-m5pro14-nvme-delta-over-oms97.patch
+
+NVMe + LUKS2 (`dm-crypt`) + btrfs storage performance stack tuned and hardware-verified on the 14-inch M5 Pro (`m5pro14`, board J714s, SoC T6050, 15-core 3-cluster CPU, 1 TB `APPLE SSD AP1024Z`, LUKS2 AES-256-XTS + btrfs CRC32C, stock `mq-deadline`). Full write-up, raw ceilings, and A/B sweep results are in `docs/m5pro14-nvme-perf.md` (JOURNEY 9.124).
+
+- `linux-m5pro14-nvme-storage-perf.patch`: complete self-contained patch against `aurora-silicon/linux` `main` (`903fd5d7c50c5fc7ff26e981833f03724464b3d8`), including the OMS-97 foundation (`125caee563a4`) plus the M5 Pro delta (`66a090ebd1ca`).
+- `linux-m5pro14-nvme-delta-over-oms97.patch`: clean delta on top of `oms97/nvme-perf-final` (`125caee563a4` -> `66a090ebd1ca`, 7 files, `scripts/checkpatch.pl --no-tree`: 0 errors, 0 warnings):
+  - `drivers/md/dm-crypt.c`: admit all fast cores (`cap * 2 >= largest`, covering all 15 T6050 cores while keeping M1–M4 E-cores out), prefer top-capacity idle M5-S cores first (`pcore_prefer_top`), inline small `fast_xts` reads/writes (`<= 16 KiB`), default `pcore_small_io=N`, last-only inline read polling (`inline_poll_last_only`), and inline encryption of the final pipelined direct write chunk (`inline_pipe_tail_write`).
+  - `include/linux/blk-bdev-poll.h`, `block/blk-core.c`: pass `!blk_mq_poll_has_inflight(q)` to `dm_crypt_poll_flush_deferred()` so intermediate polled CQEs offload immediately to idle cores while only the final chunk runs inline; add sleep-safe per-CPU `blk_crypt_inline_write_{begin,end}` / `blk_crypt_should_inline_write()` hint.
+  - `drivers/nvme/host/apple.c`: enable submit-path CQ piggybacking (`piggyback_cq=Y`) across single and batched submits so 4K completions run in task context across all 15 CPUs, track `admin_inflight` so admin commands keep full late-CQE waiting, and add a 200 µs soft `hrtimer` late-CQE backstop when a polled IRQ is claimed with I/O still in flight.
+  - `fs/btrfs/bio.c`, `fs/btrfs/direct-io.c`: uniform `128 KiB` verified read splits with `verify_read_nomerge=Y`, `async_csum_min_kb=128`, `dio_poll_writes=Y`, `pipeline_write_nomerge=Y`, and final-chunk inline write hint on shared-ordered pipelined direct writes.
+  - `fs/btrfs/space-info.c`: widen `FLUSH_ALL` virtual metadata overcommit (`meta_overcommit_shift=2`, capped by `meta_overcommit_max_mb=6144`, never below stock `avail >> 6`) plus `alloc_chunk_before_commit=Y` capped at `min(max_meta_alloc_mb=2048, disk/16)` to eliminate excessive `COMMIT_TRANS` stalls during 32-thread 4K CoW direct writes without unbounded chunk growth.
+
+Verified on `m5pro14` (`7.3.0-lab66a090eb-9d73`, job `j1211-175527-28bd`, exact `bench-3` 8 GiB / 30 s, stock `mq-deadline`, `fincore=0`, 4-way cross-checksums bit-exact, zero new kernel errors): `fio-seq-read` **11,347.3 MB/s** (`3.25×` stock `3,493.3 MB/s`), `fio-seq-write` **8,267.5–8,589.9 MB/s** (`1.99–2.07×` stock `4,147.7 MB/s`), `fio-rand-read-4k` **340.1–347.6 kIOPS** (`1.12–1.14×` stock `304.8 kIOPS`), `fio-rand-write-4k` **133.1 kIOPS** (`3.03×` stock `43.9 kIOPS`, 4 commits / 1.41 s vs 124 commits / 15.96 s on `main`), and `io_uring` QD8 **13,855 MB/s** read / **12,558 MB/s** write.
+
+Apply the full patch against `aurora-silicon/linux` (`main`):
+
+```
+git clone https://github.com/aurora-silicon/linux && cd linux
+git checkout 903fd5d7c50c5fc7ff26e981833f03724464b3d8
+git apply /path/to/omarchy-m4/patches/linux-m5pro14-nvme-storage-perf.patch
+```
+
+To regenerate:
+- Full patch: `git -c diff.mnemonicPrefix=false diff 903fd5d7c50c5fc7ff26e981833f03724464b3d8 HEAD > patches/linux-m5pro14-nvme-storage-perf.patch`
+- OMS-97 delta: `git -c diff.mnemonicPrefix=false diff 125caee563a4 HEAD > patches/linux-m5pro14-nvme-delta-over-oms97.patch`
