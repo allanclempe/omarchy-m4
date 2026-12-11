@@ -109,7 +109,7 @@ index 5ee39a0ac63b..183f4e50f398 100644
  				}
  				spins = 0;
 diff --git a/drivers/md/dm-crypt.c b/drivers/md/dm-crypt.c
-index d782d469264c..dd1f81dd92e4 100644
+index d782d469264c..cd1524438fd0 100644
 --- a/drivers/md/dm-crypt.c
 +++ b/drivers/md/dm-crypt.c
 @@ -166,6 +166,7 @@ struct kcryptd_pcore_worker {
@@ -120,7 +120,15 @@ index d782d469264c..dd1f81dd92e4 100644
  };
  
  /*
-@@ -297,6 +298,26 @@ static bool pcore_prefer_idle = true;
+@@ -181,6 +182,7 @@ struct crypt_config {
+ 	struct workqueue_struct *crypt_queue;
+ 	struct kcryptd_pcore_worker *pcore_workers;
+ 	unsigned int nr_pcores;
++	unsigned long pcore_min_cap;
+ 	atomic_t pcore_rr;
+ 	unsigned int bulk_util_min;
+ 	bool fast_xts;
+@@ -297,6 +299,26 @@ static bool pcore_prefer_idle = true;
  module_param(pcore_prefer_idle, bool, 0644);
  MODULE_PARM_DESC(pcore_prefer_idle, "Prefer idle P-cores when dispatching bulk kcryptd work");
  
@@ -147,7 +155,7 @@ index d782d469264c..dd1f81dd92e4 100644
  static unsigned int pcore_util_min = SCHED_CAPACITY_SCALE;
  module_param(pcore_util_min, uint, 0644);
  MODULE_PARM_DESC(pcore_util_min, "Persistent uclamp util_min hint for dedicated P-core kcryptd workers (0 disables)");
-@@ -313,6 +334,10 @@ static bool inline_poll_read = true;
+@@ -313,6 +335,10 @@ static bool inline_poll_read = true;
  module_param(inline_poll_read, bool, 0644);
  MODULE_PARM_DESC(inline_poll_read, "Decrypt the final polled read chunk inline on the polling P-core");
  
@@ -158,7 +166,7 @@ index d782d469264c..dd1f81dd92e4 100644
  static bool split_read_nomerge = false;
  module_param(split_read_nomerge, bool, 0644);
  MODULE_PARM_DESC(split_read_nomerge, "Mark dm-crypt split read pieces REQ_NOMERGE");
-@@ -1621,7 +1646,7 @@ static blk_status_t crypt_convert_fast_xts(struct crypt_config *cc,
+@@ -1621,7 +1647,7 @@ static blk_status_t crypt_convert_fast_xts(struct crypt_config *cc,
  		arm64_ce_aes_xts_plain64_crypt_segs(tfm, segs, nr_segs,
  						    sector_size, start_iv,
  						    iv_step, encrypt);
@@ -167,7 +175,7 @@ index d782d469264c..dd1f81dd92e4 100644
  			cond_resched();
  	}
  #else
-@@ -1664,7 +1689,7 @@ static blk_status_t crypt_convert_fast_xts(struct crypt_config *cc,
+@@ -1664,7 +1690,7 @@ static blk_status_t crypt_convert_fast_xts(struct crypt_config *cc,
  		bio_advance_iter(ctx->bio_in, &ctx->iter_in, chunk);
  		bio_advance_iter(ctx->bio_out, &ctx->iter_out, chunk);
  
@@ -176,7 +184,7 @@ index d782d469264c..dd1f81dd92e4 100644
  			cond_resched();
  	}
  #endif
-@@ -2307,13 +2332,15 @@ static void kcryptd_crypt_read_convert(struct dm_crypt_io *io)
+@@ -2307,13 +2333,15 @@ static void kcryptd_crypt_read_convert(struct dm_crypt_io *io)
  
  	if (io->ctx.aead_recheck) {
  		r = crypt_convert(cc, &io->ctx,
@@ -194,7 +202,7 @@ index d782d469264c..dd1f81dd92e4 100644
  	}
  	/*
  	 * Crypto API backlogged the request, because its queue was full
-@@ -2445,7 +2472,8 @@ static void kcryptd_queue_crypt_now(struct dm_crypt_io *io)
+@@ -2445,7 +2473,8 @@ static void kcryptd_queue_crypt_now(struct dm_crypt_io *io)
  {
  	struct crypt_config *cc = io->cc;
  
@@ -204,7 +212,7 @@ index d782d469264c..dd1f81dd92e4 100644
  		if (READ_ONCE(pcore_wq) && cc->pcore_workers && cc->nr_pcores) {
  			unsigned int nr = cc->nr_pcores;
  			unsigned int cur = raw_smp_processor_id();
-@@ -2454,16 +2482,21 @@ static void kcryptd_queue_crypt_now(struct dm_crypt_io *io)
+@@ -2454,16 +2483,21 @@ static void kcryptd_queue_crypt_now(struct dm_crypt_io *io)
  					     READ_ONCE(remote_cluster_write) :
  					     READ_ONCE(remote_cluster_read);
  			bool prefer_idle = READ_ONCE(pcore_prefer_idle);
@@ -230,7 +238,14 @@ index d782d469264c..dd1f81dd92e4 100644
  				bool is_remote;
  				bool is_idle;
  
-@@ -2476,24 +2509,34 @@ static void kcryptd_queue_crypt_now(struct dm_crypt_io *io)
+@@ -2471,29 +2505,41 @@ static void kcryptd_queue_crypt_now(struct dm_crypt_io *io)
+ 					continue;
+ 				if (!cpu_online(cand))
+ 					continue;
++				if (arch_scale_cpu_capacity(cand) < cc->pcore_min_cap)
++					continue;
+ 
+ 				is_remote = !prefer_remote ||
  					    topology_cluster_id(cand) != cur_cluster;
  				is_idle = !prefer_idle || idle_cpu(cand);
  
@@ -280,7 +295,7 @@ index d782d469264c..dd1f81dd92e4 100644
  			}
  			if (likely(chosen >= 0)) {
  				struct kcryptd_pcore_worker *w = &cc->pcore_workers[chosen];
-@@ -2504,7 +2547,8 @@ static void kcryptd_queue_crypt_now(struct dm_crypt_io *io)
+@@ -2504,7 +2550,8 @@ static void kcryptd_queue_crypt_now(struct dm_crypt_io *io)
  				return;
  			}
  		}
@@ -290,7 +305,7 @@ index d782d469264c..dd1f81dd92e4 100644
  			INIT_WORK(&io->work, kcryptd_bulk_crypt);
  			queue_work(cc->crypt_queue, &io->work);
  			return;
-@@ -2514,12 +2558,16 @@ static void kcryptd_queue_crypt_now(struct dm_crypt_io *io)
+@@ -2514,12 +2561,16 @@ static void kcryptd_queue_crypt_now(struct dm_crypt_io *io)
  	queue_work(cc->crypt_queue, &io->work);
  }
  
@@ -309,7 +324,7 @@ index d782d469264c..dd1f81dd92e4 100644
  }
  
  static void kcryptd_queue_crypt(struct dm_crypt_io *io)
-@@ -2545,6 +2593,19 @@ static void kcryptd_queue_crypt(struct dm_crypt_io *io)
+@@ -2545,6 +2596,19 @@ static void kcryptd_queue_crypt(struct dm_crypt_io *io)
  		}
  	}
  
@@ -329,7 +344,7 @@ index d782d469264c..dd1f81dd92e4 100644
  	if (bio_data_dir(io->base_bio) == READ &&
  	    READ_ONCE(inline_poll_read) && cc->fast_xts &&
  	    blk_in_bdev_poll()) {
-@@ -2556,6 +2617,18 @@ static void kcryptd_queue_crypt(struct dm_crypt_io *io)
+@@ -2556,6 +2620,18 @@ static void kcryptd_queue_crypt(struct dm_crypt_io *io)
  		return;
  	}
  
@@ -348,7 +363,7 @@ index d782d469264c..dd1f81dd92e4 100644
  	kcryptd_queue_crypt_now(io);
  }
  
-@@ -3542,7 +3615,7 @@ static unsigned int crypt_bulk_util_min(struct crypt_config *cc)
+@@ -3542,7 +3618,7 @@ static unsigned int crypt_bulk_util_min(struct crypt_config *cc)
  static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
  				int wq_id)
  {
@@ -357,7 +372,7 @@ index d782d469264c..dd1f81dd92e4 100644
  	unsigned int cpu, count = 0, idx = 0;
  
  	if (test_bit(DM_CRYPT_SAME_CPU, &cc->flags))
-@@ -3557,8 +3630,17 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
+@@ -3557,8 +3633,18 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
  	if (smallest >= largest)
  		return;
  
@@ -369,6 +384,7 @@ index d782d469264c..dd1f81dd92e4 100644
 +	 * such as Apple M5 Pro/Max (cap 754 + 1024).
 +	 */
 +	min_cap = DIV_ROUND_UP(largest * 2, 3);
++	cc->pcore_min_cap = min_cap;
 +
  	for_each_possible_cpu(cpu) {
 -		if (arch_scale_cpu_capacity(cpu) > smallest)
@@ -376,7 +392,7 @@ index d782d469264c..dd1f81dd92e4 100644
  			count++;
  	}
  	if (!count)
-@@ -3575,9 +3657,10 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
+@@ -3575,9 +3661,10 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
  
  		for_each_possible_cpu(cpu) {
  			struct kthread_worker *kw;
@@ -388,7 +404,7 @@ index d782d469264c..dd1f81dd92e4 100644
  				continue;
  			snprintf(name, sizeof(name), "kcryptd_pc/%u", cpu);
  			kw = kthread_create_worker_on_cpu(cpu, 0, name);
-@@ -3594,6 +3677,7 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
+@@ -3594,6 +3681,7 @@ static void crypt_init_pcore_wq(struct crypt_config *cc, const char *devname,
  			cc->pcore_workers[idx].worker = kw;
  			cc->pcore_workers[idx].cpu = cpu;
  			cc->pcore_workers[idx].applied_util_min = util_min;
@@ -425,7 +441,7 @@ index 3326fd068bd2..a7e505e64022 100644
  failed:
  	apple_nvme_m5_fail_locked(anv, ret);
 diff --git a/drivers/nvme/host/apple.c b/drivers/nvme/host/apple.c
-index f5c1d3a3cb2e..ccdd8deaf651 100644
+index f5c1d3a3cb2e..036461cd9003 100644
 --- a/drivers/nvme/host/apple.c
 +++ b/drivers/nvme/host/apple.c
 @@ -22,6 +22,7 @@
@@ -755,6 +771,14 @@ index f5c1d3a3cb2e..ccdd8deaf651 100644
  			nvme_try_sched_reset(&anv->ctrl);
  			return -EIO;
  		}
+@@ -4292,6 +4426,7 @@ static int apple_nvme_suspend(struct device *dev)
+ 		if (ret && anv->fw_sleep_idled) {
+ 			anv->fw_sleep_idled = false;
+ 			WRITE_ONCE(anv->fw_sleep_restart, true);
++			apple_nvme_start_late_cqe_timer(anv);
+ 			nvme_reset_ctrl(&anv->ctrl);
+ 		}
+ 	}
 diff --git a/fs/btrfs/bio.c b/fs/btrfs/bio.c
 index 777975c3af7d..752fc19ff550 100644
 --- a/fs/btrfs/bio.c

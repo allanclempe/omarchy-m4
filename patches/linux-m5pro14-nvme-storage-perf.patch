@@ -421,7 +421,7 @@ index 196bccf27f58..183f4e50f398 100644
   * Helper to implement file_operations.iopoll.  Requires the bio to be stored
   * in iocb->private, and cleared before freeing the bio.
 diff --git a/drivers/md/dm-crypt.c b/drivers/md/dm-crypt.c
-index d22ec336fab8..dd1f81dd92e4 100644
+index d22ec336fab8..cd1524438fd0 100644
 --- a/drivers/md/dm-crypt.c
 +++ b/drivers/md/dm-crypt.c
 @@ -8,8 +8,11 @@
@@ -472,12 +472,13 @@ index d22ec336fab8..dd1f81dd92e4 100644
  /*
   * The fields in here must be read only after initialization.
   */
-@@ -164,6 +180,12 @@ struct crypt_config {
+@@ -164,6 +180,13 @@ struct crypt_config {
  
  	struct workqueue_struct *io_queue;
  	struct workqueue_struct *crypt_queue;
 +	struct kcryptd_pcore_worker *pcore_workers;
 +	unsigned int nr_pcores;
++	unsigned long pcore_min_cap;
 +	atomic_t pcore_rr;
 +	unsigned int bulk_util_min;
 +	bool fast_xts;
@@ -485,7 +486,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  
  	spinlock_t write_thread_lock;
  	struct task_struct *write_thread;
-@@ -256,6 +278,72 @@ static unsigned int max_write_size = 0;
+@@ -256,6 +279,72 @@ static unsigned int max_write_size = 0;
  module_param(max_write_size, uint, 0644);
  MODULE_PARM_DESC(max_write_size, "Maximum size of a write request");
  
@@ -558,7 +559,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  static unsigned get_max_request_sectors(struct dm_target *ti, struct bio *bio, bool no_split)
  {
  	struct crypt_config *cc = ti->private;
-@@ -268,8 +356,10 @@ static unsigned get_max_request_sectors(struct dm_target *ti, struct bio *bio, b
+@@ -268,8 +357,10 @@ static unsigned get_max_request_sectors(struct dm_target *ti, struct bio *bio, b
  		val = min_not_zero(READ_ONCE(max_write_size),
  				   DM_CRYPT_DEFAULT_MAX_WRITE_SIZE);
  	} else {
@@ -571,7 +572,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  	}
  
  	if (wrt || cc->used_tag_size)
-@@ -1509,6 +1599,105 @@ static void crypt_free_req(struct crypt_config *cc, void *req, struct bio *base_
+@@ -1509,6 +1600,105 @@ static void crypt_free_req(struct crypt_config *cc, void *req, struct bio *base_
  		crypt_free_req_skcipher(cc, req, base_bio);
  }
  
@@ -677,7 +678,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  /*
   * Encrypt / decrypt data from one bio to another one (can be the same one)
   */
-@@ -1526,6 +1715,11 @@ static blk_status_t crypt_convert(struct crypt_config *cc,
+@@ -1526,6 +1716,11 @@ static blk_status_t crypt_convert(struct crypt_config *cc,
  	if (reset_pending)
  		atomic_set(&ctx->cc_pending, 1);
  
@@ -689,7 +690,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  	while (ctx->iter_in.bi_size && ctx->iter_out.bi_size) {
  
  		r = crypt_alloc_req(cc, ctx);
-@@ -1964,7 +2158,8 @@ static void kcryptd_crypt_write_io_submit(struct dm_crypt_io *io, int async)
+@@ -1964,7 +2159,8 @@ static void kcryptd_crypt_write_io_submit(struct dm_crypt_io *io, int async)
  	/* crypt_convert should have filled the clone bio */
  	BUG_ON(io->ctx.iter_out.bi_size);
  
@@ -699,7 +700,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  	    test_bit(DM_CRYPT_NO_WRITE_WORKQUEUE, &cc->flags)) {
  		dm_submit_bio_remap(io->base_bio, clone);
  		return;
-@@ -2068,7 +2263,7 @@ static void kcryptd_crypt_write_convert(struct dm_crypt_io *io)
+@@ -2068,7 +2264,7 @@ static void kcryptd_crypt_write_convert(struct dm_crypt_io *io)
  
  	crypt_inc_pending(io);
  	r = crypt_convert(cc, ctx,
@@ -708,7 +709,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  	/*
  	 * Crypto API backlogged the request, because its queue was full
  	 * and we're in softirq context, so continue from a workqueue
-@@ -2137,13 +2332,15 @@ static void kcryptd_crypt_read_convert(struct dm_crypt_io *io)
+@@ -2137,13 +2333,15 @@ static void kcryptd_crypt_read_convert(struct dm_crypt_io *io)
  
  	if (io->ctx.aead_recheck) {
  		r = crypt_convert(cc, &io->ctx,
@@ -726,7 +727,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  	}
  	/*
  	 * Crypto API backlogged the request, because its queue was full
-@@ -2229,12 +2426,158 @@ static void kcryptd_crypt(struct work_struct *work)
+@@ -2229,12 +2427,160 @@ static void kcryptd_crypt(struct work_struct *work)
  		kcryptd_crypt_write_convert(io);
  }
  
@@ -808,6 +809,8 @@ index d22ec336fab8..dd1f81dd92e4 100644
 +					continue;
 +				if (!cpu_online(cand))
 +					continue;
++				if (arch_scale_cpu_capacity(cand) < cc->pcore_min_cap)
++					continue;
 +
 +				is_remote = !prefer_remote ||
 +					    topology_cluster_id(cand) != cur_cluster;
@@ -887,7 +890,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  		/*
  		 * in_hardirq(): Crypto API's skcipher_walk_first() refuses to work in hard IRQ context.
  		 * irqs_disabled(): the kernel may run some IO completion from the idle thread, but
-@@ -2250,8 +2593,43 @@ static void kcryptd_queue_crypt(struct dm_crypt_io *io)
+@@ -2250,8 +2596,43 @@ static void kcryptd_queue_crypt(struct dm_crypt_io *io)
  		}
  	}
  
@@ -933,7 +936,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  }
  
  static void crypt_free_tfms_aead(struct crypt_config *cc)
-@@ -2706,6 +3084,15 @@ static void crypt_dtr(struct dm_target *ti)
+@@ -2706,6 +3087,15 @@ static void crypt_dtr(struct dm_target *ti)
  		destroy_workqueue(cc->io_queue);
  	if (cc->crypt_queue)
  		destroy_workqueue(cc->crypt_queue);
@@ -949,7 +952,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  
  	if (cc->workqueue_id)
  		ida_free(&workqueue_ida, cc->workqueue_id);
-@@ -2740,6 +3127,8 @@ static void crypt_dtr(struct dm_target *ti)
+@@ -2740,6 +3130,8 @@ static void crypt_dtr(struct dm_target *ti)
  	spin_lock(&dm_crypt_clients_lock);
  	WARN_ON(!dm_crypt_clients_n);
  	dm_crypt_clients_n--;
@@ -958,7 +961,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  	crypt_calculate_pages_per_client();
  	spin_unlock(&dm_crypt_clients_lock);
  
-@@ -3176,6 +3565,126 @@ static int crypt_report_zones(struct dm_target *ti,
+@@ -3176,6 +3568,127 @@ static int crypt_report_zones(struct dm_target *ti,
  #define crypt_report_zones NULL
  #endif
  
@@ -1035,6 +1038,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
 +	 * such as Apple M5 Pro/Max (cap 754 + 1024).
 +	 */
 +	min_cap = DIV_ROUND_UP(largest * 2, 3);
++	cc->pcore_min_cap = min_cap;
 +
 +	for_each_possible_cpu(cpu) {
 +		if (arch_scale_cpu_capacity(cpu) >= min_cap)
@@ -1085,7 +1089,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  /*
   * Construct an encryption mapping:
   * <cipher> [<key>|:<key_size>:<user|logon>:<key_description>] <iv_offset> <dev_path> <start>
-@@ -3216,6 +3725,8 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
+@@ -3216,6 +3729,8 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
  
  	spin_lock(&dm_crypt_clients_lock);
  	dm_crypt_clients_n++;
@@ -1094,7 +1098,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  	crypt_calculate_pages_per_client();
  	spin_unlock(&dm_crypt_clients_lock);
  
-@@ -3392,6 +3903,11 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
+@@ -3392,6 +3907,11 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
  		goto bad;
  	}
  
@@ -1106,7 +1110,7 @@ index d22ec336fab8..dd1f81dd92e4 100644
  	spin_lock_init(&cc->write_thread_lock);
  	cc->write_tree = RB_ROOT;
  
-@@ -3426,7 +3942,7 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
+@@ -3426,7 +3946,7 @@ static int crypt_ctr(struct dm_target *ti, unsigned int argc, char **argv)
  static void crypt_accept_partial_bio(struct bio *bio, unsigned int n_sectors)
  {
  	dm_accept_partial_bio(bio, n_sectors);
@@ -1282,7 +1286,7 @@ index 3326fd068bd2..a7e505e64022 100644
  failed:
  	apple_nvme_m5_fail_locked(anv, ret);
 diff --git a/drivers/nvme/host/apple.c b/drivers/nvme/host/apple.c
-index 829a62de45ca..ccdd8deaf651 100644
+index 829a62de45ca..036461cd9003 100644
 --- a/drivers/nvme/host/apple.c
 +++ b/drivers/nvme/host/apple.c
 @@ -22,6 +22,7 @@
@@ -1722,6 +1726,14 @@ index 829a62de45ca..ccdd8deaf651 100644
  			nvme_try_sched_reset(&anv->ctrl);
  			return -EIO;
  		}
+@@ -4265,6 +4426,7 @@ static int apple_nvme_suspend(struct device *dev)
+ 		if (ret && anv->fw_sleep_idled) {
+ 			anv->fw_sleep_idled = false;
+ 			WRITE_ONCE(anv->fw_sleep_restart, true);
++			apple_nvme_start_late_cqe_timer(anv);
+ 			nvme_reset_ctrl(&anv->ctrl);
+ 		}
+ 	}
 diff --git a/fs/btrfs/bio.c b/fs/btrfs/bio.c
 index 00efb318aff8..752fc19ff550 100644
 --- a/fs/btrfs/bio.c
