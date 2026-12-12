@@ -1,0 +1,156 @@
+diff --git a/cli/omarchy_m_test/hwread.py b/cli/omarchy_m_test/hwread.py
+index 94af0139..0a9ee2a4 100644
+--- a/cli/omarchy_m_test/hwread.py
++++ b/cli/omarchy_m_test/hwread.py
+@@ -137,9 +137,24 @@ def _cooling(host: Host) -> list[dict]:
+     return found
+ 
+ 
++_SOC_BUS = re.compile(r"soc(@[0-9a-fA-F]+)?")
++
++
++def _dt_aop_node(host: Host) -> bool:
++    """Whether an AOP node sits at the device-tree root or under a soc / soc@* bus."""
++    root = names(host, DEVICE_TREE) or []
++    entries = list(root)
++    for entry in root:
++        if _SOC_BUS.fullmatch(entry):
++            entries.extend(names(host, f"{DEVICE_TREE}/{entry}") or [])
++    if "soc" not in root:
++        entries.extend(names(host, f"{DEVICE_TREE}/soc") or [])
++    return any(entry.startswith("aop@") for entry in entries)
++
++
+ def _sensors(host: Host) -> dict:
+     return {"iio": [_iio_device(host, device) for device in names(host, IIO) or [] if re.fullmatch(r"iio:device[0-9]{1,3}", device)],
+-            "aop_node": any(entry.startswith("aop@") for entry in (names(host, f"{DEVICE_TREE}/soc") or []) + (names(host, DEVICE_TREE) or []))}
++            "aop_node": _dt_aop_node(host)}
+ 
+ 
+ def _iio_device(host: Host, device: str) -> dict:
+@@ -160,6 +175,8 @@ def _iio_device(host: Host, device: str) -> dict:
+         if axes or unreadable:
+             found[key] = axes
+             found[f"{key}_unreadable"] = unreadable
++    if {"in_rot_quaternion_raw", "in_rot_quaternion_input"} & entries:
++        found["quaternion"] = True
+     for entry in sorted(entries):
+         if match := re.fullmatch(r"(in_angl[0-9]?)_(raw|input)", entry):
+             value = _channel(host, path, entries, match[1], "in_angl")
+diff --git a/cli/omarchy_m_test/sensors.py b/cli/omarchy_m_test/sensors.py
+index 4145dbed..a3612d08 100644
+--- a/cli/omarchy_m_test/sensors.py
++++ b/cli/omarchy_m_test/sensors.py
+@@ -63,10 +63,29 @@ def _axes(values: dict) -> str:
+     return ", ".join(f"{axis} {value}" for axis, value in sorted(values.items()))
+ 
+ 
++def _orientation_only(found: dict) -> list[str]:
++    seen = [
++        device.get("name") or "unnamed"
++        for device in found["iio"]
++        if "accel" not in device
++        and "gyro" not in device
++        and (device.get("quaternion") or device.get("name") == "aop-sensors-devmotion6")
++    ]
++    return list(dict.fromkeys(seen))
++
++
+ def _motion(found: dict, has_lid: bool | None) -> dict:
+     accelerometers = _devices(found, "accel")
+     if not accelerometers:
+-        return _unexpected(MOTION, _why_absent(found, "accelerometer"), has_lid, "a desktop Mac has no motion sensors")
++        result = _unexpected(MOTION, _why_absent(found, "accelerometer"), has_lid, "a desktop Mac has no motion sensors")
++        if has_lid is not False:
++            fusion = _orientation_only(found)
++            if fusion:
++                verb = "exposes" if len(fusion) == 1 else "expose"
++                result["evidence"].append(
++                    f"{', '.join(fusion)} {verb} orientation quaternion only, not accelerometer or gyroscope channels"
++                )
++        return result
+     device = accelerometers[0]
+     evidence = []
+     if not device["accel"]:
+diff --git a/cli/tests/test_sensors.py b/cli/tests/test_sensors.py
+index a662478c..dd0a96a2 100644
+--- a/cli/tests/test_sensors.py
++++ b/cli/tests/test_sensors.py
+@@ -79,6 +79,41 @@ class CollectTest(unittest.TestCase):
+     def test_no_iio_at_all_is_empty(self):
+         self.assertEqual(hwread.collect(FakeSysfs({}, {}), "sensors"), {"observed": True, "iio": [], "aop_node": False})
+ 
++    def test_aop_node_is_found_under_addressed_soc_bus(self):
++        mac = FakeSysfs(
++            {},
++            {
++                "/sys/firmware/devicetree/base": ["soc", "soc@200000000"],
++                "/sys/firmware/devicetree/base/soc": ["isp@580000000"],
++                "/sys/firmware/devicetree/base/soc@200000000": ["aop@290c00000"],
++            },
++        )
++        found = hwread.collect(mac, "sensors")
++
++        self.assertTrue(found["aop_node"])
++
++    def test_devmotion6_quaternion_is_noted_without_reading_raw(self):
++        class NoReadQuaternionSysfs(FakeSysfs):
++            def read_file(self, path: str) -> bytes:
++                if path.endswith("in_rot_quaternion_raw"):
++                    raise AssertionError("in_rot_quaternion_raw must not be read during snapshot")
++                return super().read_file(path)
++
++        base = "/sys/bus/iio/devices/iio:device3"
++        mac = NoReadQuaternionSysfs(
++            {f"{base}/name": "aop-sensors-devmotion6\n"},
++            {
++                "/sys/bus/iio/devices": ["iio:device3"],
++                base: ["in_rot_quaternion_raw", "in_rot_quaternion_scale", "name", "sampling_frequency"],
++                "/sys/firmware/devicetree/base": ["soc@200000000"],
++                "/sys/firmware/devicetree/base/soc@200000000": ["aop@290c00000"],
++            },
++        )
++        found = hwread.collect(mac, "sensors")
++
++        self.assertEqual(found["iio"], [{"name": "aop-sensors-devmotion6", "quaternion": True}])
++        self.assertTrue(found["aop_node"])
++
+ 
+ class MotionTest(unittest.TestCase):
+     def test_gravity_and_stillness_pass(self):
+@@ -137,6 +172,35 @@ class MotionTest(unittest.TestCase):
+ 
+         self.assertEqual((found["status"], found["evidence"]), ("skip", ["a desktop Mac has no motion sensors"]))
+ 
++    def test_quaternion_only_devmotion6_still_fails_and_explains_why(self):
++        devmotion = {"name": "aop-sensors-devmotion6", "quaternion": True}
++        found = check(snapshot({**GOOD, "iio": [LAS, ALS, devmotion]}), sensors.MOTION)
++
++        self.assertEqual(found["status"], "fail")
++        self.assertIn("no accelerometer", found["evidence"][0])
++        self.assertIn("aop-sensors-devmotion6 exposes orientation quaternion only", found["evidence"][1])
++
++    def test_historical_devmotion6_without_quaternion_flag_also_explains_why(self):
++        devmotion = {"name": "aop-sensors-devmotion6"}
++        found = check(snapshot({**GOOD, "iio": [LAS, ALS, devmotion]}), sensors.MOTION)
++
++        self.assertEqual(found["status"], "fail")
++        self.assertIn("aop-sensors-devmotion6 exposes orientation quaternion only", found["evidence"][1])
++
++    def test_desktop_mac_with_devmotion6_still_skips(self):
++        devmotion = {"name": "aop-sensors-devmotion6", "quaternion": True}
++        found = check(with_board(snapshot({**GOOD, "iio": [devmotion]}), "j274"), sensors.MOTION)
++
++        self.assertEqual((found["status"], found["evidence"]), ("skip", ["a desktop Mac has no motion sensors"]))
++
++    def test_m5_accel_and_gyro_pass_alongside_devmotion6(self):
++        devmotion = {"name": "aop-sensors-devmotion6", "quaternion": True}
++        found = check(snapshot({**GOOD, "iio": [LAS, ALS, devmotion, ACCEL, GYRO]}), sensors.MOTION)
++
++        self.assertEqual(found["status"], "pass")
++        self.assertIn("magnitude 9.79", found["evidence"][0])
++        self.assertIn("gyroscope aop-sensors-gyro", found["evidence"][1])
++
+ 
+ class LidAngleTest(unittest.TestCase):
+     def lid(self, closing=None, found=None) -> dict:
