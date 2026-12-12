@@ -78,6 +78,12 @@ row below. A task whose fix lives only on the Mac isn't done.
   `driverID=35` and `DRM_ASAHI_BIND_CACHED` pure `DEVICE_LOCAL` detection, `omarchy-m-test`
   `gpu-benchmark` Borealis readiness, plus `--run-bench` / `--ab-weak-barrier` SSBO and atomic
   barrier chains and `--with-vkmark`). Offline tests: `tools/tests/j714s-gpu-bench-test.sh`.
+- `tools/lid-suspend-check.sh` is a read-only lid-close suspend readiness and diagnostics audit for
+  Apple Silicon Macs running Omarchy (`SW_LID` input device, `logind` effective lid policy including
+  Omarchy 4.6.1+'s `HandleLidSwitchExternalPower=ignore` vs `OnExternalPower`, Hyprland Apple SMC
+  lid bindings, `mem_sleep`, blocking inhibitors, installed `omarchy-m-test` `sleep.py` status, and
+  boot journal suspend/resume history). Offline tests: `tools/tests/lid-suspend-check-test.sh`
+  (67 checks).
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and

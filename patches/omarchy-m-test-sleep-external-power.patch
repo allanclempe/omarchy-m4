@@ -1,0 +1,443 @@
+diff --git a/cli/omarchy_m_test/sleep.py b/cli/omarchy_m_test/sleep.py
+index af7889a..432502a 100644
+--- a/cli/omarchy_m_test/sleep.py
++++ b/cli/omarchy_m_test/sleep.py
+@@ -22,9 +22,13 @@ Each lid step, while the human closes and opens the lid:
+ 
+ Suspend (sleep.lid-suspend), with no external display: it passes when the
+ kernel entered suspend after the lid closed; the evidence says how soon, in
+-which mode (s2idle) and for how long. No suspend in the time the lid was
+-closed fails, unless an external display was on (the Mac is meant to stay
+-awake then) or logind is set not to suspend on the lid: those are skipped.
++which mode (s2idle) and for how long. When logind is set not to sleep on
++external power (HandleLidSwitchExternalPower=ignore/lock, Omarchy's default
++since omarchy-settings 4.6.1) and the Mac is on AC power, the step waits up to
++UNPLUG_POWER_SECONDS for the charger to come out before watching the lid. No
++suspend in the time the lid was closed fails, unless an external display was on
++(the Mac is meant to stay awake then) or logind is set not to suspend on the
++lid (including on external power while still plugged in): those are skipped.
+ 
+ Clamshell (sleep.clamshell, Omarchy's integration), with an external display
+ on: it passes when the Mac didn't suspend, the built-in screen was off and
+@@ -75,6 +79,7 @@ CHECK_IDS = (LID_SUSPEND, CLAMSHELL, WIFI_AFTER, THUNDERBOLT_AFTER)
+ CLOSE_SECONDS = 60   # to close the lid after answering y (15 s was too short to reach for it: M2 Max, 2026-09-27)
+ CLOSED_SECONDS = 20  # the lid may stay closed (with the Mac awake) this long before the watch stops
+ AFTER_OPEN_SECONDS = 3  # the displays are watched this long after the lid opens
++UNPLUG_POWER_SECONDS = 60  # to unplug the charger when HandleLidSwitchExternalPower ignores lid close
+ CLAMSHELL_MIN_CLOSED = 3.0  # a clamshell closed for less says nothing
+ RECOVERY_SECONDS = 30
+ RECOVERY_POLLS = 40
+@@ -169,7 +174,24 @@ done
+ echo "tbdevices $n"
+ """
+ 
+-LOGIND_PROPERTIES = ("Docked", "HandleLidSwitch", "HandleLidSwitchDocked")
++# Run as `sh -c SCRIPT sh SECONDS TTY LABEL` (TTY the terminal's width, 0 off one):
++# "unplugged", "timeout", "skipped" (a key) or "unknown".
++UNPLUG_POWER_SCRIPT = TICK_FUNCTION + r"""wait=$(($1 * 2)) tty=$2 label=$3 n=0
++while :; do
++  case "$(busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager OnExternalPower 2>/dev/null)" in
++    "b false") done_ticking; echo "unplugged"; exit 0 ;;
++    "b true") ;;
++    *) done_ticking; echo "unknown"; exit 0 ;;
++  esac
++  if [ "$n" -ge "$wait" ]; then done_ticking; echo "timeout"; exit 0; fi
++  if tick "$label: unplug the charger now, $(( (wait - n + 1) / 2 )) s left (any key skips)"; then done_ticking; echo "skipped"; exit 0; fi
++  n=$((n + 1))
++done"""
++
++LOGIND_PROPERTIES = (
++    "Docked", "HandleLidSwitch", "HandleLidSwitchDocked",
++    "HandleLidSwitchExternalPower", "OnExternalPower",
++)
+ LOGIND = [
+     "busctl", "get-property", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager",
+     *LOGIND_PROPERTIES,
+@@ -184,7 +206,18 @@ SUSPEND_WARNING = (
+     f"After it wakes up the run waits up to {RECOVERY_SECONDS} s for Wi-Fi and Thunderbolt to come back. "
+     f"If it doesn't carry on after the lid opens, run {COMMAND} again: it resumes here."
+ )
++SUSPEND_UNPLUG_WARNING = (
++    "Sleep: unplug any external display first, and keep the lid open while you unplug the charger "
++    "(logind is set not to sleep on external power: HandleLidSwitchExternalPower={handle}). "
++    f"When you answer y, the run waits up to {UNPLUG_POWER_SECONDS} s for the charger to come out, "
++    f"then waits up to {CLOSE_SECONDS} s for you to close the lid, count to ten, and open it again. "
++    f"After it wakes up the run waits up to {RECOVERY_SECONDS} s for Wi-Fi and Thunderbolt to come back. "
++    f"If it doesn't carry on after the lid opens, run {COMMAND} again: it resumes here."
++)
+ SUSPEND_QUESTION = "Close the lid to put the Mac to sleep now?"
++SUSPEND_UNPLUG_QUESTION = "Unplug the charger and close the lid to put the Mac to sleep now?"
++ON_BATTERY = "On battery. Close the lid now."
++PLUG_BACK = "You can plug the charger back in."
+ CLAMSHELL_CONNECT = (
+     "Clamshell: connect an external display (USB-C or HDMI) and wait until the desktop shows on it. Is it showing?"
+ )
+@@ -218,6 +251,7 @@ class Lid:
+     monitors: list[tuple[float, dict[str, bool]]] = field(default_factory=list)
+     angles: list[float] = field(default_factory=list)  # the lid-angle sensor's raw readings, as they changed
+     end: str = ""  # "end", "timeout", "nolid" or "skipped" (a key while waiting for the lid)
++    ended: float | None = None
+ 
+     def first_displays(self) -> dict[str, bool] | None:
+         """The monitors when the watch started."""
+@@ -264,6 +298,7 @@ def parse_lid(stdout: str) -> Lid:
+             lid.angles.append(float(tail))
+         elif word in ("end", "timeout", "nolid", "skipped"):
+             lid.end = word
++            lid.ended = t
+     return lid
+ 
+ 
+@@ -365,6 +400,29 @@ def lid_watch_argv(close: int = CLOSE_SECONDS, closed: int = CLOSED_SECONDS, aft
+     return ["sh", "-c", LID_WATCH_SCRIPT, "sh", str(close), str(closed), str(after), str(tty), label]
+ 
+ 
++def unplug_power_argv(seconds: int = UNPLUG_POWER_SECONDS, tty: int = 0, label: str = "") -> list[str]:
++    return ["sh", "-c", UNPLUG_POWER_SCRIPT, "sh", str(seconds), str(tty), label]
++
++
++def _wait_for_unplug_power(ctx: Context) -> str:
++    terminal = ctx.host.terminal()
++    if terminal is not None:
++        pad = getattr(_ui(ctx), "pad", "")
++        out = ctx.host.run_tty(unplug_power_argv(tty=terminal.width, label=pad + "Sleep")).stdout
++    else:
++        out = ctx.host.run(unplug_power_argv()).stdout
++    return out.strip().rpartition("\n")[-1].strip()
++
++
++def _external_power_blocks_lid(logind: dict[str, str]) -> bool:
++    return (
++        logind.get("Docked") != "true"
++        and logind.get("OnExternalPower") == "true"
++        and logind.get("HandleLidSwitchExternalPower") in ("ignore", "lock")
++        and logind.get("HandleLidSwitch") not in ("ignore", "lock")
++    )
++
++
+ def watch_lid(ctx: Context, label: str, closed: int = CLOSED_SECONDS) -> Lid:
+     """The lid watch: on the terminal when there is one (a countdown, and any key skips), else in the background."""
+     ui = _ui(ctx)
+@@ -441,17 +499,45 @@ def _ui(ctx: Context) -> Ui:
+ 
+ def _suspend(ctx: Context, progress: dict, results: dict) -> None:
+     ui = _ui(ctx)
+-    ui.text(SUSPEND_WARNING)
+-    if not ui.confirm(SUSPEND_QUESTION):
+-        results[LID_SUSPEND] = _result(LID_SUSPEND, "skip", ["skipped: you chose not to close the lid"])
+-        return
+-    step = _begin(ctx, progress, "suspend", {"logind": _logind(ctx)})
++    logind = _logind(ctx)
++    needs_unplug = _external_power_blocks_lid(logind)
++    if needs_unplug:
++        handle = logind["HandleLidSwitchExternalPower"]
++        ui.text(SUSPEND_UNPLUG_WARNING.format(handle=handle))
++        if not ui.confirm(SUSPEND_UNPLUG_QUESTION):
++            results[LID_SUSPEND] = _result(LID_SUSPEND, "skip", ["skipped: you chose not to close the lid"])
++            return
++    else:
++        ui.text(SUSPEND_WARNING)
++        if not ui.confirm(SUSPEND_QUESTION):
++            results[LID_SUSPEND] = _result(LID_SUSPEND, "skip", ["skipped: you chose not to close the lid"])
++            return
++    unplugged = False
++    if needs_unplug:
++        handle = logind["HandleLidSwitchExternalPower"]
++        outcome = _wait_for_unplug_power(ctx)
++        if outcome != "unplugged":
++            line = _logind_line(logind)
++            if outcome == "skipped":
++                why = f"skipped: logind is set not to sleep on external power (HandleLidSwitchExternalPower={handle}) and you chose not to unplug the charger"
++            elif outcome == "timeout":
++                why = f"skipped: logind is set not to sleep on external power (HandleLidSwitchExternalPower={handle}) and the charger stayed plugged in for {UNPLUG_POWER_SECONDS} s"
++            else:
++                why = f"skipped: logind is set not to sleep on external power (HandleLidSwitchExternalPower={handle}) and OnExternalPower couldn't be confirmed"
++            results[LID_SUSPEND] = _result(LID_SUSPEND, "skip", [*([line] if line else []), why])
++            return
++        ui.text(ON_BATTERY)
++        logind = {**logind, "OnExternalPower": "false"}
++        unplugged = True
++    step = _begin(ctx, progress, "suspend", {"logind": logind})
+     lid = watch_lid(ctx, "Sleep")
+     _note_angle(ctx, lid)
+     journal = read_journal(ctx, step.since)
+     results[LID_SUSPEND] = judge_suspend(lid, journal, step.before.get("logind", {}))
+     _after_resume(ctx, results, step, _resumed(lid, journal))
+     _finish(ctx, progress)
++    if unplugged:
++        ui.text(PLUG_BACK)
+ 
+ 
+ def _clamshell(ctx: Context, progress: dict, results: dict) -> None:
+@@ -615,9 +701,16 @@ def judge_suspend(lid: Lid, journal: Journal | None, logind: dict[str, str], sto
+     handle = logind.get("HandleLidSwitch")
+     if handle in ("ignore", "lock"):
+         return _result(LID_SUSPEND, "skip", [*evidence, f"skipped: logind is set not to sleep on the lid (HandleLidSwitch={handle})"])
+-    end = lid.opened if lid.opened is not None else (lid.monitors[-1][0] if lid.monitors else lid.closed)
+-    closed_for = max((end or 0) - (lid.closed or 0), 0)
+     line = _logind_line(logind)
++    ext_handle = logind.get("HandleLidSwitchExternalPower")
++    if logind.get("Docked") != "true" and logind.get("OnExternalPower") == "true" and ext_handle in ("ignore", "lock"):
++        return _result(LID_SUSPEND, "skip", [
++            *evidence, *([line] if line else []),
++            f"skipped: the Mac is on external power and logind is set not to sleep on the lid then "
++            f"(HandleLidSwitchExternalPower={ext_handle}); unplug the charger for this check",
++        ])
++    end = lid.opened if lid.opened is not None else (lid.ended if lid.ended is not None else (lid.monitors[-1][0] if lid.monitors else lid.closed))
++    closed_for = max((end or 0) - (lid.closed or 0), 0)
+     return _result(LID_SUSPEND, "fail", [*evidence, *([line] if line else []), f"lid closed: the Mac didn't go to sleep in the {closed_for:.1f} s it was closed"])
+ 
+ 
+@@ -654,7 +747,7 @@ def judge_clamshell(lid: Lid, journal: Journal | None, before: dict[str, bool],
+         return _result(CLAMSHELL, "fail", evidence)
+     if stopped:
+         return _result(CLAMSHELL, "skip", [*evidence, "skipped: the run stopped before the displays could be seen with the lid closed"])
+-    end = lid.opened if lid.opened is not None else (lid.monitors[-1][0] if lid.monitors else lid.closed)
++    end = lid.opened if lid.opened is not None else (lid.ended if lid.ended is not None else (lid.monitors[-1][0] if lid.monitors else lid.closed))
+     closed_for = max((end or 0) - (lid.closed or 0), 0)
+     if closed_for < CLAMSHELL_MIN_CLOSED:
+         return _result(CLAMSHELL, "skip", [*evidence, f"skipped: the lid was open again after {closed_for:.1f} s; keep it closed for about ten seconds"])
+diff --git a/cli/tests/live_mac.py b/cli/tests/live_mac.py
+index f4c9fc8..cee3c2b 100644
+--- a/cli/tests/live_mac.py
++++ b/cli/tests/live_mac.py
+@@ -92,9 +92,11 @@ def journal(*events: tuple[str, float] | tuple[str, float, str], lines: int = 12
+ 
+ 
+ BOOT = "0e7c2b9a-4f1d-4a36-8c5e-1b9d7f3a6c20"  # made up
+-# logind with no external display (the suspend step) and with an HDMI display it counts (a good clamshell).
+-LOGIND_UNDOCKED = 'b false\ns "suspend"\ns "ignore"\n'
+-LOGIND_DOCKED = 'b true\ns "suspend"\ns "ignore"\n'
++# logind with no external display (the suspend step), on AC power with external-power ignore (Omarchy 4.6.1+),
++# and with an HDMI display it counts (a good clamshell).
++LOGIND_UNDOCKED = 'b false\ns "suspend"\ns "ignore"\ns "ignore"\nb false\n'
++LOGIND_EXTERNAL_POWER = 'b false\ns "suspend"\ns "ignore"\ns "ignore"\nb true\n'
++LOGIND_DOCKED = 'b true\ns "suspend"\ns "ignore"\ns "ignore"\nb false\n'
+ 
+ # A good suspend: the lid closes 3 s after the prompt, the Mac sleeps (s2idle) 0.7 s later, for 12 s,
+ # wakes when the lid opens and Wi-Fi has its address 3 s later.
+@@ -226,6 +228,7 @@ class MacState:
+     links: list[str] = field(default_factory=lambda: [BEFORE_SUSPEND, AWAKE_AGAIN, BEFORE_CLAMSHELL])
+     monitors: str = "eDP-1=on HDMI-A-1=on "  # Hyprland's, when the clamshell step looks for an external display
+     logind: list[str] = field(default_factory=lambda: [LOGIND_UNDOCKED, LOGIND_DOCKED])  # in turn
++    unplug_power: str | None = None  # what UNPLUG_POWER_SCRIPT returns ("unplugged", "timeout", "skipped", "unknown")
+     boot_id: str | None = BOOT
+     # The Power section: macsmc-battery's status, the SMC's end threshold (it takes 80 or 100), the saved limit
+     # (/etc/udev/macsmc-battery.conf's text, None: no file), whether a write sticks, whether asahi-scripts' path
+@@ -425,6 +428,10 @@ class LiveMac(RecordedHost):
+             return CommandResult(0 if count else 1, f"{count}\n", "")
+         if argv[:3] == sleep.lid_watch_argv()[:3]:
+             return CommandResult(0, _take(s.lid_watches), "")
++        if argv[:3] == sleep.unplug_power_argv()[:3]:
++            if s.unplug_power is not None:
++                return CommandResult(0, f"{s.unplug_power}\n", "")
++            return CommandResult(0, f"{'skipped' if s.key_pressed and argv[5] != '0' else 'timeout'}\n", "")
+         if argv[:3] == ["sh", "-c", sleep.JOURNAL_SCRIPT]:
+             return CommandResult(0, s.journal, "")
+         if argv == sleep.LINKS:
+@@ -442,7 +449,7 @@ class LiveMac(RecordedHost):
+         return None
+ 
+     def run_tty(self, argv, env=None):
+-        if list(argv[:3]) in (["sh", "-c", sleep.LID_WATCH_SCRIPT], ["sh", "-c", power.UNPLUG_SCRIPT]):
++        if list(argv[:3]) in (["sh", "-c", sleep.LID_WATCH_SCRIPT], ["sh", "-c", sleep.UNPLUG_POWER_SCRIPT], ["sh", "-c", power.UNPLUG_SCRIPT]):
+             self.transcript.append(("tty", list(argv), None))  # the watches' countdown, on the terminal
+             return self.run(argv)
+         result = super().run_tty(argv, env)
+diff --git a/cli/tests/test_sleep.py b/cli/tests/test_sleep.py
+index 2e032a2..84c7d84 100644
+--- a/cli/tests/test_sleep.py
++++ b/cli/tests/test_sleep.py
+@@ -23,7 +23,7 @@ from tests.desktop import CHECKPOINT, TERMINAL, omarchy_desktop
+ from tests.live_mac import (
+     AWAKE_AGAIN, BEFORE_CLAMSHELL, BEFORE_FAILED_CLAMSHELL, BEFORE_SUSPEND, CATALOGUE_PATH, CLAMSHELL_AT, FAILED_AFTER,
+     FAILED_CLAMSHELL_JOURNAL, FAILED_CLAMSHELL_WATCH, GOOD_CLAMSHELL_JOURNAL, GOOD_CLAMSHELL_WATCH, GOOD_SUSPEND_JOURNAL,
+-    GOOD_SUSPEND_WATCH, LOGIND_DOCKED, LOGIND_UNDOCKED, SUSPEND_AT, USB_C_DISPLAY, LiveMac, MacState, journal, links,
++    GOOD_SUSPEND_WATCH, LOGIND_DOCKED, LOGIND_EXTERNAL_POWER, LOGIND_UNDOCKED, SUSPEND_AT, USB_C_DISPLAY, LiveMac, MacState, journal, links,
+     live_recording, watch,
+ )
+ from tests.test_audio_display import SECTIONS, run
+@@ -100,6 +100,8 @@ class SuspendTest(unittest.TestCase):
+                 self.assertIn("never puts the Mac to sleep", refusal(argv))
+         self.assertIsNone(refusal(["rtcwake", "-m", "show"]))
+         self.assertIsNone(refusal(["busctl", "get-property", "org.freedesktop.login1", "/org/freedesktop/login1", "org.freedesktop.login1.Manager", "CanSuspend"]))
++        self.assertIsNone(refusal(sleep.LOGIND))
++        self.assertIsNone(refusal(sleep.unplug_power_argv()))
+ 
+     def test_nothing_is_watched_or_read_until_the_human_says_yes(self):
+         for reply in ("n", EOF):
+@@ -118,7 +120,7 @@ class SuspendTest(unittest.TestCase):
+         result = check(host, sleep.LID_SUSPEND)
+         self.assertEqual((result["status"], result["classification"]["outcome"]), ("fail", "fails"))
+         self.assertEqual(result["evidence"][1:], [
+-            "logind: Docked=no, HandleLidSwitch=suspend, HandleLidSwitchDocked=ignore",
++            "logind: Docked=no, HandleLidSwitch=suspend, HandleLidSwitchDocked=ignore, HandleLidSwitchExternalPower=ignore, OnExternalPower=no",
+             "lid closed: the Mac didn't go to sleep in the 10.0 s it was closed",
+         ])
+         self.assertEqual(check(host, sleep.WIFI_AFTER)["status"], "skip")
+@@ -129,14 +131,105 @@ class SuspendTest(unittest.TestCase):
+         no_sleep = journal(("lid-closed", SUSPEND_AT + 3.6))
+         for state, why in (
+             (suspend_only(lid_watches=[docked], journal=no_sleep), "an external display was on (HDMI-A-1), so the Mac is meant to stay awake"),
+-            (suspend_only(lid_watches=[stayed], journal=no_sleep, logind=['b false\ns "ignore"\ns "ignore"\n']),
++            (suspend_only(lid_watches=[stayed], journal=no_sleep, logind=['b false\ns "ignore"\ns "ignore"\ns "ignore"\nb false\n']),
++             "logind is set not to sleep on the lid (HandleLidSwitch=ignore)"),
++            (suspend_only(lid_watches=[stayed], journal=no_sleep, logind=['b false\ns "ignore"\ns "ignore"\ns "ignore"\nb true\n']),
+              "logind is set not to sleep on the lid (HandleLidSwitch=ignore)"),
+         ):
+             with self.subTest(why=why):
+-                result = check(sleep_run(["y", "n"], state), sleep.LID_SUSPEND)
++                host = sleep_run(["y", "n"], state)
++                result = check(host, sleep.LID_SUSPEND)
+ 
+                 self.assertEqual(result["status"], "skip")
+                 self.assertIn(why, result["evidence"][-1])
++                self.assertFalse(any(argv[:3] == sleep.unplug_power_argv()[:3] for argv in host.commands_run))
++
++    def test_external_power_ignore_asks_to_unplug_and_passes_once_on_battery(self):
++        host = sleep_run(["y", "n"], suspend_only(logind=[LOGIND_EXTERNAL_POWER], unplug_power="unplugged"))
++
++        result = check(host, sleep.LID_SUSPEND)
++        self.assertEqual(result["status"], "pass")
++        self.assertEqual(check(host, sleep.WIFI_AFTER)["status"], "pass")
++        self.assertIn("HandleLidSwitchExternalPower=ignore", host.output)
++        self.assertIn("keep the lid open while you unplug the charger", host.output)
++        self.assertNotIn("When you answer y, close the lid", host.output)
++        unplug_prompt = sleep.SUSPEND_UNPLUG_QUESTION + " [Y/n] "
++        self.assertLess(host.output.index("keep the lid open while you unplug the charger"), host.output.index(unplug_prompt))
++        self.assertIn(sleep.ON_BATTERY, host.output)
++        self.assertIn(sleep.PLUG_BACK, host.output)
++        self.assertEqual(sum(argv[:3] == sleep.unplug_power_argv()[:3] for argv in host.commands_run), 1)
++        self.assertEqual(watches(host), 1)
++
++        declined = sleep_run(["n", "n"], suspend_only(logind=[LOGIND_EXTERNAL_POWER]))
++        self.assertEqual(check(declined, sleep.LID_SUSPEND)["evidence"], ["skipped: you chose not to close the lid"])
++        self.assertFalse(any(argv[:3] == sleep.unplug_power_argv()[:3] for argv in declined.commands_run))
++
++    def test_external_power_ignore_skips_when_charger_stays_plugged_in(self):
++        for outcome, phrase in (
++            ("timeout", f"the charger stayed plugged in for {sleep.UNPLUG_POWER_SECONDS} s"),
++            ("skipped", "you chose not to unplug the charger"),
++            ("unknown", "OnExternalPower couldn't be confirmed"),
++        ):
++            with self.subTest(outcome=outcome):
++                host = sleep_run(["y", "n"], suspend_only(logind=[LOGIND_EXTERNAL_POWER], unplug_power=outcome))
++                result = check(host, sleep.LID_SUSPEND)
++
++                self.assertEqual(result["status"], "skip")
++                self.assertIn("OnExternalPower=yes", result["evidence"][0])
++                self.assertIn("HandleLidSwitchExternalPower=ignore", result["evidence"][-1])
++                self.assertIn(phrase, result["evidence"][-1])
++                self.assertEqual(watches(host), 0)
++                self.assertNotIn(sleep.PLUG_BACK, host.output)
++
++    def test_external_power_suspend_or_docked_does_not_ask_to_unplug(self):
++        ac_suspend = 'b false\ns "suspend"\ns "ignore"\ns "suspend"\nb true\n'
++        host = sleep_run(["y", "n"], suspend_only(logind=[ac_suspend]))
++
++        self.assertEqual(check(host, sleep.LID_SUSPEND)["status"], "pass")
++        self.assertFalse(any(argv[:3] == sleep.unplug_power_argv()[:3] for argv in host.commands_run))
++
++        docked_ac = 'b true\ns "suspend"\ns "ignore"\ns "ignore"\nb true\n'
++        docked = watch(SUSPEND_AT + 0.5, (0, "monitors eDP-1=on HDMI-A-1=on"), (3.0, "closed"), (13.0, "open"))
++        no_sleep = journal(("lid-closed", SUSPEND_AT + 3.6))
++        host_docked = sleep_run(["y", "n"], suspend_only(lid_watches=[docked], journal=no_sleep, logind=[docked_ac]))
++        self.assertEqual(check(host_docked, sleep.LID_SUSPEND)["status"], "skip")
++        self.assertIn("an external display was on (HDMI-A-1)", check(host_docked, sleep.LID_SUSPEND)["evidence"][-1])
++        self.assertFalse(any(argv[:3] == sleep.unplug_power_argv()[:3] for argv in host_docked.commands_run))
++
++    def test_judge_suspend_skips_on_external_power_ignore_and_uses_timeout_duration(self):
++        # Direct judge_suspend call on external power with HandleLidSwitchExternalPower=ignore/lock skips instead of failing.
++        lid = sleep.parse_lid(
++            f"start {int((SUSPEND_AT + 0.5) * 1e9)}\n"
++            "monitors 0 eDP-1=on \n"
++            "closed 300\n"
++            "monitors 860 eDP-1=off \n"
++            "timeout 2300\n"
++        )
++        no_sleep = sleep.parse_journal(journal(("lid-closed", SUSPEND_AT + 3.6)))
++        ac_logind = {
++            "Docked": "false", "HandleLidSwitch": "suspend", "HandleLidSwitchDocked": "ignore",
++            "HandleLidSwitchExternalPower": "ignore", "OnExternalPower": "true",
++        }
++        skipped = sleep.judge_suspend(lid, no_sleep, ac_logind)
++        self.assertEqual(skipped["status"], "skip")
++        self.assertIn("HandleLidSwitchExternalPower=ignore", skipped["evidence"][-1])
++        self.assertIn("OnExternalPower=yes", skipped["evidence"][-2])
++
++        # Docked=true takes precedence over HandleLidSwitchExternalPower, so it does not trigger the external-power skip.
++        docked_suspend_logind = {**ac_logind, "Docked": "true", "HandleLidSwitchDocked": "suspend"}
++        docked_failed = sleep.judge_suspend(lid, no_sleep, docked_suspend_logind)
++        self.assertEqual(docked_failed["status"], "fail")
++        self.assertIn("in the 20.0 s it was closed", docked_failed["evidence"][-1])
++
++        # If the Mac actually suspended despite external power, it still passes.
++        slept = sleep.parse_journal(GOOD_SUSPEND_JOURNAL)
++        self.assertEqual(sleep.judge_suspend(lid, slept, ac_logind)["status"], "pass")
++
++        # On battery, a watch that timed out at +20.0 s after an earlier eDP-1=off at +5.6 s reports 20.0 s, not 5.6 s.
++        bat_logind = {**ac_logind, "OnExternalPower": "false"}
++        failed = sleep.judge_suspend(lid, no_sleep, bat_logind)
++        self.assertEqual(failed["status"], "fail")
++        self.assertIn("in the 20.0 s it was closed", failed["evidence"][-1])
+ 
+     def test_a_lid_that_isnt_closed_or_a_log_that_cant_be_read_is_skipped(self):
+         not_closed = watch(SUSPEND_AT + 0.5, (0, "monitors eDP-1=on"), end="timeout")
+@@ -186,7 +279,7 @@ class ClamshellTest(unittest.TestCase):
+         self.assertEqual((result["classification"]["feature"], result["classification"]["layer"]), ("clamshell", "omarchy"))
+         self.assertEqual(result["evidence"], [
+             "before: eDP-1 on, USB-2 on",
+-            "logind: Docked=no, HandleLidSwitch=suspend, HandleLidSwitchDocked=ignore",
++            "logind: Docked=no, HandleLidSwitch=suspend, HandleLidSwitchDocked=ignore, HandleLidSwitchExternalPower=ignore, OnExternalPower=no",
+             "lid closed: the Mac went to sleep 0.74 s later (s2idle), with USB-2 on",
+             "while the lid was closed: eDP-1 off, USB-2 on",
+             "woke up after 31.6 s asleep",
+@@ -225,7 +318,7 @@ class ClamshellTest(unittest.TestCase):
+         self.assertEqual((result["status"], result["classification"]["outcome"]), ("pass", "works"))
+         self.assertEqual(result["evidence"], [
+             "before: eDP-1 on, HDMI-A-1 on",
+-            "logind: Docked=yes, HandleLidSwitch=suspend, HandleLidSwitchDocked=ignore",
++            "logind: Docked=yes, HandleLidSwitch=suspend, HandleLidSwitchDocked=ignore, HandleLidSwitchExternalPower=ignore, OnExternalPower=no",
+             "lid closed for 11.0 s: the Mac stayed awake",
+             "while the lid was closed: eDP-1 off, HDMI-A-1 on",
+             "after the lid opened: eDP-1 on, HDMI-A-1 on",
+@@ -388,6 +481,39 @@ class TerminalTest(unittest.TestCase):
+         self.assertTrue(all(len(line.replace("\033[2K", "")) <= 29 for line in cut.stderr.split("\n")), cut.stderr)
+         self.assertTrue(argv[2].startswith(LONG_RUNNING))  # the host gives it more than a command's 60 s
+ 
++    def test_the_unplug_power_script_polls_on_external_power_and_handles_key_timeout_unknown(self):
++        import os, shutil, subprocess, tempfile
++        def fractional(bash):
++            return bash and subprocess.run([bash, "-c", "read -t 0.1 x"], input="", capture_output=True, text=True).stderr == ""
++        bash = next((b for b in (shutil.which("bash"), "/opt/homebrew/bin/bash", "/usr/bin/bash") if b and os.path.exists(b) and fractional(b)), None)
++        if bash is None:
++            self.skipTest("needs a bash whose read takes fractional timeouts (bash 4+, as on Arch)")
++        with tempfile.TemporaryDirectory() as stubs:
++            with open(os.path.join(stubs, "sleep"), "w") as f:
++                f.write("#!/bin/sh\ntrue\n")
++            os.chmod(os.path.join(stubs, "sleep"), 0o755)
++            busctl = os.path.join(stubs, "busctl")
++            env = {**os.environ, "PATH": stubs + os.pathsep + os.environ["PATH"]}
++            argv = sleep.unplug_power_argv(seconds=1, tty=120, label="  Sleep")
++            self.assertTrue(argv[2].startswith(LONG_RUNNING))
++
++            for reply, inp, expected in (
++                ("echo 'b false'", "", "unplugged"),
++                ("echo 'b true'", "x", "skipped"),
++                ("echo 'b true'", "", "timeout"),
++                ("echo 'error'", "", "unknown"),
++            ):
++                with self.subTest(expected=expected):
++                    with open(busctl, "w") as f:
++                        f.write(f"#!/bin/sh\n{reply}\n")
++                    os.chmod(busctl, 0o755)
++                    res = subprocess.run([bash, "--posix", *argv[1:]], input=inp, capture_output=True, text=True, env=env, timeout=20)
++                    self.assertEqual(res.returncode, 0)
++                    self.assertEqual(res.stdout.strip(), expected)
++                    if expected in ("skipped", "timeout"):
++                        self.assertIn("  Sleep: unplug the charger now,", res.stderr)
++                        self.assertTrue(res.stderr.endswith("\033[2K"))
++
+ 
+ # -- Wi-Fi and Thunderbolt after the resume --------------------------------------------------
+ 
