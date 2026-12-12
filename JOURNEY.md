@@ -3268,3 +3268,55 @@ Measured `omacom/linux-aurora#620` (`carry/4715-fw27-xrgb-offer`, carrying `auro
     [   52.275461] apple-dcp 402e00000.dcp: opaque X property 0x4f set
     ```
   - Opened [aurora-silicon/linux#5580](https://github.com/aurora-silicon/linux/pull/5580) (`fix/t6041-opaque-x-restart` at `0d48d02a9a86`) and cross-linked it on `omacom/linux-aurora#620`.
+
+### 9.120 macOS 27.2 camera parity investigation: ANE MLVNR, AVE MCTF (#5685), uncropped active frame (#5686), lens distortion (#5687), H17 FES auto-adjust + histogram + 1080p60, and PipeWire userspace stack (OMS-100, 2026-12-12)
+
+Root-caused the remaining camera quality gap between Omarchy Linux (`7.3.0-11-1.1-ARCH`, `apple,j616c`, T6041, macOS 27.2 `26B123` firmware, `IMX958`) and native macOS 27.2 on the same MacBook Pro 16-inch M4 Max (`m4-max-16`), verified three open upstream camera PRs at their exact heads, ran two isolated clean-room H17 ISP hardware ablations, produced two minimal zero-`module_param` kernel patches plus a `camera-denoise` board-profile patch, and upgraded the userspace PipeWire + browser stack on `m4-max-16`:
+
+- **Native macOS 27.2 reference vs Linux baseline & ANE MLVNR (`ispane-j616c.afpp`):**
+  - Captured a lossless 45-frame `1920x1080` NV12 (`420v`, 30.0 fps) reference clip natively under macOS 27.2 on the same Mac (stored privately outside git): `Y mean=98.9` (`p5..p95 = 29..166`, `clip>=230 = 0.00%`), median temporal noise `Y=0.46 / U=0.00 / V=0.00`, `lap_var=13.3`, dark specks `0`, warm neutral white balance `R/G=1.188, B/G=0.815`.
+  - Installed `/usr/lib/firmware/apple/ispane-j616c.afpp` (9,480,576 B, sha256 `7a5d4f27e594b852…`, extracted from macOS 27.2 `26B123` on the same Mac; undo: `sudo rm /usr/lib/firmware/apple/ispane-j616c.afpp`) on `m4-max-16`. Upstream extraction still awaits `omacom/omarchy-pkgs#3141`.
+  - Measured `1920x1080` NV12 on `7.3.0-11-1.1-ARCH` in daylight before and after MLVNR:
+    - Without `ispane-j616c.afpp` (`gain=755`): `tY=4.54 / tU=1.36 / tV=1.83`, `lap_var=468.6`, dark specks `~4,836`.
+    - With `ispane-j616c.afpp` (`ANE endpoint set`, `gain=854`): `tY=0.67 / tU=0.40 / tV=0.46`, `lap_var=52.5`, dark specks `~168`, `R/G=1.032, B/G=0.887` (still cooler/flatter and softer/noisier than native macOS).
+
+- **Exact-head hardware verification of open `aurora-silicon/linux` camera PRs on `m4-max-16`:**
+  - **`aurora-silicon/linux#5685` (`14c8b2b89666`, T6041 `26B123` AVE MCTF, build `b1212-155522-c1d0`, jobs `j1212-155521-2251` and `j1212-164238-4a8a`):** both hardware MCTF V4L2 M2M nodes registered cleanly (`/dev/video20` on `283100000.video-codec`, `/dev/video22` on `285100000.video-codec`, sysfs name `apple-ave-mctf`, `VIDIOC_QUERYCAP` card `Apple AVE MCTF`). `aurora-camera-denoise-bench -b ave 1920x1080` (90 frames, `strength=1.00`): `latency_ms p50=9.87, p95=10.42, max=10.60` (~99 fps), `cpu_ms_per_frame=0.39 ms` (`1.2%` CPU at 30 fps vs `9.4%` CPU NEON, 8× lower CPU). On live settled camera frames (`gain=1610, exp=300, 30.6 fps`): `RAW tY=0.70, p90=1.43, lap=33.0` -> `+AVE MCTF tY=0.64, p90=1.30, lap=30.8` (`psnr_y=30.08, psnr_c=46.70, ssim_y=0.9822`), 0 AVE/DART/IOMMU errors. (Note: `m4-max-16` did not come back on reboot out of `j1212-164238-4a8a` and needed a power cycle; `j1212-163756-e611` on the same AVE MCTF code had rebooted cleanly in 36 s.)
+  - **`aurora-silicon/linux#5686` (`e1dc7173ca55`, uncropped `3040x2880` active sensor frame, build `b1212-155522-e373`, job `j1212-162527-5874`):** `test-pr5686-uncropped` PASS: `3040x2880` NV12 streamed 45 frames at `31.15 fps` (`sizeimage=13271040`, 64-byte aligned stride `3072`, `597196800` B exact), `1920x1080` NV12 at `29.85 fps`, `camera.isp PASS`, `camera.frames PASS`, 0 ISP/DART errors.
+  - **`aurora-silicon/linux#5687` (`808b3ec082d3`, factory `distortion_data` sysfs, build `b1212-155523-3407`, job `j1212-163833-125c`):** **3/3 PASS (`outcome: pass`)** (`boot-health PASS`, `test-pr5687-distortion PASS`, `omarchy-m-test PASS`): `apple-isp 580000000.isp: ch 0: factory distortion data cached (ver 0xc306, 4376 bytes)`, `/sys/devices/platform/580000000.isp/distortion_data` readable (4,376 B, 214 non-zero bytes), `1920x1080` NV12 `29.64 fps`, 0 ISP errors.
+
+- **Clean-room H17 ISP hardware ablations (Round-1 `j1212-163756-e611` and Round-2 `j1212-165407-3e5a`):**
+  - Round-1 (`7.3.0-laba697cd3d-9c34`, afternoon light, 27 cases) tested clean-room H17 firmware feature switches individually and cumulatively with zero copied tuning tables. Fourteen individual bits (`SIF_FMT`, `SIFR_HR`, `LTM`, `SEMANTIC`, `CPP`, `CAR`, `TNR_FUSION1`, `TNR_HIGH`, `MBNR_NOCHROMA`, `BODY_FD`, `CHROMA_OFF`, `PREVIEW3`, `AWB_TSTAB`, `AWB_CS`) produced negligible standalone change (`R/G 1.007..1.024, B/G 0.890..0.920, gain 1833..1959`). Enabling `CISP_CMD_CH_FES_OUTPUT_SIZE_AUTO_ADJUST_ENABLE` (`0x0903`) + `CISP_CMD_CH_HISTOGRAM_ENABLE` (`0x0a0f`) immediately snapped white balance warm (`R/G 1.007 -> 1.094`, `B/G 0.902 -> 0.851`), dropped gain (`1912 -> 1681`), lifted shadows (`p5 33 -> 43`), and doubled Laplacian variance (`31.5 -> 57.0` at `0xc0`, `36.2` at `0x80`).
+  - Round-1 also caught that `.desk_view = true` fails on T6041 `26B123` (`IO: failed to send OPCODE 0x0a42 ... desk view setup refused: -62`), so `.desk_view` must stay off on `apple_isp_hw_t6041`.
+  - Round-2 (`7.3.0-labc72e47d0-9dff`, dusk indoor light, `skip=60` 2 s settle, 22 cases) split `0x0903` (`FES_AUTO`) from `0x0a0f` (`HISTOGRAM`) and measured frame-to-frame noise `dfY` separately from AE drift `tY`:
+    - `0x0a0f` alone matched baseline identically (`gain=2377`, `exp=400`, `p5=24`, `dfY=0.70`, `lap=22.7`, `specks=100`).
+    - `0x0903` alone drove the entire transformation: lifted shadows (`p5 24 -> 30`), removed the blue cast (`B/G 0.963 -> 0.931`), held exposure at `300` (30 ms), and doubled optical sharpness (`lap 23.3 -> 49.4` at `0xc0`; `15.0 -> 28.8` at `0x80`).
+    - Adding `0x0a0f` on top of `0x0903` consistently reduced AE gain by ~108 counts (`2770 -> 2663` at `0xc0`, `2851 -> 2742` at `0x80`) and trimmed temporal variance (`tY 3.01 -> 2.70`).
+    - Keeping neutral `0x80` sharpness (`ISP_DEFAULT_SHARPNESS`) instead of boosting to `0xc0` once `0x0903` is active remained sharper than the old `0xc0` baseline (`lap 28.6 vs 23.3`) while cutting `dfY` by 16% (`0.89 -> 0.75`), `p90df` by 19% (`1.55 -> 1.25`), and dark ringing specks by 73% (`815 -> 221`).
+    - Chaining hardware AVE MCTF (`aurora-camera-denoise-bench -b ave`) onto the H17 output lowered `dfY 0.75 -> 0.58`, `p90df 1.23 -> 0.83` (-33%), and specks `350 -> 222` (-37%) at `9.85 ms` p50 / `0.38 ms` CPU/frame (`1.2%` CPU at 30 fps) with identical `Y`, `R/G`, and `B/G`.
+    - Note on `AWB_RGB_COLORSPACE_SET` (`0x831d`): `isp-v4l2.c` advertises `V4L2_COLORSPACE_REC709` (`BT.709`), so setting Display-P3 (`1`) without changing V4L2 colorimetry would mismatch primaries; left untouched.
+
+- **Clean zero-`module_param` kernel patches & exact-head verification (`j1212-173926-899e`, `j1212-174425-b7a7`):**
+  - Exported two independent `git format-patch` commits off `aurora-silicon/linux` `main` (`c68151e69afd`), both passing `scripts/checkpatch.pl --strict` (`0 errors, 0 warnings, 0 checks`), `tools/aurora-fwabi/isp-fw-gen.py --check`, and all `tools/asahi/isp-*.py` host tests (not yet sent upstream):
+    - `patches/linux-h17-isp-fes-auto-adjust.patch` (`ff039795719e`): enables `0x0903` before crop setup and non-fatal `0x0a0f` on start for H17 NV12 capture (leaving P010 and legacy untouched), keeps `ISP_DEFAULT_SHARPNESS` (`0x80`) on MLVNR, and updates `isp-cam-test.c` + `tools/asahi/isp-preview-flow-tests.py`.
+    - `patches/linux-t6041-isp-fps60.patch` (`8454e1461d19`): sets `.fps60 = true` on `apple_isp_hw_t6041` and updates `MODULE_PARM_DESC(fps60, ...)`.
+  - Same-evening apples-to-apples comparison on `m4-max-16` (`1920x1080` NV12, `skip=60`, `count=50`, `exposure_dynamic_framerate=1`, 3 minutes apart in dim room light):
+
+    | Build | Gain | Exp / live fps | `y0->y1` (`p5..p95`) | `tY` | `dfY` / `p90df` | `dfU` / `dfV` | `R/G` / `B/G` | `lap_var` (sharpness) |
+    | --- | ---: | --- | --- | ---: | --- | --- | --- | --- |
+    | Stock `7.3.0-11-1.1-ARCH` | `2784` | `400` (`25.45 fps`) | `79.0->69.8` (`22..132`) | `3.27` | `0.78` / `1.23` | `0.36` / `0.40` | `0.940` / `0.982` | `22.0` (`0xc0`) |
+    | Clean stack `7.3.0-lab5d01a863-bb5c` (`j1212-173926-899e`) | **`2475`** | `400` (`25.44 fps`) | **`81.6->72.9` (`27..134`)** | **`2.65`** | **`0.60` / `0.99`** | **`0.27` / `0.33`** | **`0.986` / `0.944`** | **`25.0` (`0x80`)** |
+
+  - Multi-mode & 60 fps wall-clock verification (`j1212-174425-b7a7`, `test-oms100-clean`: **7/7 PASS**, 0 ISP errors in `dmesg`, `camera.isp PASS`, `camera.frames PASS`, restored cleanly to `7.3.0-11-1.1-ARCH`):
+    - `1920x1080` NV12 @ 30 fps (`dyn=0`): `30.12 fps` (`exp=300`, `bytes=155520000/155520000`)
+    - `1920x1080` NV12 @ 60 fps (`dyn=0`): **`60.07 fps`** (`exp=100`, `bytes=373248000/373248000`)
+    - `1280x720` NV12 @ 60 fps (`dyn=0`): **`59.97 fps`** (`exp=100`, `bytes=124416000/124416000`)
+    - `1920x1080` P010 @ 30 fps (`dyn=0`): `30.33 fps` (`bytes=186624000/186624000`)
+    - `3040x2880` NV12 @ 30 fps (`dyn=0`): `30.45 fps` (`bytes=398131200/398131200`)
+    - Return to `1920x1080` NV12 @ 30 fps (`dyn=1`): `25.82 fps` (`dfY=0.61`, `R/G=0.971, B/G=0.941`, `lap=24.9`).
+
+- **Userspace PipeWire denoise & browser integration on `m4-max-16`:**
+  - Upgraded `aurora-camera-denoise` from `0.1.0-9` (backup `/var/backups/aurora-camera-denoise-0.1.0-9.tar.zst`) to `0.1.0-14` from Aurora's official testing repo (sha256 `8547997ab29d2c154b5baaa50e356449d7ea08a73fffe8003b356298e9181a2f`). Logs switched from `board (no board data), enter gain >= 0` to `board sensor:imx958-uw, enter gain >= 3584, exit < 2816, noise 7.00/5.00`, and `wpctl status` now exposes a single PipeWire source (`MacBook Pro Camera`) with the raw V4L2 node hidden.
+  - Enabled `WebRtcPipeWireCamera` in `/home/clempe/.config/{brave,chrome,chromium}-flags.conf` (`.bak-oms100` backups preserved) so Chromium-family browsers route WebRTC capture through PipeWire (`aurora-camera-denoise`) instead of raw V4L2.
+  - Exported `patches/camera-denoise-j616c-j614c-boards.patch` against `aurora-silicon/camera-denoise` `3e9afc4` (`tests/test_config.c` PASS) and added read-only verifier `tools/j616c-camera-parity-check.sh` (5/5 offline tests PASS; 13/13 required checks PASS live on `m4-max-16`).
+

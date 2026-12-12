@@ -1,0 +1,320 @@
+From ff039795719ee22cb1589420c4524621e9630e22 Mon Sep 17 00:00:00 2001
+From: Allan Clempe <allan.clempe@gmail.com>
+Date: Sat, 12 Dec 2026 17:38:12 +1000
+Subject: [PATCH] media: apple: isp: enable H17 front-end scaler auto-adjust
+ and histogram
+
+On H17 ISP firmware (T6041/J616c with IMX958 and ANE MLVNR), NV12
+capture previously configured crop and output dimensions without
+enabling front-end scaler output auto-adjustment. Without it, the
+pipeline produced soft output (requiring a 0xc0 sharpness boost to
+compensate), crushed shadows, shifted white balance cooler, and allowed
+auto-exposure to slip from 30 ms to 40 ms.
+
+Enable CISP_CMD_CH_FES_OUTPUT_SIZE_AUTO_ADJUST_ENABLE (0x0903) before
+crop setup on H17 NV12 capture, arm CISP_CMD_CH_HISTOGRAM_ENABLE
+(0x0a0f) non-fatally once the channel starts, and keep neutral 0x80
+sharpness (ISP_DEFAULT_SHARPNESS) when MLVNR is active.
+
+Isolated hardware ablation on MacBook Pro 16-inch M4 Max (apple,j616c,
+macOS 27.2 26B123 firmware, 1920x1080 NV12, 30 fps, MLVNR active):
+- Enabling 0x0903 alone lifted shadows (p5 24 -> 30 in dim light,
+  33 -> 43 in daylight), removed the cool cast (B/G 0.963 -> 0.931;
+  daylight R/G 1.007 -> 1.094, B/G 0.902 -> 0.851), kept exposure at
+  30 ms, and doubled optical sharpness (Laplacian variance 23.3 -> 49.4
+  at 0xc0, 15.0 -> 28.8 at 0x80).
+- Adding 0x0a0f on top of 0x0903 consistently lowered AE gain (~108
+  counts) and reduced temporal variance.
+- Keeping 0x80 sharpness with 0x0903+0x0a0f remained sharper than the
+  prior 0xc0 baseline (Laplacian variance 28.6 vs 23.3) while cutting
+  frame-to-frame luma noise 16% (dfY 0.89 -> 0.75) and dark ringing
+  specks 73% (815 -> 221).
+
+Update KUnit coverage in isp-cam-test.c and the host preview-flow test
+in tools/asahi/isp-preview-flow-tests.py.
+
+Signed-off-by: Allan Clempe <allan.clempe@gmail.com>
+---
+ .../media/platform/apple/isp/isp-cam-test.c   | 54 ++++++++++++++++++-
+ drivers/media/platform/apple/isp/isp-cam.c    | 26 +++++++--
+ drivers/media/platform/apple/isp/isp-cmd.c    | 21 ++++++++
+ drivers/media/platform/apple/isp/isp-cmd.h    | 19 +++++++
+ drivers/media/platform/apple/isp/isp-drv.h    |  2 +
+ tools/asahi/isp-preview-flow-tests.py         | 10 ++--
+ 6 files changed, 122 insertions(+), 10 deletions(-)
+
+diff --git a/drivers/media/platform/apple/isp/isp-cam-test.c b/drivers/media/platform/apple/isp/isp-cam-test.c
+index 0a099d097b56..3b49ceb23c5e 100644
+--- a/drivers/media/platform/apple/isp/isp-cam-test.c
++++ b/drivers/media/platform/apple/isp/isp-cam-test.c
+@@ -1561,7 +1561,7 @@ static void isp_test_mlvnr_config_switch(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, cap.last_mlvnr.exit_gain, 0);
+ 	KUNIT_EXPECT_EQ(test, cap.last_mlvnr.enter_fps, 30);
+ 	KUNIT_EXPECT_EQ(test, cap.sharpness_calls, 1);
+-	KUNIT_EXPECT_EQ(test, cap.last_sharpness.strength, ISP_MLVNR_SHARPNESS);
++	KUNIT_EXPECT_EQ(test, cap.last_sharpness.strength, ISP_DEFAULT_SHARPNESS);
+ 
+ 	/* Desk View passes its own frame rate to MLVNR rather than main's. */
+ 	isp->has_desk_view = true;
+@@ -1867,6 +1867,57 @@ static void isp_test_fast_60fps_crop_and_mlvnr(struct kunit *test)
+ 	KUNIT_EXPECT_EQ(test, trace->word[i][1], ISP_DEFAULT_SHARPNESS);
+ }
+ 
++static void isp_test_h17_fes_auto_adjust_and_histogram(struct kunit *test)
++{
++	static const struct apple_isp_hw hw_legacy = {
++		.gen = ISP_GEN_T8103,
++		.fw_abi = ISP_FW_ABI_LEGACY,
++		.meta_size = ISP_META_SIZE_T8103,
++	};
++	struct apple_isp *isp = isp_test_nv12_alloc(test, ISP_IMX958_2224_01);
++	struct isp_test_nv12_trace *trace;
++	int fes_i, crop_i, sharp_i, hist_i;
++
++	isp->cmd_virt = kunit_kzalloc(test, 0x400, GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, isp->cmd_virt);
++	trace = kunit_kzalloc(test, sizeof(*trace), GFP_KERNEL);
++	KUNIT_ASSERT_NOT_NULL(test, trace);
++	test->priv = trace;
++
++	/* H17 NV12 enables FES auto-adjust before crop and arms histogram. */
++	isp->ane_set = true;
++	KUNIT_EXPECT_EQ(test, isp_ch_configure_capture(isp, 0), 0);
++	KUNIT_EXPECT_TRUE(test, isp->histogram);
++	fes_i = isp_test_find(trace, CISP_CMD_CH_FES_OUTPUT_SIZE_AUTO_ADJUST_ENABLE);
++	crop_i = isp_test_find(trace, CISP_CMD_CH_CROP_SCL1_SET);
++	KUNIT_ASSERT_GE(test, fes_i, 0);
++	KUNIT_ASSERT_GE(test, crop_i, 0);
++	KUNIT_EXPECT_LT(test, fes_i, crop_i);
++	KUNIT_EXPECT_EQ(test, trace->size[fes_i], 0x10);
++	KUNIT_EXPECT_EQ(test, trace->word[fes_i][0], 1U);
++	sharp_i = isp_test_find(trace, CISP_CMD_CH_SHARPNESS_SET);
++	KUNIT_ASSERT_GE(test, sharp_i, 0);
++	KUNIT_EXPECT_EQ(test, trace->word[sharp_i][1], ISP_DEFAULT_SHARPNESS);
++
++	/* Starting capture sends CISP_CMD_CH_HISTOGRAM_ENABLE once running. */
++	memset(trace, 0, sizeof(*trace));
++	KUNIT_EXPECT_EQ(test, apple_isp_start_capture(isp), 0);
++	hist_i = isp_test_find(trace, CISP_CMD_CH_HISTOGRAM_ENABLE);
++	KUNIT_ASSERT_GE(test, hist_i, 0);
++	KUNIT_EXPECT_EQ(test, trace->size[hist_i], 0x10);
++	KUNIT_EXPECT_EQ(test, trace->word[hist_i][0], 1U);
++
++	/* Legacy firmware skips FES auto-adjust and leaves histogram disarmed. */
++	memset(trace, 0, sizeof(*trace));
++	isp->hw = &hw_legacy;
++	isp->ane_set = false;
++	KUNIT_EXPECT_EQ(test, isp_ch_configure_capture(isp, 0), 0);
++	KUNIT_EXPECT_FALSE(test, isp->histogram);
++	KUNIT_EXPECT_LT(test,
++			isp_test_find(trace, CISP_CMD_CH_FES_OUTPUT_SIZE_AUTO_ADJUST_ENABLE),
++			0);
++}
++
+ static struct kunit_case isp_cam_test_cases[] = {
+ 	KUNIT_CASE(isp_test_call_crop),
+ 	KUNIT_CASE(isp_test_call_crop_bounds),
+@@ -1906,6 +1957,7 @@ static struct kunit_case isp_cam_test_cases[] = {
+ 	KUNIT_CASE(isp_test_desk_view_preset),
+ 	KUNIT_CASE(isp_test_desk_view_commands),
+ 	KUNIT_CASE(isp_test_fast_60fps_crop_and_mlvnr),
++	KUNIT_CASE(isp_test_h17_fes_auto_adjust_and_histogram),
+ 	{}
+ };
+ 
+diff --git a/drivers/media/platform/apple/isp/isp-cam.c b/drivers/media/platform/apple/isp/isp-cam.c
+index a8428dc1531a..dbcf86eac6a7 100644
+--- a/drivers/media/platform/apple/isp/isp-cam.c
++++ b/drivers/media/platform/apple/isp/isp-cam.c
+@@ -1509,11 +1509,12 @@ static bool isp_resolve_mlvnr_preset(struct apple_isp *isp,
+  * never leaves and has nothing to fade out. On the J616s in room light this
+  * is as clean as with higher gain thresholds, which only take MLVNR away.
+  *
+- * With the noise gone, sharpen more than the firmware's 0x80: on the J616s
+- * 0xc0 gives clearly crisper edges for little noise, 0xff turns gritty.
+- * Without MLVNR the sharpening is mostly grain, so it stays as it is.
++ * With front-end scaler auto-adjust enabled on H17 NV12 capture, the
++ * firmware's neutral 0x80 sharpness already resolves finer detail than
++ * boosting to 0xc0 without auto-adjust, without amplifying dark ringing
++ * halos or frame-to-frame noise. Keep 0x80 explicitly on every MLVNR
++ * transition so resident firmware does not retain a stale value.
+  */
+-#define ISP_MLVNR_SHARPNESS 0xc0
+ #define ISP_DEFAULT_SHARPNESS 0x80
+ 
+ /*
+@@ -1559,7 +1560,7 @@ static int isp_ch_configure_mlvnr(struct apple_isp *isp, u32 ch, bool enable)
+ 						     0);
+ 	if (err)
+ 		return err;
+-	return isp_cmd_ch_sharpness_set(isp, ch, ISP_MLVNR_SHARPNESS);
++	return isp_cmd_ch_sharpness_set(isp, ch, ISP_DEFAULT_SHARPNESS);
+ }
+ 
+ static int isp_ch_configure_temporal_filter(struct apple_isp *isp, u32 ch)
+@@ -1711,6 +1712,14 @@ static int isp_ch_configure_capture(struct apple_isp *isp, u32 ch)
+ 	if (err)
+ 		return err;
+ 
++	isp->histogram = false;
++	if (h17 && !isp_is_p010(isp)) {
++		err = isp_cmd_ch_fes_output_size_auto_adjust_enable(isp, ch, 1);
++		if (err)
++			return err;
++		isp->histogram = true;
++	}
++
+ 	err = isp_cmd_ch_crop_set(isp, ch, active.crop_offset.x,
+ 				  active.crop_offset.y,
+ 				  active.crop_size.x,
+@@ -2035,6 +2044,13 @@ int apple_isp_start_capture(struct apple_isp *isp)
+ 			dev_warn(isp->dev, "face detection not started: %d\n", ret);
+ 	}
+ 
++	if (isp->histogram) {
++		int ret = isp_cmd_ch_histogram_enable(isp, isp->current_ch, 1);
++
++		if (ret)
++			dev_warn(isp->dev, "histogram not enabled: %d\n", ret);
++	}
++
+ 	return 0;
+ }
+ 
+diff --git a/drivers/media/platform/apple/isp/isp-cmd.c b/drivers/media/platform/apple/isp/isp-cmd.c
+index 992c5784cb4e..b2ebb99c3ce5 100644
+--- a/drivers/media/platform/apple/isp/isp-cmd.c
++++ b/drivers/media/platform/apple/isp/isp-cmd.c
+@@ -735,6 +735,27 @@ int isp_cmd_apple_ch_temporal_filter_enable(struct apple_isp *isp, u32 chan)
+ 	return CISP_SEND_IN(isp, args);
+ }
+ 
++int isp_cmd_ch_fes_output_size_auto_adjust_enable(struct apple_isp *isp,
++						  u32 chan, u32 enable)
++{
++	struct cmd_ch_fes_output_size_auto_adjust_enable args = {
++		.opcode = CISP_OPCODE(CISP_CMD_CH_FES_OUTPUT_SIZE_AUTO_ADJUST_ENABLE),
++		.chan = chan,
++		.enable = enable,
++	};
++	return CISP_SEND_IN(isp, args);
++}
++
++int isp_cmd_ch_histogram_enable(struct apple_isp *isp, u32 chan, u32 enable)
++{
++	struct cmd_ch_histogram_enable args = {
++		.opcode = CISP_OPCODE(CISP_CMD_CH_HISTOGRAM_ENABLE),
++		.chan = chan,
++		.enable = enable,
++	};
++	return CISP_SEND_IN(isp, args);
++}
++
+ int isp_cmd_ch_sharpness_set(struct apple_isp *isp, u32 chan, u32 strength)
+ {
+ 	struct cmd_ch_sharpness_set args = {
+diff --git a/drivers/media/platform/apple/isp/isp-cmd.h b/drivers/media/platform/apple/isp/isp-cmd.h
+index 12121d7065b6..087240be58b3 100644
+--- a/drivers/media/platform/apple/isp/isp-cmd.h
++++ b/drivers/media/platform/apple/isp/isp-cmd.h
+@@ -67,7 +67,9 @@
+ #define CISP_CMD_CH_CROP_SCL1_GET			     0x080b
+ #define CISP_CMD_CH_CROP_SCL1_SET			     0x080c
+ #define CISP_CMD_CH_SCALER_CROP_SCL1_SET		     0x080d
++#define CISP_CMD_CH_FES_OUTPUT_SIZE_AUTO_ADJUST_ENABLE	     0x0903
+ #define CISP_CMD_CH_SHARPNESS_SET			     0x0a09
++#define CISP_CMD_CH_HISTOGRAM_ENABLE			     0x0a0f
+ #define CISP_CMD_CH_ALS_ENABLE				     0x0a1c
+ #define CISP_CMD_CH_ALS_DISABLE				     0x0a1d
+ #define CISP_CMD_CH_CNR_START				     0x0a2f
+@@ -775,12 +777,29 @@ struct cmd_ch_sharpness_set {
+ } __packed;
+ static_assert(sizeof(struct cmd_ch_sharpness_set) == 0x14);
+ 
++struct cmd_ch_fes_output_size_auto_adjust_enable {
++	u64 opcode;
++	u32 chan;
++	u32 enable;
++} __packed;
++static_assert(sizeof(struct cmd_ch_fes_output_size_auto_adjust_enable) == 0x10);
++
++struct cmd_ch_histogram_enable {
++	u64 opcode;
++	u32 chan;
++	u32 enable;
++} __packed;
++static_assert(sizeof(struct cmd_ch_histogram_enable) == 0x10);
++
+ struct cmd_apple_ch_temporal_filter_disable {
+ 	u64 opcode;
+ 	u32 chan;
+ } __packed;
+ static_assert(sizeof(struct cmd_apple_ch_temporal_filter_disable) == 0xc);
+ 
++int isp_cmd_ch_fes_output_size_auto_adjust_enable(struct apple_isp *isp,
++						  u32 chan, u32 enable);
++int isp_cmd_ch_histogram_enable(struct apple_isp *isp, u32 chan, u32 enable);
+ int isp_cmd_ch_sharpness_set(struct apple_isp *isp, u32 chan, u32 strength);
+ int isp_cmd_apple_ch_temporal_filter_start(struct apple_isp *isp, u32 chan, u32 arg);
+ int isp_cmd_apple_ch_mlvnr_mode_config_set(struct apple_isp *isp, u32 chan,
+diff --git a/drivers/media/platform/apple/isp/isp-drv.h b/drivers/media/platform/apple/isp/isp-drv.h
+index 90d7104cb3c7..a0f2f196f4f7 100644
+--- a/drivers/media/platform/apple/isp/isp-drv.h
++++ b/drivers/media/platform/apple/isp/isp-drv.h
+@@ -590,6 +590,8 @@ struct apple_isp {
+ 	bool ane_failed;
+ 	/* Face detection was enabled for this stream and starts with it. */
+ 	bool face_detection;
++	/* Channel histogram collection starts once this H17 NV12 stream runs. */
++	bool histogram;
+ 	struct workqueue_struct *wq;
+ 
+ 	int num_ipc_chans;
+diff --git a/tools/asahi/isp-preview-flow-tests.py b/tools/asahi/isp-preview-flow-tests.py
+index 5ed4aac1be12..147db7f98735 100644
+--- a/tools/asahi/isp-preview-flow-tests.py
++++ b/tools/asahi/isp-preview-flow-tests.py
+@@ -18,7 +18,7 @@ struct coord {int x,y;};
+ struct isp_preset {int index;struct coord crop_offset,crop_size,output_dim;unsigned short max_rate;};
+ struct isp_format {struct isp_preset *preset;int strides[2];};
+ struct hw {int fw_abi;bool lpdp;};
+-struct apple_isp {struct hw *hw;int temporal_filter;unsigned int frame_rate;};
++struct apple_isp {struct hw *hw;int temporal_filter;unsigned int frame_rate;bool histogram;};
+ static struct isp_preset preset;
+ static struct isp_format fmt={.preset=&preset};
+ static struct isp_format *isp_get_format(struct apple_isp *i,u32 ch){return &fmt;}
+@@ -29,13 +29,13 @@ static void isp_ch_desk_view(struct apple_isp *i,u32 ch){}
+ #define ISP_MBNR_MODE_DISABLE 0
+ #define ISP_MBNR_MODE_ENABLE 1
+ #define CHECK(x) do {if(!(x)){fprintf(stderr,"failed %d\\n",__LINE__);return 1;}}while(0)
+-static int mbnr_mode,temporal_start,history,enable,disable,pools,fail_disable;
++static int mbnr_mode,temporal_start,history,enable,disable,pools,fail_disable,fes_auto;
+ '''
+ for constant in sorted(set(re.findall(r'\bCISP_\w+',body))):code+=f'#define {constant} 0\n'
+ for name in names:
+  if name=='isp_cmd_ch_mbnr_enable':
+   code+='static int '+name+'(struct apple_isp *i,u32 ch,int a,int mode,int b){mbnr_mode=mode;return 0;}\n';continue
+- effect={'isp_cmd_apple_ch_temporal_filter_start':'temporal_start++;','isp_cmd_apple_ch_motion_history_start':'history++;','isp_cmd_apple_ch_temporal_filter_enable':'enable++;','isp_cmd_apple_ch_temporal_filter_disable':'disable++;if(fail_disable)return -EIO;','isp_ch_configure_pools':'pools++;'}.get(name,'')
++ effect={'isp_cmd_apple_ch_temporal_filter_start':'temporal_start++;','isp_cmd_apple_ch_motion_history_start':'history++;','isp_cmd_apple_ch_temporal_filter_enable':'enable++;','isp_cmd_apple_ch_temporal_filter_disable':'disable++;if(fail_disable)return -EIO;','isp_ch_configure_pools':'pools++;','isp_cmd_ch_fes_output_size_auto_adjust_enable':'fes_auto++;'}.get(name,'')
+  code+='static int '+name+'(struct apple_isp *i,...){'+effect+'return 0;}\n'
+ code += 'static bool isp_is_p010(struct apple_isp *i){return false;}\n'
+ code += 'static bool isp_stream_is_desk(struct apple_isp *i){return false;}\n'
+@@ -48,12 +48,14 @@ code+=body+r'''
+ int main(void){
+  struct hw hw={0};struct apple_isp isp={.hw=&hw};
+  for(int profile=0;profile<2;profile++){
+-  temporal_start=history=enable=disable=pools=0;mbnr_mode=-1;
++  temporal_start=history=enable=disable=pools=fes_auto=0;mbnr_mode=-1;
+   hw.fw_abi=profile;
+   CHECK(!isp_ch_configure_capture(&isp,0));
+   CHECK(mbnr_mode==1);
+   CHECK(disable==0);
+   CHECK(temporal_start==1);CHECK(history==1);CHECK(enable==1);CHECK(pools==1);
++  CHECK(fes_auto==profile);
++  CHECK(isp.histogram==(profile==1));
+  }
+  puts("PASS: legacy and H17 capture setup enable MBNR and start the temporal filter once");return 0;
+ }
+-- 
+2.56.1
+
