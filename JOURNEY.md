@@ -2423,6 +2423,37 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   (9.72), so the image carries #31's `select-speaker-volume-unlock` and its drop-in, unchanged from
   OMS-48's branch. `tools/tests` pass. The derivation hasn't run yet: it needs the Mac in macOS.
 
+
+### 9.101 Greptile's P1s on the split QEMU PRs fixed (OMS-41, 2026-12-01)
+- **Asked on 2026-11-30**, in birkskyum's review of omacom/omarchy-pkgs#3602 and #3603, holding both until #3505 merges:
+  - #3602 (`1000`): on an arm64 host with 39 or 42 address bits, the search starts at 96 TiB, past everything the host can map; the refused claim ends the search, so mappings fail with ENOMEM.
+  - #3603 (`1001`): `io_submit` checks the guest's iocbs and iovecs, then hands the kernel the guest's own, which another guest thread can change in between; and the EFAULT retry reads the guest's numeric descriptor when the event is collected, which may name another file by then.
+- **All three reproduce on the patches as reviewed**, which are also what the installed `qemu-user-static 1:11.1.3-1` is built from:
+  - `smallhost.c` on an x86-64 host with `-B` standing in for a 39- or 42-bit host (`0x7f8000000000`, `0x7c0000000000`): the guest's first mapping, its stack, fails with ENOMEM. Stock QEMU under the same `-B` runs.
+  - `aiorace.c`, iocb swap: the host kernel writes QEMU's own memory and QEMU segfaults, every run, on the x86-64 host and on the Mac (installed package, 4 KiB and 16 KiB user pages).
+  - `aiorace.c`, fd reuse: a pipe read whose buffer QEMU write-protects again (code on its page) fails with EFAULT; the guest has closed the pipe and opened `/proc/self/cmdline` under the same number, and the retry returns that file's contents.
+- **Fixes**, squashed into each patch, the branches got one commit each:
+  - `1000` probes once at startup whether the host can map past the guest's 2^47 (`MAP_FIXED_NOREPLACE` at that address: ENOMEM means no). Only then does QEMU place mappings itself and start them at 3/4 of 2^47; a smaller host keeps stock QEMU's search and layout. A claim refused with anything but EEXIST ends that search pass, not the search.
+  - `1001` copies each iocb and iovec array, checks the copies and submits those; events are collected into QEMU's memory and reach the guest naming its iocb. A read holds a duplicate descriptor, submitted in the copy and used by the retry, which falls back to the current position on ESPIPE (a pipe). io_cancel finds the copy by the guest's iocb, io_destroy frees the context's copies. A guest reaping completions from the AIO ring itself would see QEMU's copies named there; libaio uses io_getevents.
+- **Checked** with static builds, on the x86-64 dev machine (x86-64 guest, the host can't map 2^47, so `1000` stays out) and on the Mac (cross-built aarch64, run from `/tmp`, nothing installed):
+
+  | Check | as reviewed | fixed |
+  | --- | --- | --- |
+  | `smallhost.c`, 512 GiB and 4 TiB guest reach (x86-64 host) | ENOMEM at the stack | passes, placed as stock QEMU |
+  | `mmaptest.c` on the Mac, 4 KiB / 16 KiB user pages | passes (hugetlb: see 9.56) | the same results, addresses unchanged |
+  | `node:22-slim` `node -e` on the Mac, 4 KiB user pages | 10/10 | 10/10 |
+  | `aiotest.c`, both hosts, both page sizes | passes | passes |
+  | `aiorace.c` fd reuse | reads the other file | reads the pipe |
+  | `aiorace.c` iocb swap, 200000 submissions | QEMU segfaults | 0 wrong completions |
+
+  SQL Server 2022 (`mssql/server:2022-latest`, already on the Mac) ran in a throwaway container with the fixed binary as its entrypoint, so `sqlservr` ran under it rather than the binfmt rule: ready in 25 s, 200,000 rows inserted, `BACKUP ... WITH CHECKSUM`, `RESTORE VERIFYONLY`, a restore to a second database with matching count and checksum, and `DBCC CHECKDB` clean on both. Container and files removed afterwards; the deliberate crashes of the installed QEMU left two core dumps in the Mac's coredump store.
+- **Not yet:** #3602 still needs its rebase onto `master` once #3505 merges. The image's `QEMU_PKGS` input is still built from the reviewed patches, so the installed package carries both AIO bugs until it's rebuilt from the fixed branches. Not run: an ARM machine with 39- or 42-bit addresses.
+
+### 9.102 Refcount AIO requests across `io_submit` and `io_destroy` (OMS-41, 2026-12-01)
+- **Flagged on `82c40e7e`** in Greptile's re-review of omacom/omarchy-pkgs#3603: `io_submit` inserted `reqs[0..i-1]` into `aio_requests` and released `aio_lock` before calling `syscall(__NR_io_submit)`. A racing `io_destroy` on the same context called `aio_request_of_ctx` and freed those requests while `list[]` was still in use, and `io_submit`'s failed-submission cleanup unconditionally freed the unsubmitted entries a second time.
+- **Reproduced** with a new `submit-destroy` case in `tools/qemu-user/aiorace.c` (three threads racing `io_submit` batches of 256 against `io_destroy` on a 1-slot context): `82c40e7e` aborted immediately on the x86-64 host with `malloc_consolidate(): invalid chunk size` (exit 134).
+- **Fixed** in `346f4cb7` on `fix/qemu-user-static-linux-aio`: `AioRequest` carries an atomic reference count (`gint ref` + `aio_request_unref()`). `aio_requests` holds one reference and the in-flight `io_submit` holds a second across the syscall and cleanup; `aio_request_of_ctx()`, `aio_event_to_guest()`, and `io_submit`'s unsubmitted-entry cleanup only drop the table reference when removal succeeds, and `io_submit` drops its own reference for every entry at the end.
+- **Checked** on the x86-64 host with static `qemu-x86_64` built from `346f4cb7`: `aiotest` passes, and `aiorace` (`retry-fd-reuse`, `iocb-swap` 200,000 submits / 0 wrong, and 6 consecutive runs of `submit-destroy`, 1,200 rounds total) passes with exit 0. Replied on the review thread, resolved it, and requested a Greptile re-review.
 ### 9.104 T6041 DCP firmware 27 AFK init error (`AFK[ep:20]: failed to extract init props: -2`, OMS-59, 2026-12-02)
 - **Live baseline on `2.3` (`7.3.0-1-2.3-ARCH`, J616c):** on macOS 27.2 (`26B123`, DT
   `apple,firmware-compat = <27 2 0>`, `DCP_FIRMWARE_V_27_0`), all four external DCPs
