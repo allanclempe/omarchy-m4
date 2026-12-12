@@ -84,6 +84,12 @@ row below. A task whose fix lives only on the Mac isn't done.
   lid bindings, `mem_sleep`, blocking inhibitors, installed `omarchy-m-test` `sleep.py` status, and
   boot journal suspend/resume history). Offline tests: `tools/tests/lid-suspend-check-test.sh`
   (67 checks).
+- `tools/j714s-camera-check.sh` is a read-only camera quality and live preview readiness audit for
+  M5 Pro (`J714s`, `T6050`) and IMX958 Apple Silicon Macs (`apple-isp` video node, DT `preset0` +
+  `apple,mlvnr-sensor-config` + `apple,ane`, non-empty setfiles and `ispane-<board>.afpp` firmware,
+  V4L2 formats/`face_detection` control, kernel NVM LSC/MLVNR log, `mpv`/`camera.py` `--no-config`,
+  and opt-in `--probe-frames` FPS, temporal RMS, Laplacian sharpness, 1D DFT Nyquist power, and
+  center/corner RGB ratios). Offline tests: `tools/tests/j714s-camera-check-test.sh` (65 checks).
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and
