@@ -104,6 +104,14 @@ row below. A task whose fix lives only on the Mac isn't done.
   `aurora-kbd-light.service` (`omacom/omarchy-maclab#91`), `wluma` screen-only status, `systemd --user`
   session/lock/lid/`logind`/`flock` prerequisites, and installed `omarchy-m-test` compatibility
   (`--require-auto-active`). Offline tests: `tools/tests/als-kbd-backlight-check-test.sh` (70 checks).
+- `tools/j714s-drivers-check.sh` is a read-only `hardware.drivers` and T6050 unclaimed Devicetree
+  node audit for M5 Pro (`J714s`, `T6050`) and Apple Silicon Macs: checks board identity,
+  `devices_deferred`, `apple,atc-handoff` phandle target statuses, `apple,*-cluster-pwrgate`
+  (`CONFIG_APPLE_CLUSTER_PWRGATE` + `/proc/kallsyms`), root DT `cache` nodes vs live `cacheinfo`,
+  Apple N1 `pci106b,1902` direct or sibling-`apple_centauri_t6050` ownership (with MSI IRQs and
+  `wlan*` health checks), `apple,mesa-fingerprint` + `apple,sep` `disabled` status (`#90` overlap),
+  full unexpected-unclaimed DT scan, and AST-verified `omarchy-m-test` `inventory.py` readiness
+  (`--require-patched-inventory`). Offline tests: `tools/tests/j714s-drivers-check-test.sh` (74 checks).
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and
