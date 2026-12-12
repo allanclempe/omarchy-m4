@@ -121,6 +121,16 @@ row below. A task whose fix lives only on the Mac isn't done.
   `eDP-*` alignment, kernel boot log, and AST inspection of `omarchy-m-test` `scripts.py` +
   sibling `checks.py` (`--require-patched-test`). Offline tests:
   `tools/tests/j714s-notch-check-test.sh`.
+- `tools/j714s-wifi-check.sh` is a read-only, privacy-safe `network.wifi-first-join` and Apple N1
+  (`apple_centauri_t6050`) readiness audit for M5 Pro (`J714s`, `T6050`) and Apple Silicon Macs:
+  checks board identity, Wi-Fi driver (`apple_centauri_t6050`, `apple_centauri`, `brcmfmac`),
+  module `initstate` and holders (`btcentauri_t6050`), root-port DT warm-reset properties
+  (`apple,function-warm-reset` + `apple,warm-reset-writes`), kernel `aurora-silicon/linux#3955`
+  warm-reset-on-reload support in the running kernel's module binary (`.ko`/`.zst`/`.xz`/`.gz`),
+  associated frequency band (`>= 5000 MHz`, never printing SSIDs/BSSIDs/MACs/IPs) + `iwd`
+  `BandModifier6GHz=0.0` (`omacom/omarchy-mac-pkgs#101`), and AST inspection of `omarchy-m-test`
+  `changes.py` + sibling `network.py` (`--require-reload-ready`, `--require-patched-test`). Offline
+  tests: `tools/tests/j714s-wifi-check-test.sh`.
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and
