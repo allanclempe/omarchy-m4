@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Diljit Singh <hey@djdev.me>
+Date: Tue, 1 Dec 2026 20:28:24 +0000
+Subject: [PATCH] drm/apple: dcp: enable AFK init-prop name fallback on
+ T6030/T6041 DCP
+
+Firmware 27.2 on the T6030 and T6041 internal DCPs announces AFK
+infrastructure services (such as system on ep:20 or disp0-service on
+ep:23) without EPIC identity properties. Because dcp_has_external_output()
+is false on the internal DCP, afk_recv_handle_init() rejects the -ENOENT
+result with "AFK[ep:20]: failed to extract init props: -2" and leaves
+those services unbound, whereas external dcpext instances already take the
+firmware-27 announced-name fallback.
+
+Carry aurora-silicon/linux#3768 (head a57f97381dc5) rebased onto
+db6da7821954 and opt apple_dcp_hw_t6041 into hw.afk_name_fallback
+alongside apple_dcp_hw_t6030:
+- Add hw.afk_name_fallback to struct apple_dcp_hw_data and allow the
+  firmware-27 -ENOENT fallback in afk_recv_handle_init() when set.
+- Preserve real parse errors in parse_epic_service_init() so malformed
+  EPIC dictionaries return their error (e.g. -EINVAL) instead of -ENOENT.
+- Enable .afk_name_fallback = true on apple_dcp_hw_t6030 and
+  apple_dcp_hw_t6041.
+- Update the AFK/DCP host test fixtures (dcpext26-startup-tests.py,
+  boot.py, edid.py) and cover malformed EPICUnit error preservation.
+
+Signed-off-by: Diljit Singh <hey@djdev.me>
+Signed-off-by: Allan Clempe <allan.clempe@gmail.com>
+---
+ drivers/gpu/drm/apple/afk.c                   |  4 +++-
+ drivers/gpu/drm/apple/dcp-internal.h          |  2 ++
+ drivers/gpu/drm/apple/dcp.c                   |  2 ++
+ drivers/gpu/drm/apple/parser.c                |  2 +-
+ tools/asahi/dcpext26-startup-tests.py         | 21 ++++++++++++++++++-
+ .../selftests/drivers/gpu/apple-dcp/boot.py   |  1 +
+ .../selftests/drivers/gpu/apple-dcp/edid.py   |  2 +-
+ 7 files changed, 30 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/apple/afk.c b/drivers/gpu/drm/apple/afk.c
+index 023160d..7171e6f 100644
+--- a/drivers/gpu/drm/apple/afk.c
++++ b/drivers/gpu/drm/apple/afk.c
+@@ -1911,12 +1911,14 @@ static void afk_recv_handle_init(struct apple_dcp_afkep *ep, u32 channel,
+ 		      ep->dcp->hw.firmware_compat == DCP_FIRMWARE_H17P) ||
+ 		     ep->dcp->v27_j714s ||
+ 		     (ep->dcp->fw_compat == DCP_FIRMWARE_V_27_0 &&
+-		      dcp_has_external_output(ep->dcp)) ||
++		      (dcp_has_external_output(ep->dcp) ||
++		       ep->dcp->hw.afk_name_fallback)) ||
+ 		     (ep->dcp->v27_sleep_transport && !strcmp(name, "md-manager")))) {
+ 			/*
+ 			 * H17G and firmware-27 T8142 can omit EPIC identity
+ 			 * for powerlog-service. J716c's sleep transport
+ 			 * admits only md-manager by name here.
++			 * hw.afk_name_fallback covers firmware-27 T6030/T6041 internal DCP.
+ 			 */
+ 			epic_name = NULL;
+ 			epic_class = NULL;
+diff --git a/drivers/gpu/drm/apple/dcp-internal.h b/drivers/gpu/drm/apple/dcp-internal.h
+index be41400..4f051bf 100644
+--- a/drivers/gpu/drm/apple/dcp-internal.h
++++ b/drivers/gpu/drm/apple/dcp-internal.h
+@@ -464,6 +464,8 @@ struct apple_dcp_hw_data {
+ 	 * properties after it are not parsed (afk_recv_handle_init()).
+ 	 */
+ 	bool afk_announced_names;
++	/* Match firmware-27 AFK services by announced name if identity is missing. */
++	bool afk_name_fallback;
+ 	/*
+ 	 * How long AFK waits for the firmware to start or stop an endpoint
+ 	 * and to answer a command or service call (afk_timeout_ms()); zero
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index c4934fc..c4529f0 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -12377,6 +12377,7 @@ static const struct apple_dcp_hw_data apple_dcp_hw_dcp = {
+ static const struct apple_dcp_hw_data apple_dcp_hw_t6030 = {
+ 	.iboot_handoff = "apple,t6030-handoff",
+ 	.num_dptx_ports = 1,
++	.afk_name_fallback = true,
+ };
+ 
+ static const struct apple_dcp_hw_data apple_dcp_hw_t8122 = {
+@@ -12425,6 +12426,7 @@ static const struct apple_dcp_hw_data apple_dcp_hw_t8132_dcpext = {
+ static const struct apple_dcp_hw_data apple_dcp_hw_t6041 = {
+ 	.iboot_handoff = "apple,t6041-handoff",
+ 	.num_dptx_ports = 2,
++	.afk_name_fallback = true,
+ };
+ 
+ static const struct apple_dcp_hw_data apple_dcp_hw_t6041_dcpext = {
+diff --git a/drivers/gpu/drm/apple/parser.c b/drivers/gpu/drm/apple/parser.c
+index 35a8c2b..bbb3b6e 100644
+--- a/drivers/gpu/drm/apple/parser.c
++++ b/drivers/gpu/drm/apple/parser.c
+@@ -2261,7 +2261,7 @@ int parse_epic_service_init(struct dcp_parse_ctx *handle, const char **name,
+ 			break;
+ 	}
+ 
+-	if (!parsed_unit || !parsed_name || !parsed_class)
++	if (!ret && (!parsed_unit || !parsed_name || !parsed_class))
+ 		ret = -ENOENT;
+ 
+ 	if (ret) {
+diff --git a/tools/asahi/dcpext26-startup-tests.py b/tools/asahi/dcpext26-startup-tests.py
+index 0985c80..19ada10 100644
+--- a/tools/asahi/dcpext26-startup-tests.py
++++ b/tools/asahi/dcpext26-startup-tests.py
+@@ -95,7 +95,20 @@ struct apple_epic_service;struct apple_dcp_afkep;
+ struct apple_epic_service_ops {const char *name;bool reusable,optional,open_later,singleton;int (*prepare)(struct apple_epic_service *,const char *,const char *,s64);int (*revalidate)(struct apple_epic_service *,const char *,const char *,s64);void (*init)(struct apple_epic_service *,const char *,const char *,s64);void (*teardown)(struct apple_epic_service *);void (*init_props)(struct apple_epic_service *,s64,const void *,size_t);};
+ struct apple_epic_service {struct apple_dcp_afkep *ep;const struct apple_epic_service_ops *ops;bool enabled,torndown,pending_open,defer_start,started;unsigned users;int lock;u32 channel;void *cookie;const char *pending_name,*pending_class;s64 pending_unit;int cmd_map[1];};
+ struct dptx_port {struct apple_epic_service *service;s64 unit;bool enabled,connected;int enable_completion;};
+-struct apple_dcp {const void *push_out_prefill;bool native,ext26_services_open,v27_j714s,v27_sleep_transport,dcpext;int fw_compat,index,dptx_controller_ready;struct {unsigned num_dptx_ports;int iomfb_method_profile,firmware_compat;bool afk_announced_names;} hw;struct dptx_port dptxport[2];void *dev,*fixed_phy;u32 nr_typec_routes;struct apple_dcp_afkep *systemep,*ibootep,*dptx_controller_ep,*dcpavservep,*dptxep,*ext26_aux[3];};
++struct apple_dcp {
++ const void *push_out_prefill;
++ bool native,ext26_services_open,v27_j714s,v27_sleep_transport,dcpext;
++ int fw_compat,index,dptx_controller_ready;
++ struct {
++  unsigned num_dptx_ports;
++  int iomfb_method_profile,firmware_compat;
++  bool afk_announced_names,afk_name_fallback;
++ } hw;
++ struct dptx_port dptxport[2];
++ void *dev,*fixed_phy;
++ u32 nr_typec_routes;
++ struct apple_dcp_afkep *systemep,*ibootep,*dptx_controller_ep,*dcpavservep,*dptxep,*ext26_aux[3];
++};
+ ''' + fn((A/'dcp-internal.h').read_text(),'dcp_has_external_output') + r'''
+ struct apple_dcp_afkep {struct apple_dcp *dcp;u32 endpoint,num_channels;bool wire_v2,stopping,match_epic_name,compact;int lock;void *wq,*service_work;const struct apple_epic_service_ops *ops,*unmatched_ops;struct apple_epic_service services[AFK_MAX_CHANNEL];int service_wq;};
+ #define wake_up_all(q) ((void)(q))
+@@ -190,6 +203,12 @@ int main(void){
+  text(&panel,"compartment");text(&panel,"system");text(&panel,"name");text(&panel,"system");text(&panel,"interface-id");number(&panel,1);
+  assert(!parse(panel.p,panel.n,&ctx));assert(!parse_epic_service_init(&ctx,&n,&c,&u,true,false)&&u==1&&!strcmp(n,"system"));free((void *)n);free((void *)c);
+  assert(!parse(panel.p,panel.n,&ctx));assert(parse_epic_service_init(&ctx,&n,&c,&u,false,false)==-ENOENT);
++ // A present but malformed identity must not look like an absent one.
++ struct blob malformed={0};
++ put_unaligned_le32(0xd3,malformed.p);malformed.n=4;tag(&malformed,1,1);
++ text(&malformed,"EPICUnit");text(&malformed,"not an integer");
++ assert(!parse(malformed.p,malformed.n,&ctx));
++ assert(parse_epic_service_init(&ctx,&n,&c,&u,false,false)==-EINVAL);
+  // A failed OPEN cannot publish a prepared port; closed workqueues are never retried.
+  struct apple_dcp_afkep failed={.dcp=&d,.endpoint=0x2a,.wire_v2=true,.ops=port_ops};failed.wq=&failed;
+  d.dptxport[0].service=NULL;d.dptxport[0].enabled=false;open_error=-EIO;announce(&failed,1,description("dcpdptx-port-epic","AppleDCPDPTXRemotePort",0,1,false));assert(!d.dptxport[0].service&&!failed.services[0].enabled);
+diff --git a/tools/testing/selftests/drivers/gpu/apple-dcp/boot.py b/tools/testing/selftests/drivers/gpu/apple-dcp/boot.py
+index a5dfa49..e836b0f 100644
+--- a/tools/testing/selftests/drivers/gpu/apple-dcp/boot.py
++++ b/tools/testing/selftests/drivers/gpu/apple-dcp/boot.py
+@@ -415,6 +415,7 @@ struct device_node {
+ struct device { struct device_node *of_node; };
+ struct apple_dcp_hw_data {
+     bool adopt_live_session;
++    bool afk_name_fallback;
+     const char *iboot_handoff;
+     unsigned num_dptx_ports;
+     u8 firmware_dma_bits;
+diff --git a/tools/testing/selftests/drivers/gpu/apple-dcp/edid.py b/tools/testing/selftests/drivers/gpu/apple-dcp/edid.py
+index f0e2eaf..24fb9bf 100644
+--- a/tools/testing/selftests/drivers/gpu/apple-dcp/edid.py
++++ b/tools/testing/selftests/drivers/gpu/apple-dcp/edid.py
+@@ -102,7 +102,7 @@ struct apple_dcp {
+     void *dev;int fw_compat;struct apple_dcp_afkep *dcpavservep;struct apple_connector *connector;
+     void *desktop;
+     bool external_physically_absent,hpd_mutex,quiescing,typec_cable_connected;u64 typec_generation;unsigned int nr_modes;
+-    struct { int iomfb_method_profile,firmware_compat; bool fw_14_7_endpoints,afk_announced_names; unsigned int num_dptx_ports; unsigned char dptx_endpoint; } hw; bool ext_dead,external_native;
++    struct { int iomfb_method_profile,firmware_compat; bool fw_14_7_endpoints,afk_announced_names,afk_name_fallback; unsigned int num_dptx_ports; unsigned char dptx_endpoint; } hw; bool ext_dead,external_native;
+     struct { bool lock,enabled;u64 epoch;int enable_completion;struct apple_epic_service *service,*opened;
+              u64 opened_epoch,close_gen,terminated_epoch,close_epoch;bool opening;struct work_struct close_wq; } dcpavserv;
+     /* A J714s firmware 27 processor's: this one is not. */

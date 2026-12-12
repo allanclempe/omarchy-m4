@@ -1,0 +1,52 @@
+diff --git a/include/linux/soc/apple/sleep.h b/include/linux/soc/apple/sleep.h
+--- a/include/linux/soc/apple/sleep.h
++++ b/include/linux/soc/apple/sleep.h
+@@ -105,6 +105,7 @@
+ void apple_sleep_set_commit_stops_coprocs(bool enable);
+ int apple_sleep_coprocs_check_all(void);
+ int apple_sleep_enclave_stop_all(void);
++bool apple_sleep_enclave_prepared(void);
+ int apple_sleep_coprocs_stop_all(void);
+ bool apple_sleep_coprocs_ans_stopped(void);
+ 
+diff --git a/drivers/soc/apple/sleep.c b/drivers/soc/apple/sleep.c
+--- a/drivers/soc/apple/sleep.c
++++ b/drivers/soc/apple/sleep.c
+@@ -1921,6 +1921,12 @@
+ 	return ret;
+ }
+ 
++/* For a SoC sleep driver of its own: whether the enclave's driver prepared its sleep request. */
++bool apple_sleep_enclave_prepared(void)
++{
++	return READ_ONCE(apple_sleep_enclave.stop) != NULL;
++}
++
+ /*
+  * For a SoC whose sleep has its own driver at EL2 (T6041): both passes of the stop above,
+  * the coprocessors registered first, then the rest. Past the refusal boundary every ready
+diff --git a/drivers/soc/apple/t6041-sleep.c b/drivers/soc/apple/t6041-sleep.c
+--- a/drivers/soc/apple/t6041-sleep.c
++++ b/drivers/soc/apple/t6041-sleep.c
+@@ -1247,6 +1247,21 @@
+ 		}
+ 	}
+ 	/*
++	 * A running enclave that no driver will tell to sleep keeps the sleep engine waiting
++	 * after the commit until a watchdog resets the SoC (the SEP driver prepares the
++	 * request when it is loaded). Off, or already disabled (bit 10), it can't hold the sleep.
++	 */
++	{
++		u32 sep = readl(s->ps_sep);
++
++		if (!apple_sleep_enclave_prepared() && (sep & (PS_TARGET | PS_ACTUAL)) &&
++		    !(sep & BIT(10))) {
++			dev_err(s->dev, "refused: the SEP is running (%#x) and no driver will put it to sleep\n",
++				sep);
++			return -EBUSY;
++		}
++	}
++	/*
+ 	 * Every parked CPU answers the hold while a refusal is still possible: at the commit
+ 	 * only a held CPU stops, and one left awake there keeps the engine waiting until the
+ 	 * watchdog resets the SoC.

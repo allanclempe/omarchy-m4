@@ -2001,6 +2001,429 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   This is the collision the package audit predicted (OMS-18). It's unrelated to Touch ID or the boot scripts. OMS-38 tracks it.
 - **Proposed hand fix for the soak-test Mac:** hold `spandsp` at 0.0.6 too. It leaves the working audio stack exactly as installed, and nothing in the pending update needs `spandsp` 3. The alternative, pulling `[extra]`'s PipeWire `1.6.11-2` explicitly, changes the audio packages, so it waits for OMS-38's decision.
 
+### 9.92 The video encoder admits its 27.2 firmware: device 25 in the new table (OMS-48, OMS-4, 2026-11-29)
+- **Correction to 9.60 and 9.63:** `apple-ave` is the video *encoder*. Hardware decode is the AVD
+  (`apple-avd`) and works on 27.2 (9.66). Checked again today on the `1.2` soak: ffmpeg decoded a
+  1080p H.264 clip through VA-API on `/dev/video12 [avd]`, 90 of 90 frames, 0 decode errors, with
+  Omarchy's own `libva-v4l2_request-avd 1.3.r11.r169.gc653eaa-2`. OMS-4 is closed.
+- **Nobody upstream had it:** aurora-silicon/linux `main` (`5fb37b42`) and its open PRs admit no
+  27.2 encoder build for T6041, nor for the M4 Pro. #3304 (merged today) enables T6041's second
+  encoder and reads CRCs per node, but admits only 25G83 (TEXT 0x14c000). #3496 (the 32-core GPU
+  image, 9.72) is now merged into `main`.
+- **The CRC:** computed from the encoder firmware in Apple's public Mac16,5 27.2 (26B123) image,
+  fetched by HTTP range requests and kept privately (none of it is in this repo). The method
+  reproduces the driver's known CRCs (25G83 M4 Max `9a080cad`, 26B123 M4 `99fc929a`). The M4 Max's
+  26B123 build is the firmware version the M4 runs on 27.2: TEXT 0x154000 CRC **`05baded1`**, DATA
+  0x130000. Aura records `aurora,ave-text-crc32 = 05baded1` in `/chosen`, so the J616c's loader
+  leaves the word at TEXT 0x4224 zero; our own trace gives the same CRC. The M4 Pro's build has
+  TEXT 0x154000 and DATA 0x12c000; with no M4 Pro here, it's left out.
+- **The device number:** the 27.2 firmware numbers the M4, M4 Pro and M4 Max chips 23, 24 and 25,
+  and boots each as the device of the same number, as every 27.2 entry in `main` does (T8132 23/23,
+  T8122 17/17, T8112 12/12, T8103 7/7). So the M4 Max's build boots as device 25 with handshake
+  type 25. In 25G83 the M4 Max was chip 26, device 28; `main` boots it as device 27 (the M4 Pro's)
+  with type 25, which works. The first write-up of this bullet got the 25G83 numbers wrong, though
+  it gave the same 25/25; the review on PR #31 caught it. An M4 Pro 27.2 entry would need device 24.
+  The upstream patch justifies 25 from the 27.2 builds' pattern and the hardware run alone.
+- **The patch** (`patches/linux-t6041-26b123-ave.patch`, on `main` `5fb37b42`): a T6041 `next_build`
+  variant for 0x154000/0x130000 with CRC `05baded1` and boot word 0x4224, device 25, type 25, the
+  `26B123` command layout, and a KUnit case. The host tests (`tests/run.py`, `run-input.py`,
+  `run-ipc.py`, `run-recovery.py`) pass. The review's fixes after the Mac run changed only the
+  variant's comment and one KUnit assertion (the reasoning above), nothing at runtime. At that point `checkpatch --strict`'s one error was the missing
+  `Signed-off-by`, and KUnit had not run (UML lacks `ARCH_APPLE`); both are settled below.
+- **Built and run on the Mac:** the 9.72 recipe copied to `~/build/oms48/k-ave`, source switched to
+  aurora-silicon/linux `5fb37b42` (as a tarball) with the patch in `source`, `pkgrel=1.3`.
+  `linux-aurora` sha256 `e8c44849…d384374`, headers `adfb4d1d…6b521b`. Allan installed it with
+  `pacman -U` and rebooted into `7.3.0-1-1.3-ARCH`:
+  - `apple-ave 283100000.video-codec: firmware build 26B123 (TEXT 0x154000 CRC 05baded1, DATA 0x130000)`,
+    `/dev/video14`; the firmware starts on the first encode with device 25, and the DARTs show 0 unsafe
+    streams before and after.
+  - 1080p30 testsrc2 clips, 60 frames each, all decoding with no error, PSNR per frame against the
+    source: ffmpeg `h264_v4l2m2m` (Main) average 45.2 dB, min 42.5; `hevc_v4l2m2m` (Main) 46.3/44.4;
+    `v4l2-ctl` with `video_b_frames=3` (3 I, 15 P, 42 B), H.264 45.6/42.5 and HEVC 46.5/44.4.
+    ffmpeg's wrapper ignores `-bf`, so its clips are I and P only.
+  - Against the `1.2` boot: no new kernel error, the two AVE refusal lines gone, 0 failed units, no core
+    dumps, speakersafetyd and greetd active, the 32-core GPU image admitted. `ave1` stays disabled, as
+    #3304 expects with aura b17.
+- **The upstream version** (2026-11-29, Allan's go-ahead): rebased onto aurora main `c3fbd236`. The
+  comment and commit message now justify each value from our own evidence: the ADT sizes, the CRC the
+  loader records, the 27.2 builds' device numbering and the hardware run. Nothing cites Apple's image,
+  as aurora-silicon's IP policy requires. Human `Signed-off-by`, no AI attribution (AGENTS.md's rule);
+  `checkpatch --strict` 0/0/0. A KUnit comment that named the M4 Pro's 27.2 sizes (known only from
+  the image) now names the M4's, which the driver already has. The commit is allanclempe/linux
+  `07ab25e0`, branch `fix/t6041-ave-26b123`. (`51d9b4b2` on `fix/ave-t6041-26b123` is the same
+  change before that comment.)
+- **KUnit:** `kunit.py run --arch=arm64` with `--kunitconfig=drivers/media/platform/apple/ave`, built
+  with LLVM 18 and run under QEMU on the Mac: 53 of 53 pass, `ave_t6041_26b123_build` included
+  (at `51d9b4b2`, which differs from `07ab25e0` only in that comment).
+- **Run at the head:** `linux-aurora 7.3.0.aurora1-1.4` (`51d9b4b2`) and then `1.5` (`07ab25e0`,
+  sha256 `3b5a9266…206d880`, headers `4ce25135…288c3a82`), the same recipe, installed by Allan. On
+  `1.5`: the same admission line; the same four encodes with the same numbers as on `1.3`; 0 new kernel
+  errors against `1.2`, 0 failed units, no core dumps, speakersafetyd on the J616 profile, greetd
+  active. The encoder's node moves between boots (`/dev/video14` on `1.4`, `/dev/video15` on `1.5`), so
+  a test must find it by name (`apple-ave` in `/sys/class/video4linux/*/name`).
+- **Sent:** aurora-silicon/linux#3596 (2026-11-29), in Aurora's What/Tested/Risk/Not yet form,
+  from `allanclempe:fix/t6041-ave-26b123`. It merges cleanly onto main `1957bb76`; the 10 commits since
+  `c3fbd236` touch nothing in the AVE driver.
+- **In the build:** `tools/derive-j616c-image` ships `1.5` from `PKGS` in place of edge-based `1.1`.
+  Edge's tree (omacom/linux-aurora `3058cc5c`) lacks the driver's `next_build` machinery, so the
+  patch doesn't apply there. It checks the encoder's 27.2 build in `apple-ave.ko` (by its CRC's bytes;
+  it matches in `1.4` and is absent from `1.2`), beside the GPU, ANE and ISP checks, which all hold on
+  aurora main's modules. Aurora main's kernel needs #210's speaker-interface helper, so the image
+  installs it at `/usr/local/lib/omarchy-j616c/` with its own drop-in until an omarchy-mac release
+  ships #210 (new test `tools/tests/select-speaker-volume-unlock-test.sh`). The derivation hasn't run
+  yet: it needs the Mac booted into macOS (9.67).
+- **The Mac stays on `1.5`** with #210's hand-installed helper from 9.72. Back to `1.2`:
+  `sudo pacman -U ~/build/oms30/k3496/*.pkg.tar.xz`, then reboot.
+
+### 9.93 Lid-close suspend: the display fails to suspend, and the Mac didn't resume (OMS-53, 2026-11-29)
+- **What happened:** during an omarchy-m-test run on `1.5` (9.92), Allan closed the lid for a 10-minute
+  battery test, and the Mac didn't come back; he powered it off. It was the first suspend on any
+  27.2 boot of this install.
+- **The previous boot's journal:** four deep suspends (15:56, 16:04, 16:04:40, 16:05:11), each with a
+  DCP crash (`RTKit: co-processor has crashed`, a different DCP each time, at 16:04 also the AOP),
+  then `apple-drm display-subsystem: PM: dpm_run_callback(): platform_pm_suspend returns -110`, a
+  fallback to s2idle, and an immediate return. The fifth (16:05:41) logged `PM: suspend entry (deep)`
+  and nothing after.
+- **Not the encoder:** with `apple_ave` unloaded (`modprobe -r`; the driver offers no unbind),
+  `systemctl suspend` at 16:31 failed the same way and came back. OMS-48's change is not involved.
+- **The second hang** (16:27 boot, encoder unloaded since 16:31): lid-close suspends at 16:31,
+  16:35:14 and 16:35:43 each crashed a DCP, failed with `-110` and came back. The next, at 16:36:13,
+  logged `Performing sleep operation 'suspend'` and nothing after. Both hangs came on an attempt
+  about 30 s after earlier failed ones, with several DCPs already crashed that boot. A suspend
+  from a clean boot is still to be tried, as is s2idle only.
+- **Until OMS-53 is settled:** shut down rather than close the lid, and run omarchy-m-test with
+  `--skip sleep`. Next: a baseline on `1.2`, s2idle only, and upstream's T6041 sleep work (#1664
+  merged, #3421 open).
+
+### 9.94 Deep sleep bisected: the DCPs' own suspend touched powered-off blocks; the sleep entry is what's left (OMS-53, 2026-11-29)
+- **Where this follows:** 9.92 and 9.93 are on the OMS-48 branch, not yet on this one. The Mac
+  (`clempe-apple-macbookpro-2`) runs `linux-aurora 7.3.0.aurora1-1.7`, built at 17:53 from
+  `patches/linux-t6041-26b123-s2r-dcp.patch` as it was then. Its Stage 2 has been aura
+  `1.0.0b17-g36b6f2bd` (edge's `aura 1.0.0b17.r20261129-1`, tested for OMS-48) since the 18:57 boot.
+  Earlier runs were on the pinned `1.0.0b17`. The bisect `appledrm.ko` is built on the Mac in
+  `~/build/oms53/k-bisect` against the `1.7` headers. Each run is one `rtcwake -d rtc1 -m mem -s 15`
+  from a fresh boot.
+- **Correction:** the 18:37 boot's three "clean" deep suspends were bisect aborts at stage 10
+  (`T6041 S2R bisect: internal power-off + D572 ok`), not real sleeps. On `1.7` a real deep sleep
+  resets within seconds, with either Stage 2: at 19:01:32 on `g36b6f2bd` it did the same.
+- **The display's suspend works on firmware 27.** Stages of `appledrm.t6041_s2r_stage`:
+
+  | Stage | Runs, then aborts | Result |
+  | --- | --- | --- |
+  | 10 | internal DCP power-off, `D572` | ok (18:38) |
+  | 11 | + `A550` | ok (19:04:57) |
+  | 12 | + RTKit idle | ok, status `0x6d` (19:11:48) |
+  | 1 (older build) | + every DCP's firmware stop | `FW_STOP ok, unwinding` (18:32) |
+  | 2 | + all five power chains down | ok, restart returned 0, display back (19:27) |
+  | 3 | + held down 3 s | ok, display back (19:31) |
+
+  The chains go down in register order: `ext3`, `ext2`, `ext1`, `ext0`, then `main` (14 domains,
+  with the fabric). Each starts at sys `0xff` fe `0xff` cpu `0x1f0003ff`. The external chains end at
+  sys `0x100` fe `0x300` cpu `0xf000300`, and `main` at sys `0x300` fe `0x300` cpu `0xf000300`, with
+  no PARENT_OFF latch (`0x800`).
+- **Abort artefacts, not the bug:** an abort at stages 10 to 12 can't bring the display back. It
+  doesn't undo `A550`, and the restart after idle times out (`-110`). So the screen stays dark while
+  the kernel runs (Caps Lock toggles), and the next suspend is refused (`GPU refused sleep: EBUSY`).
+  The ticket's "stage 1 froze" is the same: `START after FW_STOP returned -62`, then the next
+  suspend.
+- **The module loads from the initramfs.** omarchy-mac-boot's display drop-in puts `appledrm` there,
+  so a swapped module only runs after `limine-mkinitcpio`. The stage-12 module installed at 18:36
+  went live only through the initramfs rebuild of 18:42's `omarchy update`.
+- **Device order:** an s2idle run with `pm_async=0`, `pm_print_times=1` and `log_buf_len=16M` (the
+  default 256 KiB buffer missed 820 messages to DCP firmware syslog). After `display-subsystem`
+  (#48), the suspend runs each DCP's own platform device (#62, #78 to #80, the internal one at #216),
+  then the display DARTs.
+- **Root cause of the device-phase reset:** a deep sleep is firmware-driven
+  (`pm_suspend_via_firmware()`), so each DCP's own `dcp_platform_suspend()` took its firmware-sleep
+  branches. By then the display's host-driven stop had already stopped those DCPs and lowered their
+  power words. On this fabric, a read of a powered-down block stalls the CPU instead of faulting
+  (the comment in `apple-dart.c`'s interrupt handler), and the chip resets. Only `ext_dead`
+  returned early, and the stop sets it only for a DCP whose firmware ran. `dcp_platform_resume()`
+  runs before the display's resume, so it would have hit the same blocks.
+- **Fix:** both callbacks return at once while `dcp_t6041_down` says the host stop has the display
+  down. The display subsystem's resume starts every DCP afterwards. It's in the patch as two more
+  hunks; the patch applies to `07ab25e`, and the result matches the tested source.
+- **With the fix:** `pm_test` passes at every level, each holding 5 s and resuming in the same boot:
+  `devices` (19:52), `platform` (19:56:03), `processors` (19:56:36, CPU2 to CPU13 back) and `core`.
+  All five DCPs log `down by the host stop, own suspend skipped` and `still down by the host stop,
+  own resume skipped`. The GPU's `sleep refused before the commit: GPU firmware never stopped` is
+  expected there: `pm_test` stops before the commit that stops the GPU.
+- **Still broken:** a real deep sleep (19:54) resets, well before the 15 s wake. It's in
+  `t6041_sleep_enter()`: the Secure Enclave stop, the coprocessor stops, the commit with the GPU's
+  stop, the commit register, and aura's S2R mailbox. The driver's header says these follow macOS
+  26.6.2's last steps and values; this Mac runs 27.2 firmware.
+- **Hand changes on the Mac, to undo when OMS-53 is done:**
+  - The bisect `appledrm.ko` in `/lib/modules` and the UKI. The UKI before it is
+    `~/build/oms53/omarchy_linux-aurora.efi.stage12`; reinstalling `linux-aurora` `1.7` brings back
+    the packaged module.
+  - `log_buf_len=16M` in `/etc/default/grub`. Undo: restore `/etc/default/grub.oms53-bak`, then run
+    `limine-mkinitcpio`.
+- **Next:** bisect the sleep entry the same way, aborting before the enclave stop, before the
+  coprocessor stops, and before the commit.
+
+### 9.95 The commit write resets the chip on 27.2 (OMS-53, 2026-11-30)
+- **Kernels:** built on the Mac from the `1.7` recipe, with the S2R patch as of 9.94 (DCP guard in
+  the packaged `appledrm`) and a debug-only patch adding `t6041_sleep.stage`. The debug patch
+  never goes into the image. The builds were `1.8` (stages 1 to 4, `~/build/oms53/k-s2r3`), `1.9`
+  (+ hold points 5 to 14 in the commit, `k-s2r4`) and `1.10` (holds 12 and up never arm WD2,
+  + holds 15 and 16, `k-s2r5`). The Mac runs `1.10` with the stage at 0. Stage 2 is still aura
+  `1.0.0b17-g36b6f2bd`.
+- **Results**, one `rtcwake -d rtc1 -m mem -s 15` per fresh boot:
+
+  | Stage | Runs up to | Result |
+  | --- | --- | --- |
+  | 1 | the refusal checks (display domains, parked-CPU hold, coprocessors) | refused, Mac up (08:46) |
+  | 2 | + Secure Enclave stop | refused, Mac up (08:48) |
+  | 3 | + coprocessor stops (PMP, ANS) | no reset; Mac up without storage, mouse dead |
+  | 4 | the full commit without arming WD2 | reset (08:44, `1.8`) |
+  | 11 | the commit up to before the PTD pulse and WD2 | frozen, no reset |
+  | 13 | + WD2's disables (not armed), clocks, aura's resume address, SPMI idle, keep-alive tables | frozen, no reset |
+  | 14 | + the commit write (`writel(1, s->commit)`) | reset |
+
+  Stage 13 on `1.9` reset only because WD2 was armed before that hold (5 s at 24 MHz); `1.10`
+  fixed that.
+- **Timing:** at stage 14, `rtcwake` ran at 09:26:48 and the next kernel started at 09:27:08. A
+  normal reboot takes about 15 s from command to kernel, so the reset comes a few seconds after the
+  commit, well before the RTC wake. It isn't the wake path, and it isn't WD2.
+- **So:** everything the driver does before the commit write runs without a reset. The driver's
+  last steps and values come from a macOS 26.6.2 trace. The resets are the same with aura
+  `1.0.0b17` and `1.0.0b17-g36b6f2bd`.
+- **Correction (same day, from a review of the bisect by Gemini Neon, checked in `sleep.c`):**
+  stage 14 doesn't show that the commit write itself resets. The engine gives the cores 33 ms
+  from the commit to their WFI ("A hang from here ends at the watchdog"), and stage 14 spins
+  instead of entering WFI, so it resets even if the sleep works. Stage 4 (the full commit, with the
+  real WFI) fits two readings:
+  - (A) the engine stalls on the way down over a precondition.
+  - (B) the chip sleeps, wakes at once on a pending wake source, and the wake fails in aura or
+    `cpu_resume`. The wake program leaves WD2 running for 5 s, which matches the timing.
+- **Upstream:** aurora-silicon/linux#3421 (open) restores the GP PCIe ports and display clusters on
+  wake. It doesn't touch the commit, and its J575c deep-sleep cycles don't say which stub.
+- **Next:** see what the driver flags before the commit (its late counters are only printed after
+  a wake), for which a log that survives the reset is worth trying. Failing that, a macOS 27.2
+  trace of the last steps under aura's hypervisor.
+- **Hand changes on the Mac:** `linux-aurora 1.10`, a debug build, in place of `1.7`. Installing
+  `1.8` already removed 9.94's hand-built `appledrm.ko` along with `1.7`'s module directory.
+  Undo: `pacman -U` the `1.7` packages from `~/build/oms53/k-s2r2`, or a release build of the patch.
+  9.94's `log_buf_len=16M` is still in `/etc/default/grub`.
+
+### 9.96 Deep sleep wakes once the Secure Enclave is told to sleep (OMS-53, 2026-11-30)
+- **Notes that survive the reset:** the debug patch writes up to 23 bytes into PMU scratch
+  `0x8308..0x831e`, the range `sleep.c` already uses for other chips ("readable after a reset";
+  `0x831f` up isn't Linux's). They're read after the next boot from
+  `/sys/bus/nvmem/devices/spmi_nvmem0/nvmem` (`dd … | od -An -tx1`; `xxd` isn't installed).
+  Gemini Neon reviewed each version. Its first review moved the commit notes before the commit's
+  tail, so they don't eat into the engine's 33 ms window. PMU `0xf801` reads `0x30` after every
+  boot, so it says nothing about a sleep.
+- **`1.12`, stage 0, restart after about 6 s:** every counter was clean and every power domain
+  off at hold 10, except the SEP word: `0x4f` / `0x0c` (actual 4, bits 10 and 11). The wake marker
+  was never written.
+- **`1.13`, the SEP word at seven points, restart after about 8 s:** from before the SEP stop until
+  just before `t6041_wake_sep()`, the SEP domain stayed fully on (`ff/00`, auto state `f`). The
+  500 ms wait for it to reach off timed out. `ps_match_all()`'s auto-state write didn't take.
+  Only `t6041_wake_sep()`'s disable bit moved it, to `4f/0c`.
+- **Cause: no one told the SEP to sleep.** Touch ID wasn't on on this install
+  (`/etc/omarchy-mac/touchid-on` absent, `omarchy-mac-touchid-load` skipped every boot), so
+  `apple-sep` never loaded and nothing registered the enclave stop.
+  `apple_sleep_enclave_stop_all()` then returns 0 without sending `SEP SLEEP`, and the driver
+  commits with the Secure Enclave running. `sleep.c` refuses exactly this on other chips ("refused:
+  SEP has no prepared irreversible sleep request"); `t6041_sleep_enter()` doesn't check.
+- **With Touch ID on (11:15):** `apple_sep` bound to `406600000.sep`, status `ready`.
+  `sleep_refuse_before_send=1` showed the enclave stop registered and reached (`test: precommit
+  refusal before SEP SLEEP; request not sent`, `refused before SEP SLEEP was sent: -125`).
+- **The deep sleep worked (11:19:15 to 11:19:34, same boot):**
+  `a5 20 00 4f 03 14 0f 07 00 0f 07 0f 07 0f 07 0f 07 10 0f 07 0f 07 10`.
+  - The wake step `0x20` was written: the Mac slept and came back into Linux.
+  - Right after `SEP SLEEP`, the SEP word was `0f/07` (actual 0, disable set), with a 0 ms wait.
+  - At the commit it was `0f/07/10`, as `sleep.c` records for macOS (`0x0f`, `0x10`).
+  - No failed units; display, Wi-Fi and Touch ID back. `the enclave is back from its sleep
+    request`; both PCIe links came back.
+- **Still wrong on the wake:** the PMP didn't restart (`RTKit: endpoint discovery failed: -62`,
+  `firmware did not come back from sleep: -62`, `PMP did not acknowledge requests 0x3c00`). Before
+  the sleep it already logged `PMP still acknowledges withdrawn requests 0x3c00`. From the same
+  burst on, `apple_soc_edac` reports `hardware error: event-log source 9` every few seconds.
+- **To fix in the driver:** `t6041_sleep_enter()` should refuse a deep sleep when the SEP is
+  running and no enclave stop is registered, so a Mac without Touch ID fails cleanly instead of
+  resetting.
+- **Not to use with `apple_sep` loaded:** stages 2 and 3, which abort after `SEP SLEEP` went out.
+  `sep_pm_commit_finish()` panics on that on purpose ("SEP SLEEP was sent without a physical
+  sleep/wake").
+
+### 9.97 An M5 Air needs the same alpha fallback; it goes to hyprwm (OMS-30, 2026-11-30)
+- **The M5:** after the 2026-11-29 edge update, Scott's M5 Air (J815) failed to start Hyprland on
+  some boots, at greetd and in the session, with aquamarine's `format XR24 isn't supported by primary
+  backend`, the J616c's 27.2 failure (9.61). Its primary plane offers no XRGB8888 on any boot
+  (AB4H, AR30, AR24, AB24 and YUV formats), passing or failing. On a passing boot the first scanout
+  buffer is AR24; on a failing one an early property refresh rebuilds the monitor's framebuffers in
+  XR24 and Hyprland aborts in `IFramebuffer::alloc`. So the earlier sign that the boot chain mattered
+  was the intermittency, not the boot chain. With this repo's `aquamarine 0.16.0-1.4` (sha256
+  `5d52ab0c…237b`) and `hyprland 0.57.2-9.2` (sha256 `bf3b3153…beab64`) it passed 6 boots of 6;
+  edge's own stack failed on the first. This contradicts omarchy-pkgs#2956's premise (that the M5
+  no longer needs 0005).
+- **#496's open review point is already fixed in #2739's 0005:** hyprwm/aquamarine#496 (Joshua's
+  original, closed 2026-11-14 by hyprwm's bot because its author is not vouched there) has a P2
+  comment: the DRM.cpp commit checks accept the alpha buffer on every plane. #2739's 0005 accepts it
+  at both checks (`commitState`, `commitAsync`) only through `scanoutAlphaAliasAccepted()`, which
+  requires the plane to lack the opaque format and offer the alpha variant;
+  `tests/ScanoutAlias.cpp` covers a plane with both.
+- **Upstream route:** hyprwm accepts pull requests only from vouched contributors. Scott is, and
+  takes both fixes to hyprwm, crediting their authors: aquamarine from #2739's 0005, and Hyprland's
+  `ensureBufferPresent` fix (`patches/hyprland-alpha-variant-buffer-present.patch`, #3854). The M5
+  result goes on #2739 and #2956.
+- **#3854 rebased:** edge's Hyprland is now `0.57.2-10` (ABI rebuild triggers, #3868), so #3854 moved
+  to `-11`: rebased onto omarchy-pkgs `master` (the patch applied unchanged), `pkgrel=11`, the README
+  naming the M5 Air too; head `f13ad9c7`, still a draft.
+- **When hyprwm's fixes reach edge:** drop the `aquamarine` and `hyprland` pins and the `IgnorePkg`
+  holds on `aquamarine`, `hyprland`, `hyprpm` and `omarchy-hyprland-titlebars` from
+  `tools/derive-j616c-image`, close #3854 if hyprwm's Hyprland fix lands first, and update the
+  aquamarine and Hyprland rows in AGENTS.md's hand-fix table.
+
+### 9.98 The PMP restarts after a wake, and deep sleep without Touch ID is refused (OMS-53, 2026-11-30)
+- **The PMP's power words (`1.15`, run A, `pmp_off` off):**
+  `before 0x1f0f03ff/0x1f0002ff/0x1f0003ff, at the commit (same), woke 0xf000300/0x1f0002ff/0xf000300,
+  restored 0x1f0003ff/0x1f0002ff/0x1f0003ff` (pmp / pms / pms_sram).
+  - The sleep turned the PMP's domain and its SRAM off, and the wake's restore raised both.
+  - The PMP still failed with `-62`. Lowering the domain at the commit ourselves (`pmp_off`, as
+    `sleep.c` does for the T8142) would add nothing, so run B wasn't needed.
+  - Bits 19:16 of the pmp word (`f` before, 0 after) aren't put back by `t6041_ps_restore()`.
+    `1 power domains took more than 3 ms to come back` is now a warning.
+- **Cause: the SRAM range.** The PMP node has no `apple,sram-keep`, so `pmp.rs` falls back to
+  `HW_CFG_T6041`: `sram_backup: Some((0x61000, 0x7d000))`, `sram_backup_data: false`. Its own
+  comment says 27.2's firmware has `__DATA` at `0x62000`. The wake wrote back a range a page too low,
+  into an SRAM that had lost power. The T8132 had the same 26.6.2-to-27.2 shift and reads the offset
+  from the SRAM header (word `0x234`). Found with Gemini Neon, checked in `pmp.rs`.
+- **Fixes, as patches against `07ab25e` (in `patches/`, listed in its README):**
+  - `linux-t6041-pmp-sram-data.patch`: `sram_backup_data: true` for the T6041.
+  - `linux-t6041-sleep-sep-guard.patch`: `t6041_sleep_enter()` refuses while the SEP runs and no
+    enclave stop is registered (`apple_sleep_enclave_prepared()`, new in `sleep.c`).
+  - Both reviewed by Neon. It found no path where the guard refuses a valid sleep: the SEP driver
+    registers its stop from its own suspend, before the sleep entry.
+- **`1.16`** (the `1.15` recipe plus both, built on the Mac in `~/build/oms53/k-s2r11`):
+  - **Touch ID on (13:08):** slept and woke. The PMP restarted (`RTKit: Initializing`), with no
+    `-62` and no `PMP did not acknowledge requests`.
+  - **Touch ID off for one boot** (`touchid-on` moved aside, `apple_sep` not loaded): the sleep
+    was refused at 13:20:55 (`refused: the SEP is running (0x1f0000ff) and no driver will put it to
+    sleep`), and the Mac stayed up.
+- **Still open:**
+  - `apple_soc_edac … event-log source 9` keeps firing after the wake. It isn't the PMP.
+  - The SD reader and Bluetooth resume before their PCIe links are retrained (`D3hot to D0,
+    device inaccessible`).
+  - Which domain takes more than 3 ms; bits 19:16 of the pmp word.
+  - A second sleep in one boot, and a lid close.
+- **On the Mac:** `linux-aurora 1.16`, a debug build (stage parameter, holds, PMU notes, PMP
+  logging), and Touch ID on. 9.94's `log_buf_len=16M` is still in `/etc/default/grub`.
+
+### 9.99 Sent upstream: the DCP and PMP fixes, and rows for #3670 (OMS-53, 2026-11-30)
+- **Search first, as aurora-silicon's rules ask:**
+  - aurora-silicon/linux#3670 (RyanTheTide, open) already refuses a T6041 deep sleep with no
+    SEP sleep request registered. It's simpler than our guard (no SEP-word check), and its Not
+    yet asked for the refusal path on hardware and a J616c row. So our SEP-guard patch wasn't
+    sent; the rows went to #3670 instead.
+  - No open PR touched the T6041 PMP's SRAM range or the DCPs' own sleep callbacks.
+- **Rebase onto main `45d7f828`:** the PMP patch applied as is. The DCP patch's power-off and
+  recommit hunks failed against main's newer T6040 handling and waitqueue idle waits. Gemini Neon
+  rebased them, listed what in main's stop and recommit could change the tested behaviour, and
+  proposed the split into two commits. Checked: its diff applies to main and gives its `dcp.c`,
+  and every hunk matches the tested one.
+- **One hardware row for all three** (their rules count a row for each PR whose commits a tree
+  carries unchanged). The tree was main `45d7f828` + the DCP rebase + the PMP fix + #3670 at
+  `0d460a7`, with no debug code, built on the Mac as `linux-aurora 7.3.0.aurora1-2.1`
+  (`~/build/oms53/k-main1`), default command line:
+  - With `apple_sep` bound: slept 14:29:25 to 14:29:42, same boot. All five DCPs skipped their
+    own callbacks, the PMP restarted, the SEP came back, 0 failed units. The only kernel errors
+    were the ANE and DCP `init props` lines every boot has, plus `event-log source 9` after the
+    wake.
+  - With `apple_sep` not loaded (`touchid-on` moved aside for one boot): `refused: no SEP has a
+    sleep request ready` at 14:32:56, and the Mac stayed up.
+- **Posted (Allan's go-ahead):**
+  - Commits created on `allanclempe/linux` through GitHub's git-data API: Allan as author and
+    committer, `Signed-off-by` only, no attribution. Each branch's file is byte for byte the
+    tested one.
+  - [#3687](https://github.com/aurora-silicon/linux/pull/3687) "drm/apple: T6041 host-driven
+    sleep on DCP firmware 27": `7c2bf06` (skip the DCPs' own sleep callbacks while the T6041
+    host stop has them down) and `3294c96` (the firmware 27 calls).
+  - [#3688](https://github.com/aurora-silicon/linux/pull/3688) "soc: apple: pmp: take the T6041
+    data segment offset from the SRAM header": `f919dbb`.
+  - The two rows as a comment on #3670.
+  - The `leaving-pr-comments` skill's AI callout was left off that comment: aurora-silicon
+    forbids any AI attribution, and the repo's own rules win.
+- **Still open on OMS-53:**
+  - `event-log source 9` after the wake.
+  - The SD reader and Bluetooth after the wake.
+  - A second sleep in one boot, and a lid close.
+  - J614c and J575c rows for #3687 and #3688.
+  - On the Mac: `linux-aurora 2.1` (main + the three PRs, no encoder fix) is installed. A build
+    with the encoder fix (OMS-48, aurora-silicon/linux#3596) and these goes back on once
+    they're in.
+
+### 9.100 The Neural Engine admits the 32-core J616C's 27.2 preload (OMS-47, 2026-11-30)
+- **Why it refused:** aurora-silicon/linux `main` (`42169a04`) has one H16 27.2 (26B123) profile,
+  added by linux#1954 with another J616C's preload digest (`d1bdb9d0…`; which J616C isn't recorded,
+  and the 40-core part is only the GPU image's case, 9.60). This Mac's preload has
+  the same layout (26A428 patchbay cells, zeroed range `0x17c80..0x18320`) but digest
+  `9189fac9bff34a68ab1939e88e244e2584bff8d4ee0facecffbcddb0e3b71182`, the same on 9.63's boot
+  (2026-11-28, edge's `1.1`) and on today's (`2.2`). So the digest is stable across boots and
+  kernels: iBoot leaves a machine-specific preload, as on 25G83, where the 32-core J616C and the
+  J614C each have their own entry. No open aurora-silicon/linux PR admits it. `main`'s ANE driver
+  is identical to the one in `2.2`'s tree (`37a19f92`).
+- **The fix:** `patches/linux-t6041-26b123-32core-ane.patch`, one commit on `main` `42169a04`
+  (`1e0e243a`, not pushed): a profile "H16 27.2 26B123 J616C 32-core" with the 26A428 cells,
+  the same zeroed range and this machine's digest, on the 26A428 build with
+  `require_dart_unlocked` like the other 26B123 entry. KUnit's `preload_profiles_test` tied that
+  flag to the one 26B123 rule, so it now takes both. Modelled on Jos Dehaes's J614C 25G83 admission
+  (`f94d3a64`). The review's fixes (subject prefix `accel/ane: h16:`, the other entry's comment
+  and `apple-ane.rst` naming both 26B123 profiles) touch only comments and documentation, so the
+  build below, from the first version (`671b16e2`), runs the same code. `checkpatch --strict` 0/0/0.
+- **KUnit:** `kunit.py run --arch=arm64` with `drivers/accel/ane/boot.kunitconfig` and
+  `transport.kunitconfig`, LLVM 18, under QEMU on the Mac: 307 of 307 pass each,
+  `preload_profiles_test` and `preload_26b123_ce_script_test` included.
+- **Test kernel:** `linux-aurora 7.3.0.aurora1-2.3`, OMS-53's `2.2` recipe (OMS-53, PR #33) plus the patch,
+  built natively on the Mac (`~/build/oms47/k-ane`): sha256 `2b58e274…4817`, headers
+  `4ced2369…d408`. Allan installed it and rebooted (2026-11-30 16:56).
+- **On `2.3`:** "H16 preload identity H16 27.2 26B123 J616C 32-core accepted", the firmware starts
+  (READY, startup acks, CONFIG_GET, five SHAREDMALLOC regions), "[drm] Initialized ane 3.1.0",
+  "H16 accel node ready (ABI 3, …)", "H16 stage program complete; held until reboot", then
+  "powered down" and "idle: parked until the next request". `/dev/accel/accel0` exists. Kernel
+  errors: one (the DCP's `AFK[ep:20] … init props` line every boot has). The `2.2` boot's two ANE
+  refusals are gone. Its EDAC `event-log source 9` lines all followed a deep sleep at 1860 s, so the
+  two error lists don't compare beyond the ANE. 0 failed units, no core dumps, greetd and
+  speakersafetyd active, the GPU's `renderD128` present.
+- **Deep sleep on `2.3`** (Allan closed the lid, 2026-11-30 17:11): `PM: suspend entry (deep)` at
+  17:11:22, exit at 17:13:06 (104 s), then a normal sign-in. The ANE was parked (runtime-suspended
+  since boot, "idle: parked until the next request") and logged nothing across the sleep. After the
+  wake `/dev/accel/accel0` is still there and still runtime-suspended. greetd and speakersafetyd
+  are active, 0 failed units, no core dumps. The six EDAC `event-log source 9` pairs after the wake
+  follow the same pattern as `2.2`'s sleep, without the ANE. Not covered: a sleep while a request
+  holds the engine up, since nothing here runs work on it.
+- **Not in the build:** the image's kernel pin is split across open work (main `1.1`, OMS-48's
+  `1.5`, OMS-53's `2.x` outside the derivation), so the derivation takes this patch when one kernel
+  carries all three. Nothing here runs a model on the engine: what uses it in userspace is outside
+  OMS-47.
+- **Sent** as a draft, aurora-silicon/linux#3690 (2026-11-30), from `allanclempe:fix/t6041-26b123-32core-ane-h16`
+  at `1e0e243a` (the fork's `main` fast-forwarded to `42169a04` first), in Aurora's
+  What/Tested/Risk/Not yet form with Allan's `Signed-off-by` only. It's a draft because Aurora's
+  checklist wants a run at the PR head, and this one ran on `37a19f92`'s tree with the same ANE
+  driver.
+- **Run at the head** (2026-11-30 21:37): `linux-aurora 7.3.0.aurora1-2.4`, aurora `main` `42169a04`
+  plus `1e0e243a` and nothing else, edge's recipe and config (`~/build/oms47/k-head`), sha256
+  `5e88662d…860f`, headers `f904a924…0ec1`, installed by Allan. The preload is accepted, the program
+  stage completes, `/dev/accel/accel0` exists. Kernel errors after 200 s: the DCP's init-props line
+  and the GPU statistics-ring line, both also on `2.2` and `2.3`. 0 failed units, no core dumps,
+  greetd and speakersafetyd active (with #210's helper), GPU on the 32-core image. No sleep on
+  `2.4`, since it lacks OMS-53's DCP and PMP fixes. #3690's description has the head run, and the
+  PR is marked ready. The Mac goes back to `2.3`.
+- **The image takes `2.3` as it is** (Allan, 2026-11-30: "exactly what we had in 2.3 + the neural
+  engine"). `2.3` is aurora-silicon/linux `37a19f92` (already carrying the 32-core GPU image, #3496,
+  and the encoder's 27.2 build, #3596) plus OMS-53's three sleep patches (#3670, #3687, #3688) and
+  the ANE patch, the kernel the Mac ran its sleep and ANE checks on. A `3.1` on `main` `42169a04` with
+  the same four changes was started and stopped. `tools/derive-j616c-image` now pins
+  `linux-aurora 7.3.0.aurora1-2.3` and its headers (sha256 `2b58e274…4817`, `4ced2369…d408`, copied
+  into the `PKGS` input), and checks in its modules the GPU image, the encoder's TEXT CRC, the ANE
+  profile "H16 27.2 26B123 J616C 32-core" and the DCP's "T6041 S2R" sleep path (all four found in the
+  built package's modules). An aurora-`main`-based kernel needs root to select the speaker interface
+  (9.72), so the image carries #31's `select-speaker-volume-unlock` and its drop-in, unchanged from
+  OMS-48's branch. `tools/tests` pass. The derivation hasn't run yet: it needs the Mac in macOS.
+
+
 ### 9.101 Greptile's P1s on the split QEMU PRs fixed (OMS-41, 2026-12-01)
 - **Asked on 2026-11-30**, in birkskyum's review of omacom/omarchy-pkgs#3602 and #3603, holding both until #3505 merges:
   - #3602 (`1000`): on an arm64 host with 39 or 42 address bits, the search starts at 96 TiB, past everything the host can map; the refused claim ends the search, so mappings fail with ENOMEM.
@@ -2031,5 +2454,817 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
 - **Reproduced** with a new `submit-destroy` case in `tools/qemu-user/aiorace.c` (three threads racing `io_submit` batches of 256 against `io_destroy` on a 1-slot context): `82c40e7e` aborted immediately on the x86-64 host with `malloc_consolidate(): invalid chunk size` (exit 134).
 - **Fixed** in `346f4cb7` on `fix/qemu-user-static-linux-aio`: `AioRequest` carries an atomic reference count (`gint ref` + `aio_request_unref()`). `aio_requests` holds one reference and the in-flight `io_submit` holds a second across the syscall and cleanup; `aio_request_of_ctx()`, `aio_event_to_guest()`, and `io_submit`'s unsubmitted-entry cleanup only drop the table reference when removal succeeds, and `io_submit` drops its own reference for every entry at the end.
 - **Checked** on the x86-64 host with static `qemu-x86_64` built from `346f4cb7`: `aiotest` passes, and `aiorace` (`retry-fd-reuse`, `iocb-swap` 200,000 submits / 0 wrong, and 6 consecutive runs of `submit-destroy`, 1,200 rounds total) passes with exit 0. Replied on the review thread, resolved it, and requested a Greptile re-review.
+### 9.104 T6041 DCP firmware 27 AFK init error (`AFK[ep:20]: failed to extract init props: -2`, OMS-59, 2026-12-02)
+- **Live baseline on `2.3` (`7.3.0-1-2.3-ARCH`, J616c):** on macOS 27.2 (`26B123`, DT
+  `apple,firmware-compat = <27 2 0>`, `DCP_FIRMWARE_V_27_0`), all four external DCPs
+  (`3a2e00000.dcp`, `602e00000.dcp`, `306e00000.dcp`, `606e00000.dcp`, compatible
+  `apple,t6041-dcpext`) bind `AFK[ep:20]: new service system on channel 1`,
+  `AFK[ep:20]: new service powerlog-service on channel 3`, `AFK[ep:23]: new service disp0-service
+  on channel 1`, and `AFK[ep:2c]: new service AppleDCPDPTXRemotePort` on channels 1 and 3. The
+  internal DCP (`402e00000.dcp`, compatible `apple,t6041-dcp`) logs
+  `apple-dcp 402e00000.dcp: AFK[ep:20]: failed to extract init props: -2` (`-ENOENT`) on every
+  boot (confirmed in both current and previous boots of `journalctl -k`) and leaves `ep:20`
+  channel 1 (`system`) unbound, while `AFK[ep:20]: new service powerlog-service on channel 3`
+  binds. Once OMS-47 admitted the ANE preload (9.100) and OMS-50 resolved the G17 statistics-ring
+  stop (9.102), this `AFK[ep:20]` line is the last boot-time kernel error on `2.3`.
+- **Root cause (verified in kernel source):** in `drivers/gpu/drm/apple/afk.c::afk_recv_handle_init()`,
+  firmware 27 announcements on `SYSTEM_ENDPOINT` (`ep:20`, hosting `system` and
+  `powerlog-service` in `systemep.c`) pass their init-property blob to
+  `parse_epic_service_init(..., h17p_keys=true, epic_unit_first=true)`. When an announced
+  infrastructure service omits the EPIC identity keys (`EPICName`/`compartment`,
+  `EPICProviderClass`/`name`, `EPICUnit`/`interface-id`), `parse_epic_service_init()` returns
+  `-ENOENT` (`-2`). `afk_recv_handle_init()` already falls back to matching by the announced
+  service `name` on `-ENOENT` in `DCP_FIRMWARE_V_27_0` whenever `dcp_has_external_output(ep->dcp)`
+  is true (`dcp->dcpext || dcp->nr_typec_routes || dcp->fixed_phy`), which is why all four
+  `apple,t6041-dcpext` instances bind both `system` and `powerlog-service` without error. On the
+  internal DCP (`apple_dcp_hw_t6041`), `dcp->dcpext`, `dcp->nr_typec_routes`, and `dcp->fixed_phy`
+  are all false/zero, so `dcp_has_external_output()` returns false, none of the other `-ENOENT`
+  fallback clauses match, and `afk_recv_handle_init()` prints
+  `AFK[ep:20]: failed to extract init props: -2` and returns with the service unbound. In addition,
+  unpatched `drivers/gpu/drm/apple/parser.c::parse_epic_service_init()` checked
+  `if (!parsed_unit || !parsed_name || !parsed_class) ret = -ENOENT;` unconditionally after the
+  loop, overwriting a real parse error (such as `-EINVAL` on a non-integer `EPICUnit`) with
+  `-ENOENT` so it could masquerade as an absent identity.
+- **Upstream PR status (`aurora-silicon/linux#3768`, checked 2026-12-02):**
+  [aurora-silicon/linux#3768](https://github.com/aurora-silicon/linux/pull/3768) (`"drm/apple: dcp:
+  enable AFK init-prop name fallback on T6030 internal DCP"`, Diljit Singh / `DjDeveloperr`, head
+  `a57f97381dc51ffd1f23ec85a2e88053c325f51e`, 5 commits, 7 files) is still **open** (`draft: false`,
+  15/15 CI checks passing, no conflicts on `main`). It adds `bool afk_name_fallback` to
+  `struct apple_dcp_hw_data` (`dcp-internal.h`), extends `afk_recv_handle_init()` (`afk.c`) to
+  check `dcp_has_external_output(ep->dcp) || ep->dcp->hw.afk_name_fallback` under
+  `DCP_FIRMWARE_V_27_0`, guards `if (!ret && ...)` in `parse_epic_service_init()` (`parser.c`),
+  sets `.afk_name_fallback = true` on `apple_dcp_hw_t6030` (`dcp.c`), and updates the AFK/DCP
+  host fixtures (`tools/asahi/dcpext26-startup-tests.py`,
+  `tools/testing/selftests/drivers/gpu/apple-dcp/{boot,edid}.py`) including a malformed
+  `EPICUnit` `-EINVAL` regression test. A maintainer `hold` asked for a second DCP generation
+  hardware receipt for the shared `parser.c` change; both a J516s (T6030, 2-cycle deep sleep, 0
+  AFK errors) and a J714s (M5 Pro / T6050, peer-control S2R at exact head `a57f97381dc5`,
+  2026-12-02) hardware row are now posted, leaving `#3768` awaiting `hold` removal and one
+  approving review from Core or Omarchy Mac.
+- **Patch, verification, and `linux-aurora 7.3.0.aurora1-3.1` binary check:** stored as
+  `patches/linux-t6041-dcp-afk-name-fallback.patch` (carrying `#3768` rebased onto
+  `aurora-silicon/linux` `db6da7821954` plus `.afk_name_fallback = true` on `apple_dcp_hw_t6041`
+  and the `afk.c` comment update, with human-only `Signed-off-by` trailers for Diljit Singh and
+  Allan Clempe):
+  - `git apply --check` and `git am` pass with zero fuzz against pristine `db6da7821954`.
+  - `scripts/checkpatch.pl --strict --no-tree`: 0 errors, 0 warnings, 0 checks (93 lines checked).
+  - Host Python tests on the patched `db6da7821954` tree (`~/build/oms57/k-audit/src/linux`):
+    `tools/asahi/dcpext26-startup-tests.py` PASS (including malformed `EPICUnit` `-EINVAL`),
+    `tools/testing/selftests/drivers/gpu/apple-dcp/run.py --group boot` 6/6 PASS (including
+    `v27-panel-handoff` and `t6041-v27-admission`), `--group edid` 4/4 PASS (including
+    `service-rebind`), `tools/asahi/run-host-tests.py --only afk` 13/13 PASS, and
+    `--only dcpext26` 23/23 PASS.
+  - Binary verification of staged `linux-aurora 7.3.0.aurora1-3.1`
+    (`~/build/oms57/k-audit/linux-aurora-7.3.0.aurora1-3.1-aarch64.pkg.tar.xz`, sha256
+    `1fe7c524…c1afc`; `appledrm.ko`): `.rodata` inspection of the 96-byte `apple_dcp_hw_data`
+    tables confirms byte offset `85` (`afk_name_fallback`) is `1` on `apple_dcp_hw_t6041`
+    (`num_dptx_ports=2`) and `apple_dcp_hw_t6030` (`num_dptx_ports=1`) and `0` on
+    `apple_dcp_hw_t6031` and `apple_dcp_hw_t6041_dcpext`; disassembly of `afk_recv_handle_init`
+    confirms the `-ENOENT` firmware-27 branch tests `dcp->hw.afk_name_fallback` (`ldrb w10, [x8, #733]`,
+    immediately after `afk_announced_names` at offset `732`) before logging
+    `AFK[ep:%02x]: failed to extract init props: %d`.
+  - Live boot and deep-sleep wake acceptance on `3.1` belongs to OMS-57; promoting
+    `tools/derive-j616c-image`'s kernel pin stays in OMS-51.
+- **Upstream PR plan:** do not duplicate `#3768`. Once `aurora-silicon/linux#3768` merges, open a
+  minimal follow-up PR on `aurora-silicon/linux` adding only `.afk_name_fallback = true` on
+  `apple_dcp_hw_t6041` in `drivers/gpu/drm/apple/dcp.c` (plus updating the comment in `afk.c`)
+  with the J616c `3.1` boot/wake hardware receipt from OMS-57. For `omacom/omarchy-pkgs`
+  (`pkgbuilds/linux-aurora`), edge's `7.3.0.aurora4-1` (`omacom/linux-aurora` `ea21b9af9a4c`)
+  predates `#3768`; request intake after `#3768` and the T6041 follow-up merge (or carry
+  `patches/linux-t6041-dcp-afk-name-fallback.patch` in the interim).
+- **Check helper and host tests:** added read-only `tools/dcp-afk-check.sh` and 40 host tests in
+  `tools/tests/dcp-afk-check-test.sh` (covering patched boot and wake logs, the exact live `2.3`
+  `402e00000.dcp` `-2` line, post-wake `-2` regressions, `-22`/`-EINVAL` malformed EPIC errors,
+  AFK parse errors, missing `powerlog-service`/`system` bindings, >256 KiB logs without SIGPIPE,
+  exit-2 input/source errors, and patch fixture checks). Live on the J616c `2.3`,
+  `bash tools/dcp-afk-check.sh` exits `1` reporting `402e00000.dcp:ep:20:-2(x1)` (`system=4
+  powerlog_service=5 disp0_service=4` across 5 DCPs), `--device 402e00000.dcp --require-system`
+  exits `1` flagging both the `-2` error and `system=0`, and `--device 3a2e00000.dcp
+  --require-system` exits `0`.
 
+### 9.105 Post-wake EDAC `event-log source 9`, PCIe/SDHCI/Bluetooth resume, and kernel cmdline remnants (OMS-65, 2026-12-02)
+- **Scope:** audit the three remaining sleep/boot hygiene items noted after OMS-53 (9.94, 9.98, 9.99)
+  against live J616c kernel logs across all 22 retained boots (`journalctl -k -b -21..0`), the
+  running `2.3` kernel (`7.3.0-1-2.3-ARCH`, `~/build/oms47/k-ane`), the earlier `1.16` build
+  (`~/build/oms53/k-s2r11`), and the staged `3.1` kernel (`aurora-silicon/linux` `db6da7821954`,
+  `~/build/oms57/k-audit`). No speculative kernel patch is invented here; each item is root-caused
+  from source and live logs.
+- **1. Post-wake `apple_soc_edac` `event-log source 9` (`AIC_IRQ 476`):**
+  - **Live J616c evidence across all 22 boots:** `event-log source 9` (`IRQ 249` on `1.13`..`1.16`,
+    `2.2`, `2.3`; `IRQ 268` on `2.1`; AIC2 hwirq `66012` = `AIC_EVENT_TYPE_IRQ (0x10000) | 476`)
+    fired **0 times** before sleep across all 22 boots and **0 times** on all 3 refused deep sleeps
+    (boots `-21`, `-17`, `-14`, where `t6041_sleep_enter()` returned before commit). It fired on
+    **6 of 6** completed deep-sleep wakes (`-20`, `-19`, `-18`, `-15`, `-12`, `-11`). On boot `-11`
+    (`7.3.0-1-2.3-ARCH`), the first assertion landed at `[978.648678]`, 0.061 ms after `pcie-apple`
+    finished its noirq link bring-up (`[978.648617]`) and before any normal device `resume()` callback
+    ran (`apple_pmp` started at `[978.677014]`, `PM: suspend exit` at `[978.699701]`). It then
+    repeated across every exponential backoff (`1s, 2s, 4s, 8s, 16s, 32s, 60s, 60s` — 9 UEs over
+    ~185.6 s) until `apple_soc_edac` hit `APPLE_SOC_EDAC_MAX_RETRIES` (8) and logged
+    `apple_soc_edac event-log-handler: event-log source 9 stays asserted, leaving IRQ 249 masked`.
+  - **Source root cause (two interacting gaps, both still present in `3.1` `db6da7821954`):**
+    1. **Leading suspect in `drivers/soc/apple/t6041-sleep.c`:** `t6041_sleep_commit()` (lines
+       910–913) writes `0xa0100000` to `s->clkgen + {0x60, 0x64, 0x54, 0x50}` and
+       `t6041_sleep_return()` (lines 1331–1333) writes `s->pre_clk[i]` back on wake, before IRQs
+       unmask. In `arch/arm64/boot/dts/apple/t6041.dtsi` (lines 538, 573), `clk-mux` maps
+       `0x500038000` inside the ClkGen SOC bank (`0x500000000..0x500080000`, `reg[3]` of
+       `clock-controller@502800000`). Sibling `drivers/soc/apple/sleep-t6040.h` (lines 79–80, same
+       `t604x` family and same `event-log-handler` node) explicitly documents: *"The clock mux words
+       of ClkGen SOC are left alone: the PMGR drops AP writes to them and reports each through the
+       event-log handler, and the wake finds them as they were."*
+    2. **Missing DT status words and wake-latch metadata in `arch/arm64/boot/dts/apple/t604x.dtsi`:**
+       between `2.3` and `3.1` (`db6da7821954`), `drivers/edac/apple_soc_edac.c` gained both
+       `apple,wake-latched-sources` + `apple_soc_edac_resume_noirq()` (`aurora-silicon/linux#3659`,
+       merged `45648c63f0bc`) and DT-driven W1C status decode/ack via `apple,event-logs`
+       (`apple_soc_edac_event_log_status()`, see `#3825`; both confirmed present in staged `3.1`
+       `apple_soc_edac.ko`). However, `t604x.dtsi` `event-log-handler` (`compatible =
+       "apple,t6041-event-log", "apple,soc-event-log"`, verified in staged `3.1` `t6041-j616c.dtb`)
+       still carries only the 21 interrupts (index 9 = `<AIC_IRQ 476 IRQ_TYPE_LEVEL_HIGH>` / `0x1dc`)
+       with no `reg` apertures, no `apple,event-logs`, and no `apple,wake-latched-sources`. With no
+       status register mapped, `apple_soc_edac_irq_thread()` cannot decode which block raised source
+       9 or W1C-clear it, so it loops through 8 backoffs and masks IRQ 249.
+  - **Why no patch yet & upstream plan (`aurora-silicon/linux`):** adding
+    `apple,wake-latched-sources = <9>` without first inspecting the J616c ADT would silence a
+    potentially real AP-write fault from `t6041-sleep.c`, while dropping the `s->clkgen` writes in
+    `t6041-sleep.c` needs ADT confirmation of index 9 plus a live T6041 sleep/wake check that
+    `s->pre_clk[]` survives sleep intact. Next steps: (a) dump `/arm-io/event-log-handler` (`reg`,
+    `interrupts`, `event-logs`) from the J616c ADT in macOS/m1n1; (b) wire `reg` + `apple,event-logs`
+    on `t604x.dtsi` `event-log-handler` so `apple_soc_edac` decodes and W1C-clears source 9; (c) test
+    on J616c whether omitting `s->clkgen` writes in `t6041-sleep.c` (matching `sleep-t6040.h`)
+    eliminates the assertion cleanly (or, if source 9 proves to be an unavoidable hardware wake-latch
+    like T8112 source 2, mark `apple,wake-latched-sources = <9>`); (d) open the verified PR(s) on
+    `aurora-silicon/linux`.
+- **2. Post-wake PCIe / `sdhci-pci` / `hci_bcm4377` / `brcmfmac` resume errors — already fixed in `2.1`..`2.3` and hardened further in `3.1`:**
+  - **Why earlier boots failed (`1.13`..`1.16`, boots `-20`, `-19`, `-18`, JOURNEY 9.98):**
+    `drivers/pci/controller/pcie-apple.c` matched `apple,t6041-pcie` to `t602x_hw` (no `s2r_noirq`),
+    so `/pcie@1cb0000000/pci@0,0` (BCM4388 Wi-Fi+BT) and `/pcie@1cb0000000/pci@1,0` (Genesys Logic
+    GL9755 SD reader `17a0:9755`) retrained only after child endpoints tried D3hot/unknown -> D0,
+    producing 6 errors per wake (`brcmfmac 0000:01:00.0`, `sdhci-pci 0000:02:00.0`, and `hci_bcm4377
+    0000:01:00.1` `Unable to change power state ... device inaccessible`, `Bluetooth: hci0: power
+    lost in the sleep, rebinding the driver`, `hci_bcm4377 0000:01:00.1: transport needs hardware
+    reset on next open`, and `pci 0000:01:00.1: reprobe after command timeout deferred`). `sdhci_gl9755`
+    also lacked vendor-register restore after power loss.
+  - **Already fixed between `1.16` (`07ab25e0`) and `2.1`/`2.3` (`42169a04`), verified in source diffs
+    and live boots `-15`, `-12`, `-11`:**
+    - `drivers/pci/controller/pcie-apple.c`: `t6041_hw` with `.s2r_noirq = true`, stateless
+      `apple_pcie_link_pwren()` device link to the SMC PWREN GPIO provider, `IRQF_NO_SUSPEND` on port
+      IRQs, phased noirq bring-up `apple_pcie_hib_ports_up_noirq()` / `apple_pcie_hib_ports_phased()`
+      with PCIe r5.0 100 ms settle before child functions resume, and `apple_pcie_hib_no_l1_2()` to
+      keep L1.2 off on retrained links.
+    - `drivers/mmc/host/sdhci-pci-gli.c`: `gl9755_resume()` restoring `gl9755_hw_setting()` and
+      `gl9755_vendor_init()` before `sdhci_pci_gli_resume()`.
+    - `drivers/bluetooth/hci_bcm4377.c`: `power_lost` + `bcm4377_power_lost_work()` asynchronously
+      rebooting BCM4388 BT firmware after wake without a redundant FLR or timeout reprobe.
+    - **Live J616c result on boots `-15` (`2.1`), `-12` (`2.2`), `-11` (`2.3`):** `0` PCIe/SDHCI/BT
+      resume errors; both links report `S2R: /pcie@1cb0000000/pci@{0,1},0 link back before its
+      functions resume` and `S2R: L1.2 off on the link set up again`; `hci_bcm4377` completes hardware
+      reset recovery in ~320 ms and logs `Bluetooth: hci0: firmware booted again after the sleep`;
+      `brcmfmac` reloads BCM4388/6 firmware cleanly.
+  - **Additional `3.1` (`db6da7821954`) hardening verified in source and staged binaries (`System.map`,
+    `t6041-sleep.o`, `hci_bcm4377.ko`, `sdhci-pci.ko`):** `t6041-sleep.c` adds `t6041_gp_ports_stop()`
+    (entering L2 and asserting PERST# cleanly before GP PCIe power-off, matching `sleep-t6040.h`),
+    `brcmfmac/pcie.c` adds `brcmf_pcie_intr_quiesce()` (`irq_ready` ordering fix), and
+    `hci_bcm4377.c` adds `bcm4377_fixup_codecs_v2()` for BCM4388. No new kernel patch is needed in
+    OMS-65; remaining OMS-57 hardware checks on `3.1` are 2 back-to-back deep sleeps in one boot and
+    an SD card mount/read before and after wake. Track open upstream `hci_bcm4377` PRs
+    `aurora-silicon/linux#3763` and `#3923` (boot-ROM check / nonzero-bootstage FLR after sleep) for
+    multi-cycle edge cases.
+- **3. Kernel cmdline remnant (`log_buf_len=16M`):**
+  - **Exact source:** live `/proc/cmdline` ends with `log_buf_len=16M`. Read-only diffs of
+    `/etc/default/grub.oms53-bak` vs `/etc/default/grub` and `/etc/default/limine.oms53-bak` vs
+    `/etc/default/limine` confirm `log_buf_len=16M` is the sole difference — left behind from the
+    OMS-53 bisect (9.94) in `GRUB_CMDLINE_LINUX_DEFAULT`, then propagated into `/etc/default/limine`
+    (`KERNEL_CMDLINE[default]`) by `/etc/boot/hooks/pre.d/20-omarchy-mac-cmdline`
+    (`/usr/bin/omarchy-mac-limine-cmdline`) on every UKI rebuild. Confirmed absent from
+    `tools/derive-j616c-image` and `patches/j616c-installer.patch` (fresh installs are unaffected;
+    host-only cleanup on this Mac).
+  - **Host cleanup (needs Allan's approval; fold into OMS-57's `3.1` install reboot):**
+    ```bash
+    # Read-only check (expect only +log_buf_len=16M on GRUB_CMDLINE_LINUX_DEFAULT):
+    diff -u /etc/default/grub.oms53-bak /etc/default/grub
+    # Backup, restore, regenerate Limine + UKI (undo: sudo cp /etc/default/grub.pre-oms65-bak /etc/default/grub && sudo omarchy-mac-limine-cmdline && sudo limine-mkinitcpio):
+    sudo cp -a /etc/default/grub /etc/default/grub.pre-oms65-bak &&
+      sudo cp /etc/default/grub.oms53-bak /etc/default/grub &&
+      sudo omarchy-mac-limine-cmdline &&
+      sudo limine-mkinitcpio &&
+      { grep -c log_buf_len /etc/default/grub /etc/default/limine || true; }
+    ```
+    Expected final output: `0` for both files (and after reboot, `bash tools/wake-edac-pcie-check.sh`
+    reports `cmdline_debug_flags: none`).
+  - **Non-cmdline `modprobe.d` note:** live boots also log two unrelated package-owned module
+    parameter warnings (`appledrm: unknown parameter 'show_notch' ignored` from
+    `/usr/lib/modprobe.d/asahi-notch.conf` owned by `omarchy-mac 0.2.12-1`, and `apple_sep: unknown
+    parameter 'xart_writes' / 'provision_keybag' ignored` from `/etc/modprobe.d/omarchy-mac-touchid.conf`);
+    these are outside `/proc/cmdline` and owned by `omarchy-mac` packaging.
+- **Check helper and host tests:** added read-only `tools/wake-edac-pcie-check.sh` and 55 host tests
+  in `tools/tests/wake-edac-pcie-check-test.sh` (covering suspend/wake/refused cycle accounting,
+  `apple_soc_edac` UE/hardware-error deduplication and source grouping, `3.1` wake-latched
+  suppression, `pcie-apple`/`sdhci-pci`/`hci_bcm4377`/`brcmfmac` resume errors and healthy noirq
+  recovery markers, debug cmdline flag detection without leaking `rd.luks.name` UUIDs, >256 KiB logs
+  without SIGPIPE, `dmesg` fallback, and exit-2 error paths). Live on the J616c:
+  - `bash tools/wake-edac-pcie-check.sh` (current boot `0`): exits `1` on `cmdline_debug_flags:
+    log_buf_len=16M` (`edac_errors: total=0`, `pcie_resume_errors: total=0`).
+  - `bash tools/wake-edac-pcie-check.sh --boot -11 --skip-cmdline --require-wake` (`2.3` deep wake):
+    exits `1` reporting `edac_errors: total=9 boot=0 wake=9 masked=1 sources=event-log source 9(x9)`,
+    `pcie_resume_errors: total=0`, and `pcie_wake_recovery: noirq_links_back=2 l1_2_off=2
+    bt_reset_ok=1 bt_fw_rebooted=1`.
+  - `bash tools/wake-edac-pcie-check.sh --boot -20 --skip-cmdline` (`1.13` pre-`s2r_noirq` deep wake):
+    exits `1` catching both `event-log source 9(x9)` and all 6 PCIe/SDHCI/BT resume errors
+    (`brcmfmac:d0-inaccessible`, `sdhci-pci:d0-inaccessible`, `hci_bcm4377:d0-inaccessible`,
+    `bluetooth:power-lost-rebind`, `hci_bcm4377:reset-needed`, `pci:reprobe-deferred`).
+  - `bash tools/wake-edac-pcie-check.sh --boot -14 --skip-cmdline --require-wake` (refused deep sleep):
+    exits `1` reporting `refused=1 completed_wakes=0`.
 
+### 9.106 Early DRM `XR24` fbdev warnings on fw27 & `gpu0..3-thermal` `sustainable-power` fix (OMS-69, 2026-12-03)
+
+Read-only inspection of live J616c (`7.3.0-1-2.3-ARCH`, macOS 27.2 `26B123` stub) kernel logs
+(`journalctl -k -b 0` and `-b -1`), `/sys/class/thermal/thermal_zone*`, `/sys/class/hwmon/hwmon0`
+(`macsmc_hwmon`), `/sys/class/graphics/fb0`, `modetest -M apple -p`, and source/binary audit of
+staged `linux-aurora 7.3.0.aurora1-3.1` (`aurora-silicon/linux` `db6da7821954`) resolved both
+boot-time kernel warnings:
+
+- **1. Early DRM `XR24` fbdev probe warnings on DCP firmware 27 — diagnosed (cosmetic; fbdev succeeds as `AR24`; upstream core-DRM design decision, no kernel patch):**
+  - **Live evidence (boots `0` and `-1`, `7.3.0-1-2.3-ARCH`; unchanged in staged `3.1` `appledrm.ko`):**
+    immediately after `[drm] Initialized apple 1.0.0 for display-subsystem on minor 2`, the kernel
+    logs five `apple-drm display-subsystem: [drm] format XR24 little-endian (0x34325258) not
+    supported` warnings (one per CRTC/primary plane: internal DCP + four `dcpext`) followed by
+    `apple-drm display-subsystem: [drm] No compatible format found`, and then immediately registers
+    `apple-drm display-subsystem: [drm] fb0: appledrmfb frame buffer device`. Live
+    `/sys/class/graphics/fb0` is healthy (`name=appledrmfb`, `bits_per_pixel=32`,
+    `modes=U:3456x2160p-0`, `virtual_size=3456,2160`, `stride=13824`), and Plymouth + fbcon run
+    cleanly. `modetest -M apple -p` confirms all five primary planes (IDs `35`, `54`, `74`, `87`,
+    `100`) and all five overlay planes advertise the exact same 11 alpha/YUV formats (`AB4H AR30
+    AR24 AB24 NV12 NV16 NV24 P010 P210 P030 P230` — no `XR24`/`XB24`/`XR30`) and blend modes
+    `Pre-multiplied=0 Coverage=1` (no `None`).
+  - **Source-code root cause (two interacting layers in `db6da7821954`):**
+    1. **Intentional `XR24` omission in `appledrm`:** `apple_drm_setup_dcp()`
+       (`drivers/gpu/drm/apple/apple_drv.c:1891-1914`) sets `xrgb_is_alpha = true` for
+       `apple,t6041-dcp`, `apple,t6041-dcpext`, and `apple,t8142-dcp` under `DCP_FIRMWARE_V_27_0`
+       (alongside `DCP_IOMFB_METHODS_H17G`), so `apple_plane_init()`
+       (`drivers/gpu/drm/apple/plane.c:845-853`) exposes `dcp_overlay_formats` on primary planes.
+       DCP firmware 27 ignores `iomfb_enqueue_opaque_x()` (`drivers/gpu/drm/apple/iomfb.c:439-441`)
+       and blends the fourth byte of an `XRGB8888` surface as straight alpha (`X = 0` stays black;
+       on AGX, `B8G8R8X8` leaves PBE Swizzle A at channel 0, storing `X = R` and turning `R = 0`
+       blues/cyans black, as also measured in `aurora-silicon/linux#1873`). Re-advertising `XR24`
+       in `appledrm` without a firmware-27 opaque-X control would regress rendering.
+    2. **Core DRM integer `color_mode` probe in `drm_fb_helper`:** `apple_drm_bind()`
+       (`apple_drv.c:2698`) calls `drm_client_setup_with_fourcc(&apple->drm, DRM_FORMAT_XRGB8888)`.
+       Even if `apple_drv.c` passed `DRM_FORMAT_ARGB8888`, `drm_fbdev_client_setup()`
+       (`drivers/gpu/drm/clients/drm_fbdev_client.c:140-168`, `/* TODO: Use format info throughout
+       DRM */`) collapses any 32-bpp format into `color_mode = 32`, and
+       `drm_driver_color_mode_format(dev, 32)` (`drivers/gpu/drm/drm_fourcc.c:158-168`)
+       unconditionally maps `32` to `drm_driver_legacy_fb_format(dev, 32, 24)` (`XR24`); no
+       `color_mode` value ever maps to `DRM_FORMAT_ARGB8888`. `__drm_fb_helper_find_sizes()`
+       (`drivers/gpu/drm/drm_fb_helper.c:1355-1439`) probes `XR24` against each of the 5 CRTCs'
+       primary planes (emitting the 5 `format XR24 ... not supported` warnings + `No compatible
+       format found`), falls back to `(bpp=32, depth=24)`, and then calls
+       `apple_drm_fbdev_probe()` (`apple_drv.c:374-396`, from merged
+       `aurora-silicon/linux#1364`, verified in staged `3.1` `appledrm.ko` at `0x2af8..0x2b0c`),
+       which immediately overrides `sizes->surface_bpp = 32; sizes->surface_depth = 32` (`AR24`)
+       so `drm_fbdev_dma_driver_fbdev_probe()` allocates an opaque-alpha `AR24` framebuffer and
+       succeeds. (Verified `drivers/gpu/drm/clients/drm_log.c:185-193` already iterates
+       `plane->format_types[]` and picks `AR24` directly without warning.)
+  - **Why no patch is carried:** silencing the 6 harmless warnings while keeping `xrgb_is_alpha`
+    requires a core Linux DRM change (`drivers/gpu/drm/drm_fb_helper.c` falling back from `XR24` to
+    `AR24` in `drm_fb_helper_find_format()`, or completing DRM's `TODO` to pass `struct
+    drm_format_info` through `drm_fb_helper` instead of integer `preferred_bpp`). That belongs to
+    upstream `dri-devel` / `aurora-silicon/linux` core DRM design rather than an out-of-tree carry.
+- **2. `gpu0-thermal`..`gpu3-thermal` `power_allocator: sustainable_power will be estimated` — fixed in `patches/linux-t6041-gpu-thermal-sustainable-power.patch`:**
+  - **Live evidence (boots `0` and `-1`, `7.3.0-1-2.3-ARCH`; confirmed still missing in staged `3.1` `t6041-j616c.dtb`):**
+    boot logs four `KERN_WARNING` lines: `thermal thermal_zone18..21: power_allocator:
+    sustainable_power will be estimated`. In `/sys/class/thermal`, `thermal_zone18..21`
+    (`gpu0-thermal`..`gpu3-thermal`, sensors `Tg05`/`Tg1V`/`Tg2Q`/`Tg3q` at `&smc_hwmon` indices
+    `23`/`39`/`46`/`54`, all verified exact against the 55 temperature children of `&smc_hwmon`)
+    run `policy=power_allocator` with `sustainable_power=0`, `k_po=0`, `k_pu=0`, `k_i=1`, `k_d=0`,
+    two passive trips (`90000` mC switch-on, `101000` mC control), a `118000` mC critical trip, and
+    three CPU cooling devices (`cooling_device0..2`: P0 `policy0` CPUs `0,5-8`, E `policy1` CPUs
+    `1-4`, P1 `policy9` CPUs `9-13` on this 14-core J616c). By contrast, `thermal_zone1`
+    (`cpu-die-thermal`) has `sustainable_power=48000`, `k_po=12288`, `k_pu=24576`, `k_i=1228`.
+    (Note: `temp` returning `errno=61` / `-ENODATA` on `gpu0..3-thermal` and all 33 `GPU Tg*`
+    channels of `hwmon0` while idle is intentional via `apple,no-data-below-millicelsius = <10000>`
+    because a power-gated GPU reports ~0 °C.)
+  - **Source-code root cause (`arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi:1032-1270` and
+    `drivers/thermal/gov_power_allocator.c:118-139,208-230,755-764`):**
+    `aurora-silicon/linux#1447` added `gpu0..3-thermal` before T6041 had CPU `opp-microwatt` tables
+    or measured `sustainable-power`, so it omitted `sustainable-power`. Later, `t6041.dtsi` gained
+    CPU `opp-microwatt` and `t6041-j614c-j616c.dtsi` gained J614c-measured `sustainable-power =
+    <48000>` on `cpu-die-thermal` (lines 179–196: 48–51 W sustained all-core FMA load on the
+    smaller 14-inch J614c chassis, conservative for both J614c and J616c), `2000` on `cpu-e0..e3`,
+    and `24000` on `cpu-p00..p15`, but `gpu0..3-thermal` were never updated. Without
+    `sustainable-power`, `power_allocator_bind()` logs the four warnings and leaves `k_po=0,
+    k_pu=0, k_i=1`, and once any GPU sensor reaches `90 °C`, `estimate_sustainable_power()` sums
+    the *minimum-OPP* power of the three CPU clusters (`cpufreq_state2power()` at `instance->upper`:
+    `5*513 + 4*81 + 5*561 = 5694 mW` on the 14-core J616c, `6*513 + 4*81 + 6*561 = 6768 mW` on a
+    16-core T6041) — collapsing the CPU power budget to ~5.7–6.8 W instead of 48 W (the same
+    failure mode that blocked `aurora-silicon/linux#2356`). Sibling `t6040-gpu-thermal.dtsi` sets
+    `sustainable-power = <51300>` on all seven `gpu0..6-thermal` zones, matching its
+    `cpu-die-thermal`.
+  - **Patch and verification (`patches/linux-t6041-gpu-thermal-sustainable-power.patch`):**
+    `git format-patch` against `aurora-silicon/linux` `db6da7821954` adding `sustainable-power =
+    <48000>;` to `gpu0-thermal`..`gpu3-thermal` in `arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi`
+    (with human-only `Signed-off-by: Allan Clempe <allan.clempe@gmail.com>`). With `48000` mW and
+    `101000 - 90000 = 11000 mC`, `estimate_pid_constants()` initializes `k_po = (48000 << 10) /
+    11000 = 4468`, `k_pu = (96000 << 10) / 11000 = 8936`, `k_i = 893`, `k_d = 0` at bind.
+    Verified:
+    - `git apply --check` and `git am` pass cleanly on pristine `db6da7821954`.
+    - `scripts/checkpatch.pl --strict --no-tree`: 0 errors, 0 warnings, 0 checks (36 lines).
+    - `cpp` + `dtc` builds of both `t6041-j616c.dtb` and `t6041-j614c.dtb` succeed with zero new
+      warnings; `diff -u` of decompiled DTBs (`dtc -I dtb -O dts -s`) confirms the sole change in
+      both DTBs is `+sustainable-power = <0xbb80>;` (`48000`) on `gpu0-thermal`..`gpu3-thermal`.
+  - **Upstream PR plan:** open a single-commit DT PR on `aurora-silicon/linux` (`fix/` branch
+    against `main`) with `patches/linux-t6041-gpu-thermal-sustainable-power.patch` once boot-tested
+    on J616c (verifying 0 `sustainable_power will be estimated` warnings and `sustainable_power=48000`,
+    `k_po=4468`, `k_pu=8936`, `k_i=893` on `thermal_zone18..21`). Keep `tools/derive-j616c-image`
+    untouched here (kernel pin promotion belongs to OMS-51).
+- **Check helper and host tests:** added read-only `tools/early-drm-thermal-check.sh` and 64 host
+  tests in `tools/tests/early-drm-thermal-check-test.sh` (covering clean patched boot, fw27 `XR24`
+  strict failure vs `--allow-xr24-fbdev-warn`, non-masking of missing `appledrmfb` / non-`XR24` /
+  fbdev setup failure / DCP format warnings, unpatched J616c log+sysfs cross-annotation,
+  `power_allocator` and `thermal_of` log errors, missing cdevs, `step_wise` exemption, numeric zone
+  sorting, gated `ENODATA` temp tolerance vs `EIO` temp error, >300 KiB logs without SIGPIPE,
+  `dmesg` fallback, exit-2 error paths, and `git apply --check` of the DT patch). Live on J616c:
+  - `bash tools/early-drm-thermal-check.sh` (boot `0`): exits `1`, reporting `xr24=5`,
+    `drm_no_compat_format: 1`, `drm_fbdev_registered: 1`, `thermal_sustainable_est_warns: total=4`
+    (`thermal_zone18(gpu0-thermal)..thermal_zone21(gpu3-thermal)`), `cpu_die_sustainable_power_mw:
+    48000`, `zero_sustainable=4`, `uninit_pid=4`, `gated_temp=4`, `temp_errors=0`.
+  - `bash tools/early-drm-thermal-check.sh --boot -1 --skip-thermal`: exits `1`, reporting the same
+    `xr24=5`, `no_compat_format=1`, `drm_fbdev_registered=1`, and 4 `sustainable_power` warnings.
+
+### 9.110 `systemd-growfs` LUKS2 `crypt_resize()` `EPERM` on every boot: root cause and `omarchy-mac-boot` fix (OMS-68, 2026-12-03)
+
+- **Observed live on the J616c (`systemd 262.2-1`, `cryptsetup 2.8.9-1`, `omarchy-mac-boot 20261129-3`):**
+  - Across **all 22 retained boots** (`-21` through `0`: 17 boots at `119.9G` before manual partition
+    expansion on boot `-5`, and 5 boots at `247.9G` afterward), `systemd-growfs-root.service` ran on
+    every boot and logged a `PRIORITY=3` (`LOG_ERR`) error plus a `PRIORITY=4` (`LOG_WARNING`):
+    ```
+    PRIORITY=3 src/growfs/growfs.c:80  resize_crypt_luks_device : crypt_resize() of /dev/nvme0n1p6 failed: Operation not permitted
+    PRIORITY=4 src/growfs/growfs.c:206 run                      : Unable to resize underlying device of "/", proceeding anyway: Operation not permitted
+    PRIORITY=6 src/growfs/growfs.c:227 run                      : Successfully resized "/" to 247.9G bytes.
+    ```
+  - `systemd-growfs-root.service` itself finishes `active (exited)` (`Result=success`,
+    `ExecMainStatus=0`) because `systemd-growfs` treats underlying-device resize failure as
+    non-fatal and proceeds to `BTRFS_IOC_RESIZE` (a no-op once full size), so `systemctl --failed`
+    shows 0 failed units even while `journalctl -p err` records an error on every boot.
+  - On the live J616c, `/dev/nvme0n1p6` is `519933952` sectors (`266206183424` bytes),
+    `/dev/mapper/root` (`dm-0`, `CRYPT-LUKS2`) is `519901184` sectors (`266189406208` bytes —
+    exactly `32768` sectors / `16.0 MiB` smaller, the LUKS2 header offset), and btrfs `Device size`
+    is `266189406208` bytes (`100%` of `dm-0`). Nothing remains to grow.
+  - `/etc/fstab` carries the image-builder root row:
+    `UUID=4f4d5801-524f-4f54-8000-000000000001  /  btrfs  noatime,compress=zstd:1,x-systemd.growfs,subvol=@  0 0`,
+    which causes `systemd-fstab-generator` to link
+    `/run/systemd/generator/-.mount.wants/systemd-growfs-root.service` on every boot.
+- **Exact root cause (three layers verified directly in upstream C and shell sources):**
+  1. **Where `x-systemd.growfs` originates (`omacom/omarchy-mac-installer`):**
+     `image-builder/bin/build-mac-image` (`seal_images()` lines 1713–1735) packs `root.img` tight to
+     its contents and `write_fstab()` (line 1090; asserted verbatim by `image-builder/bin/mac-image-check`
+     `check_fstab()`, line 445) writes `x-systemd.growfs` on `/` so the compact btrfs image fills
+     the target GPT partition on first boot.
+  2. **Why `omarchy-mac-boot` leaves it behind on encrypted Macs (`omacom/omarchy-mac-pkgs` `05b30d24`, matching installed `omarchy-mac-boot 20261129-3` byte-for-byte):**
+     In the initramfs on boot 1, `omarchy-mac-boot/files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt`
+     shrinks the compact btrfs by 32 MiB, converts only the compact extent to LUKS2 in place, opens
+     `/dev/mapper/root`, and runs `cryptsetup resize --batch-mode --key-file "$BOOT_KEY" ... root`
+     (`omarchy_mac_encrypt_resize_luks()`, line 661) to grow the LUKS2 mapping to the full GPT
+     partition. However, it deliberately left btrfs growth to `x-systemd.growfs` (and left
+     `x-systemd.growfs` in `/etc/fstab` permanently). Likewise, `@factory` is snapshotted at image
+     build time before first-boot encryption, so `omarchy-mac-boot/lib/factory-reset.sh`
+     (`stage_reset_unlock()`) also restores an `/etc/fstab` carrying `x-systemd.growfs` on an
+     encrypted factory reset.
+  3. **Why `crypt_resize()` unconditionally returns `-EPERM` (`systemd 262.2` + `cryptsetup 2.8.9`, unchanged on both upstream `main` branches):**
+     - `systemd/src/growfs/growfs.c` (`resize_crypt_luks_device()`, lines 65–80) creates a fresh
+       `struct crypt_device *cd` via `crypt_init(&cd, "/dev/nvme0n1p6")` + `crypt_load(cd, CRYPT_LUKS, NULL)`
+       and immediately calls `crypt_resize(cd, main_devpath, 0)`. It has no passphrase/token and
+       never calls any keyslot activation, so `cd->key_in_keyring` is always `0`.
+     - `cryptsetup/lib/setup.c` (`crypt_resize()`, lines 3902–3916) queries the active dm-crypt
+       device (`dm_query_device()`), which has `CRYPT_ACTIVATE_KEYRING_KEY` set for every LUKS2
+       device opened on modern kernels (`systemd-cryptsetup` / `cryptsetup open` store the volume
+       key in the kernel keyring as a `logon` key rather than returning raw key hex in dm status).
+       Line 3913 then executes:
+       ```c
+       if ((dmdq.flags & CRYPT_ACTIVATE_KEYRING_KEY) && !crypt_key_in_keyring(cd)) {
+               r = -EPERM;
+               goto out;
+       }
+       ```
+       Because that check runs **before** the `if (new_size == dmdq.size)` no-op check (line 4027),
+       `crypt_resize()` returns `-EPERM` unconditionally on every boot — even when the mapping is
+       already at maximum size — and `systemd-growfs` can never resize a keyring-backed LUKS2
+       container anyway (contrast `cryptsetup/src/cryptsetup.c:action_resize()`, which unlocks a
+       keyslot or token with `CRYPT_ACTIVATE_KEYRING_KEY` before calling `crypt_resize()`, which is
+       why manual `cryptsetup resize root` on boot `-5` prompted for the passphrase).
+- **Engineering decision (fix in `omacom/omarchy-mac-pkgs`, leave `omarchy-mac-installer` and `tools/derive-j616c-image` untouched):**
+  - **Keep `x-systemd.growfs` in the unencrypted disk image (`build-mac-image` / `mac-image-check` / `tools/derive-j616c-image`):**
+    On unencrypted (`encrypt=0`) installs, `devno == main_devno` so `systemd-growfs` skips
+    `resize_crypt_luks_device()` and grows plaintext btrfs cleanly on boot 1 with zero errors.
+    Stripping `x-systemd.growfs` inside `tools/derive-j616c-image` would break `encrypt=0` installs
+    (leaving `/` stuck at the compact image size) and break `encrypt=1` installs running an
+    unpatched `omarchy-mac-boot`. `tools/derive-j616c-image` (including kernel pins and `IgnorePkg`
+    holds for OMS-51) therefore stays untouched.
+  - **Fix all three encrypted-root touchpoints in `omacom/omarchy-mac-pkgs` (`omarchy-mac-boot`):**
+    1. `omarchy-mac-boot/files/usr/lib/omarchy/initcpio/omarchy-mac-encrypt`: in
+       `omarchy_mac_encrypt_finish()` right after `omarchy_mac_encrypt_resize_luks` and
+       `omarchy_mac_encrypt_mount_opened`, run `btrfs filesystem resize max "$ROOT_MNT"`
+       (`omarchy_mac_encrypt_resize_btrfs()`) and strip `x-systemd.growfs` from active `/` rows in
+       `$ROOT_MNT/etc/fstab` (`omarchy_mac_encrypt_drop_growfs()`, using only binaries bundled by
+       `files/usr/lib/initcpio/install/omarchy-mac-encrypt`: `btrfs`, `awk`, `chmod`, `sync`, `mv`,
+       `rm`; preserving spacing/comments/non-root mounts and falling back to `defaults` if it was
+       the only option). Idempotent across `phase=encrypted` retries, gives the chroot UKI/initramfs
+       rebuild full partition free space, and eliminates `crypt_resize()` `EPERM` from boot 1 onward.
+    2. `omarchy-mac-boot/lib/factory-reset.sh`: add `fstab_drop_growfs()` and call it from
+       `stage_reset_unlock()` (encrypted resets only) so a factory reset from the pre-encryption
+       `@factory` snapshot does not re-introduce `x-systemd.growfs` on an already full-size LUKS2
+       root; unencrypted resets leave `x-systemd.growfs` intact.
+    3. `omarchy-mac-boot/bin/omarchy-mac-snapshot-check`: strip `x-systemd.growfs` from `$4` in
+       `fstab_root()` when comparing `$root/etc/fstab` against `$restored/etc/fstab`. `x-systemd.growfs`
+       is a userspace systemd generator flag, not a kernel/Limine mount option; ignoring it prevents
+       already-installed Macs that clean `/etc/fstab` from having pre-cleanup snapper snapshots
+       falsely rejected (`mounts / differently`), while preserving refusal of any real device,
+       fstype, `subvol=`, or option mismatch.
+    4. Update `mac-manual/content/10-boot.md` and `omarchy-mac-boot/test/{mac-encrypt,mac-reset,snapshot-check}-test.sh`
+       per `omacom/omarchy-mac-pkgs`'s `AGENTS.md`.
+- **Upstream patch (`patches/omarchy-mac-boot-growfs-luks.patch`), check helper, and tests:**
+  - Plain `git diff` (standard `a/`/`b/` prefixes) against `omacom/omarchy-mac-pkgs` `main`
+    `05b30d24712bd075574d02b4772c684d75b2e461`; documented in `patches/README.md`.
+  - Verified cleanly on pristine `05b30d24`: `.github/scripts/check-scope`,
+    `.github/scripts/check-architecture-gates`, `bash -n`, `mac-encrypt-test.sh`,
+    `mac-encrypt-recovery-test.sh`, `mac-reset-test.sh`, `snapshot-check-test.sh`,
+    `mac-limine-cmdline-test.sh`, and `mac-first-boot-test.sh` all pass with exit `0`.
+  - Verified the three runtime hunks apply cleanly to temporary copies of installed
+    `omarchy-mac-boot 20261129-3` and execute all behaviors cleanly in isolated temp dirs.
+  - Added read-only `tools/growfs-luks-check.sh` and 90 host unit tests in
+    `tools/tests/growfs-luks-check-test.sh` (patch format/apply, patched upstream script execution,
+    healthy/broken/unencrypted/mapper/stale-log/failed-unit/bullet-systemctl/no-root/non-root
+    replays, >350 KiB journal streaming without SIGPIPE, decoy UUID/sshfs/keyfile/hostname
+    zero-leakage assertions, and exit-2 error paths).
+  - Live on the J616c (`2026-12-03`):
+    - `bash tools/growfs-luks-check.sh`: exits `1` (2 issues: `x-systemd.growfs` on LUKS-backed `/`,
+      and `crypt_resize_eperm=1` on `/dev/nvme0n1p6`), reporting `dm_type=CRYPT-LUKS2`,
+      `dm_sectors=519901184`, `slave_sectors=519933952`, `header=16.0MiB`,
+      `root_service=loaded/active/exited/success`, `last_resized=247.9G`, and zero private
+      UUID/mount leakage.
+- **Host remediation & undo for Allan (OMS-57 — not run here):**
+  - Note on snapshots: until `omarchy-mac-boot` ships the `omarchy-mac-snapshot-check` `fstab_root()`
+    update from `patches/omarchy-mac-boot-growfs-luks.patch`, `omarchy-mac-snapshot-check` compares
+    raw `$4` of `/etc/fstab` on restore, so restoring a snapper snapshot taken *before* this edit
+    would report `mounts / differently` (snapshots taken after the edit restore cleanly, and
+    restoring `/etc/fstab.oms68-bak` puts exact pre-edit parity back if ever needed).
+  - Read-only pre-check, backup, atomic removal of `x-systemd.growfs` from `/` only, `findmnt --verify`
+    before and after replacement, and `systemctl daemon-reload`:
+    ```bash
+    # Read-only pre-check (confirm dm-0 and btrfs already fill nvme0n1p6 minus 16 MiB LUKS2 header)
+    bash tools/growfs-luks-check.sh || true
+    findmnt --verify
+    btrfs filesystem usage -b / | grep 'Device size:'
+
+    # Backup /etc/fstab
+    sudo cp -a /etc/fstab /etc/fstab.oms68-bak
+
+    # Stage updated fstab removing ONLY x-systemd.growfs from the active / row
+    tmp=$(mktemp)
+    awk '
+      function replace_field4(line, new_val,    pos, rest, fld, s, l) {
+        pos = 1; rest = line
+        for (fld = 1; fld <= 4; fld++) {
+          if (!match(rest, /[^ \t]+/)) return line
+          s = pos + RSTART - 1; l = RLENGTH
+          if (fld == 4) return substr(line, 1, s - 1) new_val substr(line, s + l)
+          pos = s + l; rest = substr(line, pos)
+        }
+        return line
+      }
+      $1 !~ /^#/ && $2 == "/" {
+        n = split($4, opts, ","); out = ""; removed = 0
+        for (i = 1; i <= n; i++) {
+          if (opts[i] == "x-systemd.growfs") { removed = 1; continue }
+          if (opts[i] != "") out = (out == "" ? opts[i] : out "," opts[i])
+        }
+        if (removed) {
+          if (out == "") out = "defaults"
+          print replace_field4($0, out); next
+        }
+      }
+      { print }
+    ' /etc/fstab >"$tmp"
+
+    # Inspect diff and validate staged fstab BEFORE replacing /etc/fstab
+    diff -u /etc/fstab "$tmp" || true
+    findmnt --verify --tab-file "$tmp"
+
+    # Install atomically (same filesystem, root:root 0644) and reload systemd generators
+    sudo install -o root -g root -m 0644 "$tmp" /etc/.fstab.oms68-new
+    sudo mv -f /etc/.fstab.oms68-new /etc/fstab
+    rm -f "$tmp"
+    sudo findmnt --verify
+    sudo systemctl daemon-reload
+
+    # Verify generator no longer pulls systemd-growfs-root.service
+    ls -la /run/systemd/generator/-.mount.wants/ 2>/dev/null || echo "(no -.mount.wants)"
+    ```
+  - After the next reboot (fresh boot journal with 0 `systemd-growfs` `EPERM` lines), verify:
+    `bash tools/growfs-luks-check.sh --require-luks` exits `0` (`root_growfs=no`,
+    `crypt_resize_eperm=0`, `result: PASS (0 issues)`), and `journalctl -b 0 -t systemd-growfs`
+    prints no entries.
+  - **Undo:**
+    ```bash
+    sudo mv /etc/fstab.oms68-bak /etc/fstab
+    sudo findmnt --verify
+    sudo systemctl daemon-reload
+
+### 9.112 Durable `pam_aurora_touchid.so` re-arm across lock screen and local root login stacks (OMS-40, 2026-12-03)
+
+Task: **OMS-40** (Clocktopus Goal G-20).
+
+- **Live state on the J616c (`omarchy-mac 0.2.12-1`, `aurora-touchid-rearm 20261128-1`, `omarchy-dev 4.6.0.r8775.g35a994f-1`, `pam 1.7.3-1`):**
+  - Since 9.49 (2026-11-21), Omarchy upstream packaged `aurora-touchid-rearm 20261128-1` (`omacom/omarchy-pkgs`, built from `aurora-silicon/aurora-sep-userspace` `068b56677595` `touchid-rearm/`) as a direct dependency of `omarchy-mac 0.2.12-1`, and landed `omarchy-mac/lib/touchid-pam` (`omacom/omarchy-mac-pkgs#168`, `4af2483`).
+  - Two deliberate upstream decisions in `omacom/omarchy-pkgs`'s `aurora-touchid-rearm 20261128-1`:
+    1. `aurora-touchid-boot.service` and `/etc/aurora/touchid.conf` are omitted from the package, settling 9.49's boot-wait warning so Touch ID works from the first login after boot.
+    2. `root-callers-only.patch` (`if (cred.uid != 0) { answer("refused root callers only\n"); return 1; }`) and `SocketMode=0600` (`root:root`) on `/run/aurora-touchid-rearm.sock` restrict the helper to UID `0` callers only, because `/usr/lib/pam.d/aurora-touchid-rearm` verifies via bare `pam_unix.so` without `pam_faillock.so` (`MaxConnections=8`).
+  - Live `/etc/pam.d/` inspection (read-only):
+    - `/usr/lib/security/pam_aurora_touchid.so` is installed (`0755 root:root`), `aurora-touchid-rearm.socket` is active (`srw------- 1 root root /run/aurora-touchid-rearm.sock`), `/etc/omarchy-mac/touchid-on` and `/dev/sep-bio-rearm` exist, and `aurora-touchid-rearm@.service.d/50-omarchy-mac-touchid.conf` gates activation on both.
+    - `/etc/pam.d/sudo` (setuid root) and `/etc/pam.d/polkit-1` (`polkit-agent-helper@.service`, socket-activated as root) already carry `touchid-pam`'s managed block (`# omarchy-mac: a password here re-arms Touch ID; turning Touch ID off removes this` followed by `-auth      optional                    pam_aurora_touchid.so`) straight after `auth include system-auth`, verified working in the journal (`aurora-touchid-rearm[11631]: noted a password authentication of clempe for Touch ID`).
+    - **Gap 1 — Local root logins (`greetd` / `omarchy-login` and console `login`) are unwired:** `/etc/pam.d/omarchy-login` -> `auth include greetd` -> `auth include system-local-login` -> `system-login` -> `system-auth` (`greetd` runs as UID `0`), and `/etc/pam.d/login` -> `auth include system-local-login` (runs as UID `0`), have no `pam_aurora_touchid.so`. Because Touch ID lockouts persist across reboots (`/var/lib/aurora-sep-touchid-lockout.bin`), logging in with a password at the greetd login screen or a VT after a reboot does **not** re-arm Touch ID even though both stacks run as root and are accepted by `aurora-touchid-rearm 20261128-1`.
+    - **Gap 2 — `/etc/pam.d/omarchy-lock-password` lacks `pam_aurora_touchid.so`, and `/usr/bin/omarchy-apply-lock` overwrites it whole:** `omarchy-apply-lock` writes `/etc/pam.d/omarchy-lock-password` via `tee` without `-auth optional pam_aurora_touchid.so`, wiping any manual line on fingerprint setup/removal or upgrades. In addition, `quickshell` (`omarchy-shell`) runs `PamContext { config: "omarchy-lock-password" }` in-process as UID `1000` (unprivileged; even `/run/faillock` is `drwxr-xr-x root:root`), so against Omarchy's root-only `0600` socket `pam_aurora_touchid.so` gets `EACCES` and returns `PAM_IGNORE` silently with zero impact on unlock. End-to-end lock-screen re-arm works immediately on upstream `aurora-silicon/aurora-sep-userspace` (`0666` socket, as in 9.49) and will work on Omarchy's package once lock-screen PAM delegates to a privileged helper (like `polkit-agent-helper@.service`) or `aurora-touchid-rearm` permits same-UID callers behind `pam_faillock`.
+- **Linux-PAM control-flag, jump-offset, and security analysis (empirically verified on `libpam 1.7.3`):**
+  - `pam_aurora_touchid.c` reads `PAM_USER`, `PAM_AUTHTOK`, `PAM_SERVICE`, and `PAM_RHOST`, does nothing when `PAM_AUTHTOK` is unset (so `pam_fprintd.so` and `greetd` autologin skip without opening the socket), never prompts, and always returns `PAM_IGNORE`. `aurora-touchid-rearm.c` re-verifies the password via `/usr/lib/pam.d/aurora-touchid-rearm` (`pam_unix.so`) before issuing `SEP_BIO_REARM` on `/dev/sep-bio-rearm`.
+  - **Why `omarchy-lock-password` places `-auth optional pam_aurora_touchid.so` after `auth required pam_faillock.so authsucc`:**
+    - `omarchy-lock-password` mirrors Arch's `system-auth` jump table: `-auth [success=2 default=ignore] pam_systemd_home.so` skips 2 lines to `pam_permit.so`, and `auth [success=1 default=bad] pam_unix.so` skips 1 line (`auth [default=die] pam_faillock.so authfail`) to `pam_permit.so`. Inserting `pam_aurora_touchid.so` directly after `pam_unix.so` shifts both jumps onto `pam_faillock.so authfail [default=die]` and locks out valid passwords.
+    - Placing `-auth optional pam_aurora_touchid.so` after `auth required pam_faillock.so authsucc` (last `auth` line) keeps both jumps intact, aborts wrong passwords at `[default=die]` before `pam_aurora_touchid.so` is ever called, never alters stack results (`PAM_IGNORE`), and silently skips missing modules on non-Apple systems (leading `-`).
+  - **Why per-service wiring (`sudo`, `polkit-1`, `greetd`, `login`) is strictly safer than editing `/etc/pam.d/system-auth`:**
+    1. `sshd` and `remote` include `system-remote-login` -> `system-login` -> `system-auth`; wiring `system-auth` would let remote SSH passwords re-arm physical Touch ID.
+    2. `sudo` and `polkit-1` already carry `touchid-pam`'s block after `auth include system-auth`; wiring `system-auth` too would invoke `pam_aurora_touchid.so` twice per auth.
+    3. Per-service checks withdraw `pam_aurora_touchid.so` whenever an administrator appends a trailing second factor (e.g. `pam_u2f.so`) after `include`, whereas putting it inside `system-auth` would re-arm Touch ID before a trailing factor runs.
+  - **Real `libpam 1.7.3` test harness proof** (`aurora-sep-userspace/touchid-rearm/tests/pam-stack-check` + `pam_aurora_touchid.so` + `aurora-touchid-rearm-test`, all 46 upstream tests + 6 custom stack cases passing):
+    - `omarchy-lock-password` stack: right password -> `PAM_SUCCESS`, `rearmed`, `connections=1`; wrong password -> `PAM_AUTH_ERR`, `locked`, `connections=0`; missing `.so` with leading `-` -> right `PAM_SUCCESS`, wrong `PAM_AUTH_ERR`; misplaced between `pam_unix [success=1]` and `authfail [default=die]` -> right password fails auth!
+    - `omarchy-login` -> `greetd` -> `system-local-login` -> `system-login` -> `system-auth` chain: right password -> `PAM_SUCCESS`, `rearmed`, `connections=1`; wrong password -> `PAM_AUTH_ERR`, `locked`, `connections=0` (proving `include` propagates `[default=die]` out of `system-auth`, whereas `substack` leaks wrong passwords to `pam_aurora_touchid` with `connections=1`).
+- **Upstream patches, check helper, and verification:**
+  1. **Lock-screen `omarchy-apply-lock` wiring (`omacom/omarchy`):** already proposed and closed without merge upstream in [omacom/omarchy#20367](https://github.com/omacom/omarchy/pull/20367) (`Re-arm Apple Touch ID on lock-screen password unlock`, closed 2026-11-27) because `omacom/omarchy-pkgs` intentionally keeps `/run/aurora-touchid-rearm.sock` root-only (`0600`), so unprivileged Quickshell lock-screen PAM cannot reach the helper without a privileged lock PAM helper. No duplicate `omacom/omarchy` patch is carried here.
+  2. `patches/omarchy-mac-pkgs-touchid-rearm-pam.patch` against `omacom/omarchy-mac-pkgs` `main` `05b30d24712bd075574d02b4772c684d75b2e461`:
+     - Extends `omarchy-mac/lib/touchid-pam` to manage `greetd` and `login` (after their single trailing `auth include system-local-login`) alongside `sudo` and `polkit-1` (`auth include system-auth`), verifies `omarchy-login` and `greetd-greeter` wrappers stay clean before keeping `greetd`'s block, updates `omarchy-mac-touchid-pam.service`, `omarchy-mac/README.md`, and `mac-manual/content/04-security.md`, and adds unit + integration coverage in `omarchy-mac/test/touchid-pam-test.sh` and `test/integration/touchid-pam-test.sh`.
+     - Verified on pristine `05b30d24`: `git apply --check`, `.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`, `bash -n`, full `omarchy-mac/test/all`, and `test/integration/touchid-pam-test.sh` all pass with exit `0`.
+  3. Added read-only `tools/touchid-rearm-check.sh` and 85 host unit tests in `tools/tests/touchid-rearm-check-test.sh`.
+     - Live on the J616c (`2026-12-03`): `bash tools/touchid-rearm-check.sh` exits `1` (4 issues: `pam[greetd]`, `pam[login]`, `pam[omarchy-lock-password]` missing `pam_aurora_touchid.so`, and `apply_lock_durability` non-durable; confirms `module: PASS`, `pam[sudo]: PASS`, `pam[polkit-1]: PASS`, `socket: INFO (mode=600 owner_uid=0 scope=root-only touchid_on=present)`, and emits `lock_socket_note`).
+- **Host remediation & undo for Allan (OMS-57 — not run here):**
+  - Read-only pre-check, backups, and wiring `/etc/pam.d/{greetd,login}` with `touchid-pam`'s exact managed block (adopted automatically once `omarchy-mac` ships `patches/omarchy-mac-pkgs-touchid-rearm-pam.patch`, and effective immediately for graphical `greetd`/`omarchy-login` and VT `login` password re-arm on `aurora-touchid-rearm 20261128-1`) plus optionally adding `-auth optional pam_aurora_touchid.so` to `/etc/pam.d/omarchy-lock-password`:
+    ```bash
+    # Read-only pre-check
+    bash tools/touchid-rearm-check.sh || true
+    cat /etc/pam.d/greetd
+    cat /etc/pam.d/login
+    cat /etc/pam.d/omarchy-lock-password
+
+    # Backups
+    sudo cp -a /etc/pam.d/greetd /etc/pam.d/greetd.oms40-bak
+    sudo cp -a /etc/pam.d/login /etc/pam.d/login.oms40-bak
+    sudo cp -a /etc/pam.d/omarchy-lock-password /etc/pam.d/omarchy-lock-password.oms40-bak
+
+    # 1. Wire greetd and login straight after 'auth include system-local-login'
+    #    using omarchy-mac's exact managed marker/module lines
+    for svc in greetd login; do
+      awk '
+        { print }
+        tolower($0) ~ /^[[:space:]]*auth[[:space:]]+include[[:space:]]+system-local-login[[:space:]]*$/ {
+          print "# omarchy-mac: a password here re-arms Touch ID; turning Touch ID off removes this"
+          print "-auth      optional                    pam_aurora_touchid.so"
+        }
+      ' "/etc/pam.d/$svc.oms40-bak" | sudo tee "/etc/pam.d/.$svc.oms40-new" >/dev/null
+      sudo chown --reference="/etc/pam.d/$svc" "/etc/pam.d/.$svc.oms40-new"
+      sudo chmod --reference="/etc/pam.d/$svc" "/etc/pam.d/.$svc.oms40-new"
+      sudo mv -fT "/etc/pam.d/.$svc.oms40-new" "/etc/pam.d/$svc"
+    done
+
+    # 2. Wire omarchy-lock-password straight after 'auth required pam_faillock.so authsucc'
+    awk '
+      { print }
+      tolower($0) ~ /^[[:space:]]*auth[[:space:]]+required[[:space:]]+pam_faillock\.so[[:space:]]+authsucc[[:space:]]*$/ {
+        print "-auth      optional                    pam_aurora_touchid.so"
+      }
+    ' /etc/pam.d/omarchy-lock-password.oms40-bak | sudo tee /etc/pam.d/.omarchy-lock-password.oms40-new >/dev/null
+    sudo chown --reference=/etc/pam.d/omarchy-lock-password /etc/pam.d/.omarchy-lock-password.oms40-new
+    sudo chmod --reference=/etc/pam.d/omarchy-lock-password /etc/pam.d/.omarchy-lock-password.oms40-new
+    sudo mv -fT /etc/pam.d/.omarchy-lock-password.oms40-new /etc/pam.d/omarchy-lock-password
+
+    # 3. Verify PAM stacks (apply_lock_durability remains FAIL unless omarchy-apply-lock also emits it)
+    bash tools/touchid-rearm-check.sh --require-login-stacks || true
+    ```
+  - Note: keep a root or `sudo` session open in a terminal while verifying PAM edits, and test `greetd` / VT `login` password re-arm after a 5-miss Touch ID lockout (`journalctl -t aurora-touchid-rearm`).
+  - **Undo:**
+    ```bash
+    sudo mv -f /etc/pam.d/greetd.oms40-bak /etc/pam.d/greetd
+    sudo mv -f /etc/pam.d/login.oms40-bak /etc/pam.d/login
+    sudo mv -f /etc/pam.d/omarchy-lock-password.oms40-bak /etc/pam.d/omarchy-lock-password
+    ```
+### 9.114 Hardware H.264 encode benchmark omits `-pix_fmt nv12` in `omarchy-m-test` (2026-12-03)
+
+Task: **OMS-63** (Clocktopus Goal G-20).
+
+- **Baseline failure on J616c (`linux-aurora 7.3.0.aurora1-2.3`, `ffmpeg 2:9.1-2`, `omarchy-m-test 0.2.0`):**
+  - In `lab-before-system.json` (`lab test --unattended --dry-run`), `benchmark.h264-encode` failed despite `apple-ave` probing cleanly:
+    - `status`: `fail`, `classification.outcome`: `not-in-asahi` (`feature: video-encoder`).
+    - `evidence`: `["encoder device: apple-ave", "hardware encode failed (Conversion failed!)"]`.
+  - Reproducing `omarchy_m_test/engines.py`'s exact `ENCODE_ARGV` (`ffmpeg -nostdin -hide_banner -benchmark -f lavfi -i testsrc2=size=1920x1080:rate=30 -t 5 -c:v h264_v4l2m2m -f null -`) live on `/dev/video12` fails immediately with exit `234` (`(-EINVAL) & 0xff`):
+    - `testsrc2` produces `yuv420p` frames (`Stream #0:0: Video: wrapped_avframe, yuv420p, 1920x1080`).
+    - FFmpeg's `h264_v4l2m2m` opens `/dev/video12` (`driver 'apple-ave' on card 'Apple AVE video encoder' in mplane mode`), requests `output=NV12/yuv420p capture=H264/none`, logs `Encoder requires nv12 pixel format.`, and aborts with `Invalid argument` -> `Conversion failed!` (exit `234`). Because `engines.py`'s `_last_line(done.stderr)` captures only the final stderr line, the report showed only `Conversion failed!`.
+- **Kernel driver pixel-format audit (`drivers/media/platform/apple/ave/ave-v4l2.c` and live `/dev/video12`):**
+  - Live sysfs and `v4l2-ctl -d /dev/video12`:
+    - `/sys/class/video4linux/video12/name = apple-ave`, `/sys/devices/platform/283100000.video-codec`, `DRIVER=apple-ave`, `OF_FULLNAME=/video-codec@283100000`, `OF_COMPATIBLE_0=apple,t6041-ave`.
+    - `VIDIOC_ENUM_FMT` OUTPUT_MPLANE: `NV12` (`Y/UV 4:2:0`), `P010` (`10-bit Y/UV 4:2:0`).
+    - `VIDIOC_ENUM_FMT` CAPTURE_MPLANE: `H264`, `HEVC`.
+  - In `drivers/media/platform/apple/ave/ave-v4l2.c`:
+    - `ave_coded_fmts[] = { V4L2_PIX_FMT_H264, V4L2_PIX_FMT_HEVC }`, `ave_raw_fmts[] = { V4L2_PIX_FMT_NV12, V4L2_PIX_FMT_P010 }`.
+    - `ave_raw_fmt_ok()` (lines 95–101) accepts `V4L2_PIX_FMT_NV12` for both H.264 and HEVC, and `V4L2_PIX_FMT_P010` only for HEVC Main 10 when `ave_main10_supported(ave)` holds (H.264 has no 10-bit profile in `apple-ave`). Neither `V4L2_PIX_FMT_YUV420` (`yuv420p`) nor 2-buffer `V4L2_PIX_FMT_NV12M` is accepted (`ave_fill_raw()` uses `num_planes = 1` contiguous Y + interleaved CbCr with 64-byte stride alignment).
+    - When a client requests an unsupported raw format on `VIDIOC_TRY_FMT` / `VIDIOC_S_FMT`, `ave_fill_raw()` (lines 127–128) coerces `f->pixelformat = V4L2_PIX_FMT_NV12`. Because FFmpeg's generic `v4l2_m2m_enc` wrapper does not restrict its static pixel-format list to `nv12`, FFmpeg passes `testsrc2`'s `yuv420p` directly to `v4l2_m2m_enc` without auto-inserting `format=nv12`, then rejects the driver's `NV12` response at encoder open.
+    - `ave-mctf-v4l2.c` (`ave_mctf_formats[]`) likewise accepts only `V4L2_PIX_FMT_NV12` and `V4L2_PIX_FMT_APPLE_L8V0`.
+    - Live check of `hevc_v4l2m2m` on `/dev/video12` confirmed the identical failure without `-pix_fmt nv12` (exit `234`, `Encoder requires nv12 pixel format.`) and clean pass with `-pix_fmt nv12` (`150` frames in `0.754 s`, `~199 fps`).
+- **Audit of `omacom/omarchy-maclab` (`main` `d868832dff392154180678f827ac497d38e3ad7f`, v0.2.3, moved from `maralcbr/omarchy-m-testing`):**
+  - Installed `~/.local/share/omarchy-m-test/omarchy_m_test/engines.py` (`0.2.0`) is byte-identical to upstream `cli/omarchy_m_test/engines.py` (`d868832`).
+  - Checked every `ffmpeg` invocation across `omacom/omarchy-maclab`:
+    - `cli/omarchy_m_test/engines.py` (`ENCODE_ARGV`, `benchmark.h264-encode`) is the **only** `v4l2m2m` / hardware video encoder command in the repository. No `hevc_v4l2m2m` or AV1 hardware encode check exists yet.
+    - `cli/omarchy_m_test/benchmarks.py` (`clip_argv`, `benchmark.{h264,hevc}-decode`) software-encodes input clips with `libx264`/`libx265` and explicit `-pix_fmt yuv420p` for VA-API decode.
+    - `cli/omarchy_m_test/video.py` / `testcard/video-card.sh` (`video.{h264,hevc}-on-screen`) software-encodes colour bars (`format=yuv420p`) for `mpv` VA-API decode (both pass on J616c).
+    - `cli/omarchy_m_test/camera.py` (`camera.frames`) reads `nv12` frames from `/dev/video0` (`apple-isp`) to `-f null -` (passes on J616c).
+  - All recorded corpus/golden fixtures (`cli/tests/corpus/*`, `cli/tests/recordings/*`) have `engines` with `"observed": false` (predating this check), so changing `ENCODE_ARGV` breaks zero recordings. `SUITE = 1` stays unchanged: it is shared with `benchmark.ane`, and `hwread.py` (`_ENCODER = re.compile(r"apple-ave|\bave\b")`) only invokes `benchmark.h264-encode` on `apple-ave`, where it could not produce a passing score prior to this fix.
+- **Deliverables & verification:**
+  1. `patches/omarchy-m-test-h264-encode-nv12.patch` against `omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f` (upstream PR target: **`omacom/omarchy-maclab` `main`**):
+     - Adds `"-pix_fmt", "nv12"` to `ENCODE_ARGV` in `cli/omarchy_m_test/engines.py` (right after `"-c:v", "h264_v4l2m2m"`, matching `benchmarks.py:156`'s option order) with a 1-line comment explaining `apple-ave`'s NV12 requirement.
+     - Adds 3 regression tests in `cli/tests/test_engines.py` (`EncodeTest`): asserting `-pix_fmt nv12` appears after `-i` alongside `-c:v h264_v4l2m2m`, validating a realistic `apple-ave` run against the report score schema, and checking exit `234` pixel-format rejection.
+     - Verified on pristine `d868832`: applies cleanly standalone, stacks cleanly in both orders with `patches/omarchy-m-test-display-notch-strip.patch` (OMS-62) and `patches/omarchy-m-test-kbd-backlight-name.patch` (OMS-66), and its `engines.py` hunk applies cleanly to installed `omarchy-m-test 0.2.0`.
+     - Passes `cli/scripts/check_boundary.py` (`host boundary ok (56 files)`), `42/42` `tests.test_engines`, `976/976` full `cli` unit tests standalone (`5` skipped), and `987/987` full `cli` unit tests with all three patches stacked (`5` skipped).
+  2. Live J616c end-to-end verification (read-only on host; temp bitstream written only under `/tmp` and deleted immediately):
+     - Patched `engines.run(ctx)` via `RealHost` on J616c: `benchmark.h264-encode` returned `status: "pass"`, `classification.outcome: "works"`, `evidence: ["encoder device: apple-ave", "150 frames of 1080p H.264 in 0.70 s: 213 fps"]`, `score: {"value": 213, "unit": "fps", "tool": "ffmpeg h264_v4l2m2m", "suite": 1}`.
+     - Bitstream verification (`ffmpeg -c:v h264_v4l2m2m -pix_fmt nv12 -f h264` + `ffprobe` + `ffmpeg -v error` decode): `codec_name=h264`, `profile=Main`, `1920x1080`, `nb_read_frames=150` (`675 KiB`), `0` decode errors.
+  3. Added read-only `tools/ave-encode-check.sh` and 48 host unit tests in `tools/tests/ave-encode-check-test.sh`:
+     - Checks `apple-ave` V4L2 device presence and `v4l2-ctl` output/capture formats (`NV12,P010` / `H264,HEVC`), `ffmpeg -h encoder=h264_v4l2m2m`, live `nv12` encode (with optional `--verify-bitstream` `ffprobe` + decode check and `--no-live-encode` dry mode), and `omarchy_m_test/engines.py` `ENCODE_ARGV` for `-pix_fmt nv12`.
+     - Live on J616c (`2026-12-03`): default `bash tools/ave-encode-check.sh` exits `1` (`ave_device: PASS`, `ffmpeg_encoder: PASS`, `nv12_encode: PASS` `30/30` frames `178 fps`, `engines_py: FAIL` on unpatched `~/.local/share/omarchy-m-test/omarchy_m_test/engines.py`); `--hardware-only --verify-bitstream` exits `0` (`h264:Main:1920x1080:30frames:0err`); against the patched `engines.py` with `--verify-bitstream --require-engines-fix --seconds 5` exits `0` (`150/150` frames, `0.710 s`, `211 fps`, `h264:Main:1920x1080:150frames:0err`).
+- **Host trial & undo for Allan (OMS-57 — not run here):**
+  - After `omacom/omarchy-maclab` merges the PR and cuts a release, upgrade `omarchy-m-test` normally; to try locally beforehand without `sudo`:
+    ```bash
+    # Read-only pre-check
+    bash tools/ave-encode-check.sh || true
+
+    # Backup installed engines.py and apply only the engines.py hunk
+    cp -a ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py \
+      ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py.oms63-bak
+    python3 -c '
+    import os
+    p = os.path.expanduser("~/.local/share/omarchy-m-test/omarchy_m_test/engines.py")
+    s = open(p).read()
+    old = "\"-c:v\", \"h264_v4l2m2m\", \"-f\", \"null\", \"-\"]"
+    new = "\"-c:v\", \"h264_v4l2m2m\", \"-pix_fmt\", \"nv12\", \"-f\", \"null\", \"-\"]"
+    assert old in s
+    open(p, "w").write(s.replace(old, new, 1))
+    '
+
+    # Verify with ave-encode-check.sh and omarchy-m-test
+    bash tools/ave-encode-check.sh --verify-bitstream --require-engines-fix --seconds 5
+    ```
+  - Expected output: `bash tools/ave-encode-check.sh --verify-bitstream --require-engines-fix --seconds 5` exits `0` (`result: PASS (0 issues)`), and `benchmark.h264-encode` passes in `omarchy-m-test` / `lab test --unattended --dry-run` (~200+ fps on `apple-ave`).
+  - **Undo:**
+    ```bash
+    mv -f ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py.oms63-bak \
+      ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py
+    ```
+
+### 9.117 OMS-71: MLX Vulkan audit on 32-core J616c — `lab test` `gpu.mlx` venv detection, `gpu_cores: 40` vs 32, FP16 GEMM hardware rate, and GPU memory cap (2026-12-03)
+
+- **Context & baseline (`lab-before-system.json` & `custom-gpu-before.json`, installed `omarchy-mlx 0.7.40-4` / `mlx 0.32.4.dev202611101859+7ec53476`, `omarchy-mlx-vulkan 0.7.40-4`, `vulkan-aurora` / `mesa-aurora 1:26.3.0_devel.20261201.234660.a47a8a6766b-1`, `linux-aurora 7.3.0.aurora1-2.3`):**
+  1. `lab test`'s `gpu.mlx` skipped because `omarchy-mlx` installs `mlx` inside `/usr/lib/omarchy-mlx/venv/bin/python`, not system `python3`.
+  2. `mx.device_info()` reported `gpu_cores: 40` on this binned 32-core M4 Max (`Mac16,5`, `apple,j616c`, `G16C B1`).
+  3. 4096×4096 MLX Vulkan GEMM measured `10.181` TFLOPS FP32 vs `10.861` TFLOPS FP16 (previously flagged as ~42% efficiency against an assumed 25.86 TFLOPS 2× FP16 ceiling).
+  4. `mx.device_info()` reported `total_memory = memory_size = max_recommended_working_set_size = 19814940672` bytes (`18,897 MiB`, `18.454 GiB`) while `/sys/class/drm/card1/device/gpu_mem_limit_pct` is `50` and `MemTotal` is `36,128,016 KiB` (`35,281 MiB`, `34.454 GiB`).
+  - **Bonus finding (ICD override on M4 Max):** `omarchy-mlx 0.7.40-4` hard-depends on `omarchy-mlx-vulkan=0.7.40-4` (`mesa-git-sha: 439dc032d7`, M1/M2 Honeykrisp fork). Running `env -u VK_DRIVER_FILES /usr/bin/mlx-omarchy-info` fails on the J616c with `[omarchy] no Vulkan physical devices found`; MLX runs here because `~/.config/environment.d/omarchy-mlx-vulkan.conf` sets `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/asahi_icd.aarch64.json` (Borealis `git-a47a8a6766`, `icd_source: override`). Upstream `joshuaswarren/omarchy-mlx` `main` (`db7a2c75`, `device.cpp:380`, `init_with_icd_fallback()`) now falls back automatically from a packaged M1/M2 ICD to the system ICD, and `docs/m4-linux.md:27` notes M4 uses the system Borealis driver rather than `omarchy-mlx-vulkan`.
+
+- **Code-verified + live-verified root cause for all four items:**
+  1. **Item 1 — `gpu.mlx` skipped in `omacom/omarchy-maclab` (`d868832dff392154180678f827ac497d38e3ad7f`, v0.2.3, byte-identical to unpacked `lab test 0.2.3` and standalone `omarchy-m-test 0.2.0`):**
+     - `cli/omarchy_m_test/compute.py:_mlx()` (line 189) ran only `["python3", "-I", "-c", MLX_SCRIPT]`. `omarchy-mlx` installs MLX exclusively in `/usr/lib/omarchy-mlx/venv/bin/python` (wrapped by `/usr/bin/mlx-omarchy`). Live check confirmed `/usr/lib/omarchy-mlx/venv/bin/python -I -c` preserves `pyvenv.cfg` site-packages and returns `0.32.4.dev202611101859+7ec53476 Device(gpu, 0) 2097152.0`. `compute.py:PACKAGES` also omitted `"vulkan-aurora"`, `"omarchy-mlx"`, and `"omarchy-mlx-vulkan"`.
+  2. **Item 2 — `gpu_cores: 40` on 32-core J616c (`joshuaswarren/omarchy-mlx` `main` `db7a2c75`, `overlay/mlx/backend/omarchy/device_info.cpp:69,261–276`):**
+     - `device_info.cpp` derives `gpu_cores` purely from static `kChipIdTable` (`{"apple,t6041", "Apple M4 Max", 40}` — the full unbinned die) under the outdated comment `"NOT from Honeykrisp (which does not expose GPU cores)"`.
+     - In reality, **both** the kernel/DT and Borealis already report the exact binned count `32`:
+       - Kernel log: `aurora 28a600000.gpu: GPU firmware: macOS 27.2 (26B123, ...), 32 cores`; DT `/proc/device-tree/gpu@288000000/apple,core-mask` = `0x000000f6fdbf6fdb` (popcount `32`).
+       - Borealis (`aurora-silicon/mesa`, `src/asahi/vulkan/hk_physical_device.c:180–185, 1839`) advertises `VK_AMD_shader_core_properties` and `VK_AMD_shader_core_properties2` with `.activeComputeUnitCount = agx_get_num_cores(dev)` (popcount of kernel `DRM_IOCTL_ASAHI_GET_PARAMS` `core_masks`), verified live via `libvulkan.so.1` on this J616c as **`activeComputeUnitCount = 32`**.
+     - Note: `overlay/mlx/backend/omarchy/qmm_prefill_select.h:48–93` (`apple_gpu_cores(device_name)`) carries a separate hardcoded name table that omits `G16C` (returning `0u`) and hardcodes top-bin counts for `G14C`/`G15*`/`G16S`.
+  3. **Item 3 — FP16 GEMM `10.861`–`11.142` TFLOPS vs FP32 `10.181`–`10.264` TFLOPS (hardware 1× AGX3B rate, NOT 42% of 25.86 TFLOPS; plus a real `bf16 NT` gap on `G16C`):**
+     - `/proc/device-tree/opp-table-gpu` max OPPs on J616c: `opp14 = 1470.0 MHz` (`12.042` TFLOPS at 32 cores × 128 lanes × 2 FLOPs/FMA) and `opp15 = 1578.0 MHz` (`12.927` TFLOPS).
+     - Live Vulkan `libvulkan.so.1` probe on Borealis `a47a8a6766` confirmed `VK_KHR_shader_float16_int8`, `VK_KHR_16bit_storage`, `VK_KHR_cooperative_matrix`, `VK_KHR_shader_bfloat16`, `subgroupSize = 32`, and five `8×8×8` subgroup cooperative matrix shapes (`f32→f32`, `f16→f32`, `f16→f16`, `bf16→f32`, `bf16→bf16`). Per `aurora-silicon/mesa` `hk_physical_device.c:2922–2927`, the `16×16` matrix core (`matmad16_agx3`) is M5 (`AGX3C`) only; M4 (`G16C`, `AGX3B`) has only the `8×8×8` `matmad8_agx3` (`f32matmad8x8` / `f16matmad8x8`) instructions.
+     - Direct register-resident Vulkan compute microbenchmarks compiled with `glslc --target-env=vulkan1.3 -O` and verified via `MESA_SHADER_CACHE_DISABLE=true AGX_MESA_DEBUG=shaders` on AC power (`performance` profile):
+       - `alu_f32` (`ffma`): **11.830 TFLOPS** (`23.24 ms`)
+       - `alu_f16_scalar` (`hfma`): **11.839 TFLOPS** (`23.22 ms`) — scalar FP16 is **1× FP32 rate**, not 2× packed FP16!
+       - `alu_f16` (`f16vec2`, scalarized to 2× `hfma`): **11.336 TFLOPS** (`48.50 ms` for 2× FLOPs)
+       - `alu_mixed` (4× `ffma` + 4× `hfma` dual-issue): **19.241 TFLOPS** (`14.29 ms`, 1.63× single-pipe — proves separate FP32 and FP16 ALU pipes that dual-issue mixed ops, rather than 2× pure FP16)
+       - `cmat_f32_f32` (`matmad8_agx3 #0x22`, `f32matmad8x8`): **11.894 TFLOPS** (`23.11 ms`)
+       - `cmat_f16_f32` (`matmad8_agx3 #0x11`, `f32matmad8x8`, **exact instruction MLX `matmul_coopmat_direct.comp` emits**): **11.916 TFLOPS** (`23.07 ms`)
+       - `cmat_f16_f16` (`matmad8_agx3 #0x111`, `f16matmad8x8`): **11.929 TFLOPS** (`23.04 ms`)
+       - `cmat_bf16_f32` (`matmad8_agx3 #0x44`, `f32matmad8x8`): **11.924 TFLOPS** (`23.05 ms`)
+     - **Conclusion on FP16 efficiency:** The `25.86` TFLOPS denominator wrongly assumed NVIDIA/AMD-style 2× packed FP16 throughput. On Apple M4 (`G16C`, AGX3B), pure FP16/BF16/FP32 8×8×8 matrix math all share the same **1× ceiling (`12.93` TFLOPS @ 1578 MHz; `11.92` TFLOPS measured hardware `matmad8_agx3` ceiling)**. Live MLX benchmarks (AC, `performance`; `MLX_OMARCHY_TRACE_DISPATCH=1` confirmed `MatmulDirectF32Nn` #532, `MatmulDirectF16Nn` #528, `MatmulDirectBF16Nn` #541; `MLX_OMARCHY_NO_COOPMAT=1` dropped 4096³ NN to `1.52` / `3.81` / `1.48` TFLOPS):
+       - `N=2048`: FP32 NN `9.49` / NT `9.40` / TN `9.10`; FP16 NN `10.15` / NT `9.74` / TN `9.71`; BF16 NN `10.11` / NT **`6.07`** / TN `9.68` TFLOPS.
+       - `N=4096`: FP32 NN `10.26` / NT `10.15` / TN `9.93`; FP16 NN **`11.00`** (**85.0%** of 12.93 TFLOPS, **92.2%** of 11.92 TFLOPS `matmad8`) / NT `10.57` / TN `10.46`; BF16 NN **`10.99`** / NT **`6.43`** / TN `10.45` TFLOPS.
+       - `N=8192`: FP32 NN `9.57`, FP16 NN **`11.14`** (**86.2%** of 12.93 TFLOPS, **93.5%** of `matmad8`), BF16 NN **`11.14`** TFLOPS.
+       - FP16's ~1.07×–1.16× advantage over FP32 comes from halving operand load bandwidth (2 B vs 4 B), matching 20-core M4 Pro `G16S` (`receipts/2026-11-15-m4-pro-g16s-direct-rows/mm.txt`: `6.32–6.90 TFLOPS × 32/20 = 10.1–11.0 TFLOPS`). Neither Borealis nor MLX has a broken FP16 NN kernel.
+     - **Real `G16C` gap uncovered (`bfloat16 NT` 41% slow):** `bfloat16 a @ b.T` (`NT`, linear-layer prefill layout) drops from `10.99` to **`6.43` TFLOPS (-41.5%)** because `primitives.cpp:1197–1202` routes `bf16 NT` to the direct `MatmulDirectBF16Nt*` kernel only when `kDirectMatmulRows` (`matmul_direct_select.h`) has a measured row for that chip, and neither installed `0.7.40-4` nor upstream `joshuaswarren/omarchy-mlx` `main` (`db7a2c75`) lists `G16C` rows (unlike `G16S`, where adding 6 rows lifted `bf16 NT` by +78%–87% and `f16 NT/TN` by +2%–7%). Per `matmul_direct_select.h:11–12` ("Add a row only with the receipt that measured it"), this belongs in a hardware-receipt PR on `joshuaswarren/omarchy-mlx` once upgraded past `0.7.40-4`, not a speculative unmeasured patch.
+  4. **Item 4 — GPU memory / VRAM cap on 36 GiB J616c:**
+     - **No TTM:** `/sys/module/ttm/parameters/pages_limit` is absent because `aurora` uses pinned shmem + `memacct::Ledger`, not TTM. `/usr/bin/omarchy-apply-gpu-memory` checks `/sys/bus/pci/devices/*` only for PCI AMD (`0x1002`) and Intel `xe` (`0x8086` `0000:00:02.0`) and writes `ttm.pages_limit=...` to Limine; on Apple Silicon it exits `0` as a silent no-op.
+     - **Kernel `aurora` limits (`drivers/gpu/drm/asahi/asahi_core.rs:246–253`, `memacct.rs`, `sysfs.c`):** On `MemTotal = 36,128,016 KiB` (`36,995,088,384 B`, `35,281 MiB`, `34.454 GiB`), defaults are `mem_limit_pct = 67` (`limit = 24,786,709,217 B`, `23,638 MiB` device-wide) and `client_mem_limit_pct = 50` (`client_limit = 18,497,544,192 B`, `17,640 MiB` per client), visible at `/sys/class/drm/card1/device/gpu_mem_limit_pct` (`50`) and `/sys/class/drm/card1/device/gpu_memory` (`refused 0`), and exported via `DRM_IOCTL_ASAHI_GET_PARAMS`. Tunable at runtime by root writing `/sys/class/drm/card1/device/gpu_mem_limit_pct` (sets both limits to `pct%`; `0`/`>=100` disables) or persistently via `aurora.mem_limit_pct=<N> aurora.client_mem_limit_pct=<M>`.
+     - **Borealis Vulkan heap (`vulkan-aurora` `a47a8a6766`, `aurora-silicon/mesa` `hk_physical_device.c:2194`, `hk_physical_device.h:176`):** Live `vkGetPhysicalDeviceMemoryProperties2` reports `memoryHeaps[0].size = 18,496,880,640 B` (`17,640 MiB`, `ROUND_DOWN_TO(client_limit, 1 MiB)`) and `VK_EXT_memory_budget` `heapBudget[0] = 11,007,950,848 B` (`10.252 GiB`, tracking free RAM).
+     - **Installed `omarchy-mlx 0.7.40-4` over-promise bug (already fixed upstream in `joshuaswarren/omarchy-mlx` `main` `db7a2c75`):** Before Vulkan loads, installed `0.7.40-4` runs `apply_default_hk_sysmem()`, setting `HK_SYSMEM = max(MemTotal/2, MemTotal - 16 GiB)` aligned to 1 MiB = `35,281 - 16,384 = 18,897 MiB` (`19,814,940,672 B`) without checking `gpu_memory`'s `client_limit`. That over-promises by **1,257 MiB** above the kernel's `17,640 MiB` hard cap (`ENOMEM` before MLX's allocator trims cache). Passing `HK_SYSMEM=0` live confirmed `mx.device_info()["total_memory"]` drops cleanly to Borealis's `18,496,880,640 B` (`17,640 MiB`). Upstream `joshuaswarren/omarchy-mlx` `main` (`db7a2c75`, `device.cpp:223–249, 1373–1478`) already caps `HK_SYSMEM`/`BRL_SYSMEM` to `kernel_client_limit_bytes()` (`cap_hk_sysmem_to_kernel_limit()`). Note also that if an owner raises `aurora`'s limit above 50% on a 36 GiB Mac (e.g. `75%` = `25.8 GiB`, leaving an 8.6 GiB desktop reserve like `omarchy-apply-gpu-memory`), `omarchy-mlx`'s `default_hk_sysmem_bytes()` (`MemTotal - 16 GiB = 18.45 GiB`) will still set `HK_SYSMEM`/`BRL_SYSMEM` to `18,897 MiB` unless `HK_SYSMEM`/`BRL_SYSMEM` or drirc `heap_memory_percent` is set — another follow-up for `joshuaswarren/omarchy-mlx` now that Borealis sizes its default heap directly from `client_memory_limit`, alongside adding `aurora` support to `omacom/omarchy`'s `omarchy-apply-gpu-memory`.
+
+- **Deliverables & verification:**
+  1. `patches/omarchy-m-test-gpu-mlx-venv.patch` against `omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f` (upstream PR target: **`omacom/omarchy-maclab` `main`**):
+     - Adds `OMARCHY_MLX_PYTHON = "/usr/lib/omarchy-mlx/venv/bin/python"` fallback in `cli/omarchy_m_test/compute.py:_mlx()` (preserving `python3 -I` first with zero extra host calls when global `mlx` works or fails), adds `"vulkan-aurora"`, `"omarchy-mlx"`, `"omarchy-mlx-vulkan"` to `PACKAGES`, and adds 5 tests in `cli/tests/test_compute.py`.
+     - Verified on pristine `d868832`: `git apply --check` passes standalone, stacked forward (`62 -> 66 -> 63 -> 64 -> 67 -> 71`) and reverse (`71 -> 67 -> 64 -> 63 -> 66 -> 62`), and runtime `compute.py` hunk applies cleanly to temp copies of installed `omarchy-m-test 0.2.0` and unpacked `lab test 0.2.3`.
+     - Passes `cli/scripts/check_boundary.py` (`host boundary ok (56 files)`), `55/55` `tests.test_compute`, `978/978` standalone (`5` skipped), and `1008/1008` stacked (`5` skipped) full `cli` unit tests.
+     - Live J616c read-only verification (`2026-12-03`): unpatched `lab test 0.2.3` returns `skip`; patched `compute.collect(RealHost())` + `compute.gpu_result()` + `Scrubber.for_host()` returns **`pass`** (`MLX 0.32.4.dev202611101859+7ec53476: default device Device(gpu, 0): a 128x128 matrix product ran on the GPU and summed to 2097152`, listing `mesa-aurora`, `vulkan-aurora`, `linux-aurora`, `omarchy-mlx`, `omarchy-mlx-vulkan`).
+  2. `patches/omarchy-mlx-vulkan-gpu-cores.patch` against `joshuaswarren/omarchy-mlx` `main` `db7a2c75f17011dfced2eef06f0cf24d62dc34c5` (upstream PR target: **`joshuaswarren/omarchy-mlx` `main`**):
+     - Queries `VK_AMD_shader_core_properties2::activeComputeUnitCount` into `CapabilityReport::shader_core_count` (`device.h`, `device.cpp`), resolves `gpu_cores` via `resolve_gpu_cores()` in `device_info.cpp` (falling back to `kChipIdTable` when 0 or simulated), and adds tests in `test_device_info_real_values.cpp`.
+     - Verified `git apply --check` forward and reverse against `db7a2c75`, `g++ -std=c++20 -fsyntax-only` clean on both `device.cpp` and `device_info.cpp` (0 warnings on `device_info.cpp`), and live C++20 `libvulkan.so.1` test returned `activeComputeUnitCount=32 -> resolve_gpu_cores(32, 40)=32`.
+  3. Added read-only `tools/mlx-vulkan-check.sh` and 60 host unit tests in `tools/tests/mlx-vulkan-check-test.sh`:
+     - Inspects Vulkan capabilities (`libvulkan.so.1` / `vulkaninfo`), `omarchy-mlx` venv & `mx.device_info()`, `gpu_cores` vs `VK_AMD_shader_core_properties2` & DT `apple,core-mask`, TTM `pages_limit` vs `aurora` `gpu_memory`/`gpu_mem_limit_pct` vs `MemTotal` & MLX heap alignment, and installed `lab test` / `omarchy-m-test` `compute.py` venv fallback, with `$HOME` sanitization and zero private info leakage.
+     - Live on J616c (`2026-12-03`): default exits `1` (flagging `gpu_cores` `40 != 32`, `gpu_memory` `18897 > 17640`, and both unpatched `compute.py` copies, `4 issues`); `HK_SYSMEM=0 bash tools/mlx-vulkan-check.sh --allow-core-mismatch --pkg-dir <patched-tree> --require-cli-fix` exits `0`.
+
+- **Host trial & undo for Allan (OMS-57 — not run here):**
+  - The durable fixes reach `lab test` via `omacom/omarchy-maclab` and `omarchy-mlx` via `joshuaswarren/omarchy-mlx` + `omacom/omarchy-pkgs` package rebuild (upgrading past `0.7.40-4` also brings `cap_hk_sysmem_to_kernel_limit()` and automatic packaged-to-system ICD fallback). Until then, to trial the standalone `omarchy-m-test` `gpu.mlx` venv fix without `sudo`:
+    ```bash
+    # Read-only pre-check
+    bash tools/mlx-vulkan-check.sh || true
+
+    # Back up compute.py in standalone omarchy-m-test
+    base=~/.local/share/omarchy-m-test/omarchy_m_test
+    cp -a "$base/compute.py" "$base/compute.py.oms71-bak"
+
+    # Apply only the runtime hunk from patches/omarchy-m-test-gpu-mlx-venv.patch
+    git -C ~/.local/share/omarchy-m-test apply -p2 \
+      --include='omarchy_m_test/*' \
+      ~/Projects/omarchy-m4/patches/omarchy-m-test-gpu-mlx-venv.patch
+
+    # Verify read-only
+    HK_SYSMEM=0 bash tools/mlx-vulkan-check.sh --allow-core-mismatch --pkg-dir "$base" --require-cli-fix
+    ```
+  - Expected output: `HK_SYSMEM=0 bash tools/mlx-vulkan-check.sh --allow-core-mismatch --pkg-dir ~/.local/share/omarchy-m-test/omarchy_m_test --require-cli-fix` exits `0` (`result: PASS (0 issues)`), and `gpu.mlx` reports `PASS`.
+  - **Undo:**
+    ```bash
+    base=~/.local/share/omarchy-m-test/omarchy_m_test
+    mv -f "$base/compute.py.oms71-bak" "$base/compute.py"
+    ```
+
+### 9.118 Deep sleep #2 hang in `410000000.iommu` fixed (`apcie_sys_gp` auto-PM) and external display + USB-C dock verified across consecutive deep sleeps (OMS-77, 2026-12-07)
+
+Tested the upstream deep-sleep, external-display, and USB-C stack on the 16-inch 32-core J616c (`Mac16,5`, `apple,j616c`, macOS 27.2 `26B123` stub, Stage 1 `aura 1.0.0b17`, Stage 2 `aura 1.0.0b18-gbddf4541` from edge's `aura 1.0.0b18.r20261203-2` package upgraded via `omarchy update` on `2026-12-07`, continuing the unpinned package-owned Stage 2 line from `1.0.0b17.r20261129-1` in `9.96`):
+
+- **External display (#4907), USB-C dock (#4686), dark-wake/EDAC (#4932), and USB4 routers (#3630):**
+  - On `4.3` (base `4305fb57d322` + `aurora-silicon/linux#4907`), active fixed HDMI (`3a2e00000.dcp`) survived deep sleep #1 cleanly (`dcp_fixed_hdmi_reconnect: DP2HDMI HPD connected:1`), but plugging in a Dell USB-C dock (`413c:b06e`/`413c:b06f`) after deep sleep looped `dwc3-apple` soft-reset with `-110` on all three USB-C ports. Traced to `drivers/phy/apple/t6040-usb2.c` lacking `tphy->usb2_cold = true` in `t6040_power_lost()` — already fixed upstream in `aurora-silicon/linux#4686` (`ecda79dc20`, merged `2026-12-07`).
+  - Rebuilt `linux-aurora 7.3.0.aurora1-4.4` on `aurora-silicon/linux` `main` `5a5a613b6553` (carrying `#4686`, `#4932`, `#3630`, `#3653`, `#4941`) + `#4907` rebased cleanly (host tests `backlight-coldboot-tests.py --negative-controls` and `dcpext26-retrain-tests.py` positive + negative control passing) + `#4741`'s AMCC/DCS `t6041_ps_clear_auto`/`PS_AUTO_STATE` hunks (`ps_auto`/`ps_auto_clkgate`, `t6041_ps_lower_pair`, and `t6041_ps_restore` only — intentionally excluding `#4741` head `d91a8dd583`'s DT auto-PM and `ps_apcie_sys_gp`/`ps_apcie_phy_sw` hunks). On `4.4`, `rtcwake -d rtc1 -m mem -s 10` woke cleanly on `NUB.SPMI0Sw3IRQ (55)` with 0 EDAC source 9 warnings (`#4932`), USB4/ACIO routers (`#3630`) booted cleanly with 0 errors, and the Dell USB-C dock (DP Alt Mode + keyboard/webcam/USB audio/Realtek GbE) worked cleanly both hot-plugged after deep sleep #1 and staying plugged across deep sleep #1 with 0 `dwc3-apple -110` errors.
+
+- **Root-causing the deterministic deep sleep #2 hang (`4.2`, `4.4`, `4.41`, `4.42`, `4.43`):**
+  - On both pristine `main` (`4.2`) and `4.4`, deep sleep #1 succeeded while deep sleep #2 hung indefinitely even completely unplugged (3/3 repros). Under `pm_test=core`, sleep #2 passed 2/2, isolating the failure to real firmware resume (`pm_resume_via_firmware() == true`).
+  - Diagnostic build `4.41` logged phase breadcrumbs to Chapel PMU scratch (`0x8308..0x830f`) across `t6041_sleep_enter()` -> `t6041_sleep_commit()` -> `t6041_sleep_return()`: after the sleep #2 hang, scratch read `a5 02 35 04 ff 02 00 00`, proving sleep #2 actually slept, woke through `aura` (`mbox->resumes == 2`), and completed all of `t6041_sleep_return()` (`0x35`) with 0 late CPUs/CPMs/off domains.
+  - Diagnostic build `4.42` added post-wake breadcrumbs (`0x40..0x49`) in `kernel/power/suspend.c` and ASCII `dev_name(dev)` into `0x8310..0x831b` inside `drivers/base/power/main.c` (`pm_async=0`): after the sleep #2 hang, scratch read `a5 02 43 51 01 02 00 00  34 31 30 30 30 30 30 30 30 2e 69 6f` (`410000000.io`) — entering `device_resume_noirq()` on **`410000000.iommu`** (`pcie_dart`, GP PCIe port 0 Wi-Fi/BT DART) and never returning.
+  - Diagnostic build `4.43` logged `ps_apcie_gp`, `ps_apcie_sys_gp`, `ps_apcie_phy_sw`, `gp_saved`, `gp_up`, port 0 clock/PERST registers, and `apple_dart_resume_noirq()` sub-steps (`0x60..0x69`) to `dmesg` on sleep #1 and `0x8308..0x8319` on sleep #2:
+    - Sleep #1 (`dmesg`): `ans_stopped=1 gp_saved=1 gp_up=0x3 ps_gp=0xff ps_sys_gp=0x1f0000ff ps_phy_sw=0xf0002ff` -> wake #1 `t6041_apcie_raise()` enabled `PS_AUTO_ENABLE` on `ps_apcie_phy_sw` (`0x1f0002ff`) and `apple_pmgr_ps_resume_noirq()` re-enabled `PS_AUTO_ENABLE` on `ps_apcie_sys_gp` (`0x1f0003ff`); `410000000.iommu` returned cleanly (`step=0x69`).
+    - Sleep #2 (`a5 02 63 01 00 ff 4f ff ff ff ff 6f 76 d3 ee 00 1f ff`): at `t6041_save()`, `ps_apcie_sys_gp` had auto-clock-gated to **`ACTUAL = 4` (`0x4f` low byte, `TARGET = 0xf`)**. Because `t6041_save()` checked `FIELD_GET(PS_ACTUAL, ps_apcie_sys_gp) == 0xf` without clearing auto-PM on active APCIe domains first, it set `s->gp_saved = false` and `s->gp_up = 0` (`flags=0x01`), causing `t6041_gp_ports_stop()` to skip stopping ports 0–1, `t6041_sleep_commit()` to skip disarming `AXI2AF_APCIE`, and wake #2's `t6041_gp_pcie_clk()` to skip restoring port 0/1 clocks (`0xd3`/`0xee`: `PHY_RESET=1`, `APPCLK_EN=0`, `PERST=0`, `STATUS_READY=0`). `410000000.iommu` then hung the fabric on its very first MMIO read (`0x63`, `apple_dart_state_retained()`).
+
+- **Clean fix and verification (`linux-aurora 7.3.0.aurora1-4.5` + upstream PR `aurora-silicon/linux#5004`):**
+  - Stripped all debug instrumentation and added `t6041_apcie_wake_auto()` in `drivers/soc/apple/t6041-sleep.c` (called in `t6041_save()` after snapshotting `s->ps_pre[]` and before `s->gp_saved`) to clear `PS_AUTO_ENABLE` and poll `PS_ACTUAL == 0xf` in parent-before-child order for every active (`TARGET == 0xf`) APCIe domain, plus a defensive wake of `apcie_gp` and `apcie_sys_gp` in `t6041_gp_pcie_clk()`.
+  - Built clean `linux-aurora 7.3.0.aurora1-4.5` (`d9189590c749909c9e51b79618d5423385f5b8d29590655cb3d79d9d0e3ebbc7`) and verified **7/7 consecutive real deep sleeps** in a single boot on the J616c:
+    - 3/3 consecutive unplugged `rtcwake -d rtc1 -m mem -s 10` deep sleeps (0 kernel errors, 0 sleep/PCIe/DART/EDAC warnings).
+    - 2/2 consecutive deep sleeps with the Dell USB-C dock plugged (`602e00000.dcp` DP Alt Mode + all USB dock peripherals back cleanly after both wakes, 0 `dwc3-apple -110`).
+    - 2/2 consecutive deep sleeps with active fixed HDMI (`3a2e00000.dcp`, `dcp_fixed_hdmi_reconnect: DP2HDMI HPD connected:1` back cleanly after both wakes).
+    - `systemctl --failed`: 0 failed units.
+  - Opened standalone PR `aurora-silicon/linux#5004` (`e80cc2dc2c71` on `main` `403bd959de38`, adding `apcie_wake_late`/`gp_late` wake-timeout reporting on top of `f6433abb81a6`) with a compiled host regression test (`tools/asahi/t6041-sleep-apcie-auto-tests.{c,py}`, registered in `tools/asahi/run-host-tests.py`: 7/7 passing including `--ref 403bd959de38` and 5 mutations `no-save-wake`, `no-clk-wake`, `no-clear-poll`, `wrong-order`, `wake-gp-order`; 0 `checkpatch.pl --strict` errors/warnings), mirrored as `patches/linux-t6041-sleep-wake-auto-apcie.patch`. Open PR `aurora-silicon/linux#4741` (`d91a8dd583`) also adds a save-side `t6041_ps_clear_auto()` call on `ps_apcie_sys_gp`/`ps_apcie_phy_sw` and a wake-side call on `ps_apcie_sys_gp` alongside its broader T6041 auto-PM/idle-power DT changes (defining `t6041_ps_clear_auto()` as `void` vs `#5004`'s `int`), so whichever PR lands second will rebase onto the other. Exact-head `e80cc2dc2c71` boot and consecutive deep-sleep hardware row on J616c is still pending.
+
+### 9.123 GPU-zone `sustainable-power = <48000>` under 10 min of GPU load on the J616c (OMS-69, 2026-12-10)
+
+`aurora-silicon/linux#4071` (draft, `6e39bd6eb580`) carries 9.106's DT fix. RyanTheTide's batched regression run (2026-12-08) was clean on `J413`, `J616s` and `Neo`, but the T6041 it targets isn't in the lab, so this is the first run on a J614c/J616c.
+
+- **Method:** the J616c ran `linux-aurora` `7.3.0-1-4.4` (without #4071) in its Hyprland session. Instead of booting a new DTB, `sustainable_power` on `thermal_zone18..21` (`gpu0..3-thermal`) was written through sysfs (root, gone at reboot). `power_allocator` compares `tzp->sustainable_power` with its own copy on every pass and re-estimates its PID constants when it changes, so this is what the DT property does after bind. Load: `vkmark --size 1920x1080` looped for 600 s, `vkmark` installed for the test and removed after. A logger sampled every 2 s: the four GPU zone temperatures, `sustainable_power`, `k_po`/`k_pu`, `cur_state` of the zones' cooling devices (`cpufreq-cpu0`, `-cpu1`, `-cpu9`, the three CPU clusters) and each cluster's `scaling_cur_freq`. Both runs started from about 52 °C.
+- **Baseline (`0`):** idle shows `k_po=0 k_pu=0`. At t=92 s, the first pass above 90 °C, the zones estimate `sustainable_power=5694`, `k_po=530`, `k_pu=1060`: 9.106's minimum-OPP sum, now seen live. During the first spike (t=92–112 s, peak 105.2 °C) all three clusters drop to their deepest state within 6 s (`cur_state` 17/6/17; cpu0 and cpu9 at 1.8 GHz, cpu1 at 1.02 GHz) and are back at full clock by t=114 s. A second spike (t=222–232 s, 101.8 °C) throttles to 4.1 GHz. CPU throttled for about 32 s in total.
+- **With `48000`:** at t=93 s the zones re-estimate `k_po=4468`, `k_pu=8936`, as 9.106 predicted. The CPU clusters are never throttled (`cur_state` 0 throughout; lowest clocks 4.1/2.59/4.51 GHz, cpufreq's own choice).
+- **Comparison (600 s each):**
+
+  | | `0` (estimated `5694`) | `48000` |
+  | --- | --- | --- |
+  | GPU zone peak / mean | 105.2 / 76.1 °C | 104.4 / 75.7 °C |
+  | Time at or above 90 / 101 °C | about 44 / 8 s | about 44 / 6 s |
+  | CPU throttled | about 32 s, to 1.8/1.02/1.8 GHz | 0 s |
+  | vkmark scores (5 rounds) | 17784–20183 | 17302–19565 |
+  | Below the 118 °C critical trip by | about 13 °C | about 14 °C |
+
+- **Reading:** GPU temperatures are the same in both runs; the spikes follow vkmark's scene changes, not the CPU clocks. Under GPU-only load the estimated 5.7 W budget throttles the CPUs hard for no thermal gain, and 48 W stops that. #4071 behaves as intended on the J616c.
+- **Not covered:** a long combined CPU and GPU load, the case the 48 W budget matters for. The GPU itself is not a cooling device on these zones, so its peaks above the 101 °C trip are the same with or without #4071.
+- **Glitch:** two of about 1,200 temperature reads in the `48000` run came back empty (gpu0 at t=575 s, gpu1 at t=585 s, both at about 70 °C during cool-down). That's a sensor read glitch, not #4071's doing.
+
+### 9.119 Firmware 27.2 opaque-X (`0x4f`) measurement on J616c and T6041 DPMS/sleep resend fix (OMS-95, 2026-12-11)
+
+Measured `omacom/linux-aurora#620` (`carry/4715-fw27-xrgb-offer`, carrying `aurora-silicon/linux#4715` on intake `5a097faf8d8d`) on the J616c (`Mac16,5`, T6041, macOS 27.2 `26B123` firmware, Stage 1 `aura 1.0.0b17`, Stage 2 `aura 1.0.0b18-gbddf4541`) using Scott Jones's prebuilt `linux-aurora 7.3.0.aurora13pr620-1` (`7.3.0-13pr620-1-ARCH`, sha256 `60347986d7556cf6bf76d4db003400ed7d62a760ca6745445138fb694b603c69`):
+
+- **Baseline before `#620` (`linux-aurora 7.3.0.aurora1-4.5`):** `modetest -M apple -p` showed internal `eDP-1` primary plane `35` advertising alpha-only formats (`AB4H AR30 AR24 AB24 NV12 NV16 NV24 P010 P210 P030 P230`, no `XR24`/`XB24`).
+- **On `7.3.0-13pr620-1-ARCH`:**
+  - **Boot (PASS):** `dmesg | grep "opaque X property"` logged `[    0.893362] apple-dcp 402e00000.dcp: opaque X property 0x4f set` with no `refused`. `modetest -M apple -p` confirmed internal `eDP-1` primary plane `35` offered `XR24` and `XB24` (`AB4H AR30 XR24 AR24 XB24 AB24 NV12 NV16 NV24 P010 P210 P030 P230`). Both the internal display (`eDP-1`, `3456x2234@120Hz`, tested in both 10-bit `ARGB2101010` and 8-bit `XRGB8888` with pure truecolor R/G/B/cyan/white blocks) and an external USB-C display (`DP-2`, `602e00000.dcp`, `2560x1440@59.95Hz`, `ARGB8888`) looked normal, and login/passphrase input worked normally. External `t6041-dcpext` primary planes (`61`, `74`, `87`, `100`) stayed alpha-only and did not emit `opaque X property`, matching `iomfb_v27_opaque_x_id()`'s `panel_identity != NULL` gate.
+  - **DPMS off/on gap caught on T6041:** after `hyprctl dispatch 'hl.dsp.dpms("off")'` -> 2 s -> `"on"`, `402e00000.dcp` powered down DISP0 and warm-restarted RTKit (`[  318.730998] apple-dcp 402e00000.dcp: RTKit: Initializing (protocol version 12)`, `IOMFB: power off -> on`), but `opaque X property 0x4f set` did **not** re-fire (`dmesg` retained only the single boot line). In `drivers/gpu/drm/apple/dcp.c`, `dcp_s2r_warm_restart()` and `dcp_s2r_light_running()` call `iomfb_opaque_x_restarted(dcp)`, whereas T6041's wake path (`dcp_t6041_start_internal_hw()` -> `apple_rtkit_power_cycled_return()` -> `dcp_t6041_display_poweron()`, shared by J614c, J616c, J614s, and J616s via `apple,sleep-host-stop`) called `iomfb_v27_idle_cache_reset(dcp)` without calling `iomfb_opaque_x_restarted(dcp)`, leaving `opaque_x_state` stuck at `IOMFB_OPAQUE_X_READY` across DPMS/s2idle/sleep restarts.
+  - Posted the J616c hardware report on `omacom/linux-aurora#620`.
+- **Upstream fix (`aurora-silicon/linux#5580`, `0d48d02a9a86` on `main` `9339a405c7e7`, mirrored in `patches/linux-t6041-opaque-x-restart.patch`):**
+  - Calls `iomfb_opaque_x_restarted(dcp)` alongside `iomfb_v27_idle_cache_reset(dcp)` in `dcp_t6041_start_internal_hw()`, and before `iomfb_pause_presentation(dcp, false)` in `dcp_t6041_stop_dev()`'s `err_unwind` when `!external && powered_off`.
+  - Adds KUnit case `dcp_t6041_start_internal_hw_resets_opaque_x` in `drivers/gpu/drm/apple/dcp_t6041_wake_test.c` (`apple-dcp-t6041-wake`: 6/6 passed; full `dcp-display` KUnit suite on `ARCH=arm64 LLVM=1`: 455 passed, 1 skipped, 0 failed).
+  - Built exact-head test kernel `linux-aurora 7.3.0.aurora13oms95-1` (`7.3.0-13oms95-1-ARCH`, sha256 `3e082492299eb8cad821243fffb14318b610d2b85adf20ef4a95dd0fd52b4721`, headers `251cb686e56fd5e70139e54a05de5fdfb6273f20a01f5810cb2682d955fe2e07`) natively on the J616c (`~/build/oms95-opaque-x`).
+  - Live verification on J616c (`7.3.0-13oms95-1-ARCH`): `eDP-1` primary plane `35` advertises `XR24`/`XB24`, `systemctl --failed` shows `0 loaded units listed.`, and `dmesg | grep "opaque X property"` logs `0x4f set` at boot and after 2/2 consecutive DPMS off/on cycles with no `refused`:
+    ```
+    [    0.890251] apple-dcp 402e00000.dcp: opaque X property 0x4f set
+    [   37.990875] apple-dcp 402e00000.dcp: opaque X property 0x4f set
+    [   52.275461] apple-dcp 402e00000.dcp: opaque X property 0x4f set
+    ```
+  - Opened [aurora-silicon/linux#5580](https://github.com/aurora-silicon/linux/pull/5580) (`fix/t6041-opaque-x-restart` at `0d48d02a9a86`) and cross-linked it on `omacom/linux-aurora#620`.
