@@ -1,5 +1,5 @@
 diff --git a/cli/omarchy_m_test/gpu_benchmark.py b/cli/omarchy_m_test/gpu_benchmark.py
-index ae140ba..0680aca 100644
+index ae140ba..dfcd2bb 100644
 --- a/cli/omarchy_m_test/gpu_benchmark.py
 +++ b/cli/omarchy_m_test/gpu_benchmark.py
 @@ -176,8 +176,10 @@ def cooled(host,target):
@@ -25,8 +25,8 @@ index ae140ba..0680aca 100644
 +        start=snapshot(host)
 +        ac=start.get('ac')
 +        if ac=='offline':
-+            host.show('GPU benchmarks require AC power, but this Mac is on battery. Plug in AC power and run again. Nothing ran.');return 2
-+        if ac=='unknown':
++            host.show('GPU benchmarks require AC power, but AC power is not confirmed. Plug in AC power and run again. Nothing ran.');return 2
++        if ac!='online':
 +            host.show('GPU benchmarks require confirmed AC power, but AC status could not be determined. Plug in AC power and run again. Nothing ran.');return 2
 +        document=execute(host,args.benchmark_block,args.benchmark_seed,args.benchmark_repetitions,machine=machine,start=start)
      except NotAppleSilicon:host.show('GPU benchmarks require an Apple Silicon Linux machine. Nothing ran.');return 2
@@ -55,7 +55,7 @@ index ae140ba..0680aca 100644
 +        host.show(case['workload']['id']+': '+case['status']+detail)
      return 0 if document['status']=='pass' else 2
 diff --git a/cli/omarchy_m_test/gpu_native/launcher.py b/cli/omarchy_m_test/gpu_native/launcher.py
-index 84f34a6..5d3e3c1 100644
+index 84f34a6..5817bd0 100644
 --- a/cli/omarchy_m_test/gpu_native/launcher.py
 +++ b/cli/omarchy_m_test/gpu_native/launcher.py
 @@ -20,6 +20,7 @@ import tempfile
@@ -66,7 +66,7 @@ index 84f34a6..5d3e3c1 100644
  ROOT = Path(__file__).resolve().parent
  LIMIT = 262144
  NAME = re.compile(r"Apple (?:M[0-9]+(?: Pro| Max| Ultra)?|A[0-9]+(?: Pro)?) \([A-Z][A-Z0-9]+ [A-Z][0-9]+\)\Z")
-@@ -37,6 +38,30 @@ def integer(path):
+@@ -37,6 +38,31 @@ def integer(path):
      try:return int(Path(path).read_text().strip())
      except (OSError,ValueError):return None
  
@@ -75,6 +75,7 @@ index 84f34a6..5d3e3c1 100644
 +    except OSError:return ''
 +
 +def read_ac(power_supply=Path('/sys/class/power_supply'),model_path=Path('/proc/device-tree/model')):
++    # Matches system-battery selection in omarchy_m_test/hardware.py.
 +    try:entries=sorted(power_supply.iterdir())
 +    except OSError:return 'unknown'
 +    mains=[];ac=[];has_system_battery=False
@@ -87,7 +88,7 @@ index 84f34a6..5d3e3c1 100644
 +        value=integer(entry/'online')
 +        if value in (0,1):
 +            ac.append(value)
-+            if kind=='Mains':mains.append(value)
++            if kind in ('Mains','UPS'):mains.append(value)
 +    if mains:return 'online' if 1 in mains else 'offline'
 +    if 1 in ac:return 'online'
 +    if has_system_battery:return 'offline' if ac else 'unknown'
@@ -97,7 +98,7 @@ index 84f34a6..5d3e3c1 100644
  def snapshot():
      temperatures=[]
      for p in sorted(Path('/sys/class/thermal').glob('thermal_zone*/temp')):
-@@ -44,10 +69,6 @@ def snapshot():
+@@ -44,10 +70,6 @@ def snapshot():
          if value is not None and -20000<=value<=125000:temperatures.append(value)
      cpu=[v for p in sorted(Path('/sys/devices/system/cpu/cpufreq').glob('policy*/scaling_cur_freq')) if (v:=integer(p)) is not None]
      gpu=[v for p in sorted(Path('/sys/class/devfreq').glob('*/cur_freq')) if (v:=integer(p)) is not None]
@@ -108,7 +109,7 @@ index 84f34a6..5d3e3c1 100644
      mem={}
      try:
          for line in Path('/proc/meminfo').read_text().splitlines():
-@@ -55,7 +76,7 @@ def snapshot():
+@@ -55,7 +77,7 @@ def snapshot():
              if key in ('MemTotal','MemAvailable'):mem[key]=int(value.split()[0])*1024
      except (OSError,ValueError):pass
      return {'temperatures_mc':temperatures,'cpu_frequency_khz':cpu,'devfreq_hz':gpu,
@@ -134,7 +135,7 @@ index c8739d7..a2b5aba 100644
          "version": {
            "type": "string",
 diff --git a/cli/tests/test_gpu_benchmark.py b/cli/tests/test_gpu_benchmark.py
-index 93b5b45..c33540a 100644
+index 93b5b45..ea56105 100644
 --- a/cli/tests/test_gpu_benchmark.py
 +++ b/cli/tests/test_gpu_benchmark.py
 @@ -2,11 +2,14 @@
@@ -182,7 +183,7 @@ index 93b5b45..c33540a 100644
          result=probe(args[0],len(args)==2)
          if self.fault:result=self.fault(result,args)
          return CommandResult(0,json.dumps(result),'')
-@@ -191,6 +197,108 @@ class CliTests(unittest.TestCase):
+@@ -191,6 +197,118 @@ class CliTests(unittest.TestCase):
          self.assertTrue(all(x['median_change_ppm']==0 for x in result['metrics']))
          b['stack']['packages'][0]['version']='2.0';self.assertFalse(gpu.compare(a,b)['comparable_stack'])
  
@@ -199,7 +200,7 @@ index 93b5b45..c33540a 100644
 +                mac = Mac(ac='offline')
 +                self.assertEqual(main(argv, mac), 2)
 +                joined = '\n'.join(mac.output)
-+                self.assertIn('on battery', joined)
++                self.assertIn('AC power is not confirmed', joined)
 +                self.assertIn('Plug in AC power', joined)
 +                self.assertIn('Nothing ran.', joined)
 +                self.assertNotIn('privacy/schema boundary', joined)
@@ -218,6 +219,16 @@ index 93b5b45..c33540a 100644
 +        self.assertIn('Nothing ran.', joined)
 +        self.assertFalse(any(c[0] == 'bundled:gpu-benchmark' and c[1] != 'snapshot' for c in mac.calls))
 +        self.assertEqual(mac.written, {})
++
++    def test_failed_snapshot_refuses_before_launching_workloads(self):
++        mac = Mac(ac='online')
++        with mock.patch.object(gpu, 'snapshot', return_value={}):
++            self.assertEqual(main(['--gpu-benchmark', '--accept-gpu-risk'], mac), 2)
++        joined = '\n'.join(mac.output)
++        self.assertIn('AC status could not be determined', joined)
++        self.assertFalse(any(c[0] == 'bundled:gpu-benchmark' and c[1] != 'snapshot' for c in mac.calls))
++        self.assertEqual(mac.written, {})
++        self.assertEqual(mac.signs, [])
 +
 +    def test_dry_run_on_ac_runs_locally_and_never_uploads(self):
 +        mac = Mac(ac='online')
@@ -283,7 +294,7 @@ index 93b5b45..c33540a 100644
 +        self.assertEqual(res['cmp_status'], 0)
 +        self.assertEqual(res['bat_status'], 2)
 +        bat_text = '\n'.join(res['bat_output'])
-+        self.assertIn('on battery', bat_text)
++        self.assertIn('AC power is not confirmed', bat_text)
 +        self.assertNotIn('privacy/schema boundary', bat_text)
 +        self.assertFalse(any(c[0] == 'bundled:gpu-benchmark' and c[1] != 'snapshot' for c in res['bat_calls']))
 +        self.assertEqual(res['bat_written'], [])
@@ -291,7 +302,7 @@ index 93b5b45..c33540a 100644
  
  class LauncherGuards(unittest.TestCase):
      @classmethod
-@@ -200,16 +308,97 @@ class LauncherGuards(unittest.TestCase):
+@@ -200,16 +318,109 @@ class LauncherGuards(unittest.TestCase):
          cls.operation = importlib.util.module_from_spec(spec)
          spec.loader.exec_module(cls.operation)
  
@@ -386,6 +397,31 @@ index 93b5b45..c33540a 100644
 +            self._write_supply(ps, 'hid-ups', {'type': 'Battery', 'scope': 'System', 'present': '1'})
 +            self.assertEqual(op.read_ac(ps, mini_model), 'unknown')
 +
++            # Desktop with a system-scoped type=UPS reporting online=0 -> authoritative offline
++            ps = root / 'desktop_ups_type'
++            self._write_supply(ps, 'ups-0', {'type': 'UPS', 'scope': 'System', 'online': '0'})
++            self.assertEqual(op.read_ac(ps, mini_model), 'offline')
++
++    def test_desktop_models_match_catalogue_battery_flag(self):
++        cat = json.loads((Path(__file__).resolve().parents[2] / 'catalogue' / 'catalogue.json').read_text())
++        for board in cat['boards'].values():
++            dt_model = f"Apple {board['name']}"
++            is_desktop = dt_model.startswith(self.operation.DESKTOP_MODELS)
++            self.assertEqual(is_desktop, board['hardware'].get('battery') is False, dt_model)
++
      def test_source_tree_without_native_binary_never_starts_a_probe(self):
          self.assertEqual(self.operation.run('compute'), {'status':'unsupported','reason':'helper-not-built'})
+ 
+diff --git a/docs/benchmarks/gpu-v1.md b/docs/benchmarks/gpu-v1.md
+index fe55d41..25a0f2d 100644
+--- a/docs/benchmarks/gpu-v1.md
++++ b/docs/benchmarks/gpu-v1.md
+@@ -13,7 +13,7 @@ omarchy-m-test --gpu-compare left.json right.json --output comparison.json
+ 
+ The normal interactive risk confirmation remains unless `--accept-gpu-risk` is supplied by an attended test operator. Default: two discarded warmup rounds and seven measured rounds; `--benchmark-repetitions 5..31` changes the latter. Each round interleaves all seven cases in reproducible seeded order. Every case runs in a fresh helper with empty private configuration/cache directories, so this is a process-cold benchmark, including pipeline setup outside timing, rather than a persistent application or sustained thermal benchmark. Two compute controls first require correct output and detection of exactly one deliberately corrupted expected word.
+ 
+-Each helper is bounded to 40 seconds internally, 45 seconds by its supervisor, with individual fence waits at most five seconds. A fixed 64 MiB cap covers explicit Vulkan memory allocations, not driver/compiler/kernel allocations. Available host memory must retain at least 2 GiB and 25% of RAM. Missing AC or thermal observations, insufficient reserve, or inability to cool within 30 seconds yield `guard-inconclusive`. The 85°C experimental stop is a conservative protocol rule, not a hardware damage threshold or evidence that healthy throttling is a regression. Between cases, temperatures must be within 5°C of the starting maximum and no more than 60°C. No policy is relaxed automatically to obtain a result. Driver errors, protocol errors, incorrect output, new observed kernel fault categories or implementation changes stop the session. Kernel-log access may be unavailable and is reported explicitly. Existing boot faults are not a clean-kernel certification. Worst-case default session allowance is approximately 90 minutes; ordinary durations require measurement. Interruption stops owned helper processes and does not save a partial result or upload anything.
++Each helper is bounded to 40 seconds internally, 45 seconds by its supervisor, with individual fence waits at most five seconds. A fixed 64 MiB cap covers explicit Vulkan memory allocations, not driver/compiler/kernel allocations. Available host memory must retain at least 2 GiB and 25% of RAM. Unconfirmed AC power refuses the benchmark before any workload starts (exit 2, no document saved). During a run, missing AC or thermal observations, insufficient reserve, or inability to cool within 30 seconds yield `guard-inconclusive`. The 85°C experimental stop is a conservative protocol rule, not a hardware damage threshold or evidence that healthy throttling is a regression. Between cases, temperatures must be within 5°C of the starting maximum and no more than 60°C. No policy is relaxed automatically to obtain a result. Driver errors, protocol errors, incorrect output, new observed kernel fault categories or implementation changes stop the session. Kernel-log access may be unavailable and is reported explicitly. Existing boot faults are not a clean-kernel certification. Worst-case default session allowance is approximately 90 minutes; ordinary durations require measurement. Interruption stops owned helper processes and does not save a partial result or upload anything.
+ 
+ ## Fixed workloads
  
