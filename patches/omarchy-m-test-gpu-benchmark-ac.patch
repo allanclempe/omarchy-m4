@@ -55,7 +55,7 @@ index ae140ba..dfcd2bb 100644
 +        host.show(case['workload']['id']+': '+case['status']+detail)
      return 0 if document['status']=='pass' else 2
 diff --git a/cli/omarchy_m_test/gpu_native/launcher.py b/cli/omarchy_m_test/gpu_native/launcher.py
-index 84f34a6..5817bd0 100644
+index 84f34a6..ecfeecf 100644
 --- a/cli/omarchy_m_test/gpu_native/launcher.py
 +++ b/cli/omarchy_m_test/gpu_native/launcher.py
 @@ -20,6 +20,7 @@ import tempfile
@@ -66,7 +66,7 @@ index 84f34a6..5817bd0 100644
  ROOT = Path(__file__).resolve().parent
  LIMIT = 262144
  NAME = re.compile(r"Apple (?:M[0-9]+(?: Pro| Max| Ultra)?|A[0-9]+(?: Pro)?) \([A-Z][A-Z0-9]+ [A-Z][0-9]+\)\Z")
-@@ -37,6 +38,31 @@ def integer(path):
+@@ -37,6 +38,34 @@ def integer(path):
      try:return int(Path(path).read_text().strip())
      except (OSError,ValueError):return None
  
@@ -75,10 +75,10 @@ index 84f34a6..5817bd0 100644
 +    except OSError:return ''
 +
 +def read_ac(power_supply=Path('/sys/class/power_supply'),model_path=Path('/proc/device-tree/model')):
-+    # Matches system-battery selection in omarchy_m_test/hardware.py.
++    # Uses the same scope rule as omarchy_m_test/hardware.py.
 +    try:entries=sorted(power_supply.iterdir())
 +    except OSError:return 'unknown'
-+    mains=[];ac=[];has_system_battery=False
++    mains=[];ac=[];has_system_battery=False;unreadable_authoritative=False
 +    for entry in entries:
 +        if read_text(entry/'scope')=='Device':continue
 +        kind=read_text(entry/'type')
@@ -89,8 +89,11 @@ index 84f34a6..5817bd0 100644
 +        if value in (0,1):
 +            ac.append(value)
 +            if kind in ('Mains','UPS'):mains.append(value)
++        elif kind in ('Mains','UPS'):
++            unreadable_authoritative=True
 +    if mains:return 'online' if 1 in mains else 'offline'
 +    if 1 in ac:return 'online'
++    if unreadable_authoritative:return 'unknown'
 +    if has_system_battery:return 'offline' if ac else 'unknown'
 +    if read_text(model_path).startswith(DESKTOP_MODELS):return 'online'
 +    return 'offline' if ac else 'unknown'
@@ -98,7 +101,7 @@ index 84f34a6..5817bd0 100644
  def snapshot():
      temperatures=[]
      for p in sorted(Path('/sys/class/thermal').glob('thermal_zone*/temp')):
-@@ -44,10 +70,6 @@ def snapshot():
+@@ -44,10 +73,6 @@ def snapshot():
          if value is not None and -20000<=value<=125000:temperatures.append(value)
      cpu=[v for p in sorted(Path('/sys/devices/system/cpu/cpufreq').glob('policy*/scaling_cur_freq')) if (v:=integer(p)) is not None]
      gpu=[v for p in sorted(Path('/sys/class/devfreq').glob('*/cur_freq')) if (v:=integer(p)) is not None]
@@ -109,7 +112,7 @@ index 84f34a6..5817bd0 100644
      mem={}
      try:
          for line in Path('/proc/meminfo').read_text().splitlines():
-@@ -55,7 +77,7 @@ def snapshot():
+@@ -55,7 +80,7 @@ def snapshot():
              if key in ('MemTotal','MemAvailable'):mem[key]=int(value.split()[0])*1024
      except (OSError,ValueError):pass
      return {'temperatures_mc':temperatures,'cpu_frequency_khz':cpu,'devfreq_hz':gpu,
@@ -135,7 +138,7 @@ index c8739d7..a2b5aba 100644
          "version": {
            "type": "string",
 diff --git a/cli/tests/test_gpu_benchmark.py b/cli/tests/test_gpu_benchmark.py
-index 93b5b45..ea56105 100644
+index 93b5b45..e8b5331 100644
 --- a/cli/tests/test_gpu_benchmark.py
 +++ b/cli/tests/test_gpu_benchmark.py
 @@ -2,11 +2,14 @@
@@ -302,7 +305,7 @@ index 93b5b45..ea56105 100644
  
  class LauncherGuards(unittest.TestCase):
      @classmethod
-@@ -200,16 +318,109 @@ class LauncherGuards(unittest.TestCase):
+@@ -200,16 +318,118 @@ class LauncherGuards(unittest.TestCase):
          cls.operation = importlib.util.module_from_spec(spec)
          spec.loader.exec_module(cls.operation)
  
@@ -402,6 +405,15 @@ index 93b5b45..ea56105 100644
 +            self._write_supply(ps, 'ups-0', {'type': 'UPS', 'scope': 'System', 'online': '0'})
 +            self.assertEqual(op.read_ac(ps, mini_model), 'offline')
 +
++            # Desktop with a system-scoped type=UPS missing online or with non-integer online -> unknown
++            ps = root / 'desktop_ups_missing_online'
++            self._write_supply(ps, 'ups-0', {'type': 'UPS', 'scope': 'System'})
++            self.assertEqual(op.read_ac(ps, mini_model), 'unknown')
++
++            ps = root / 'desktop_ups_bad_online'
++            self._write_supply(ps, 'ups-0', {'type': 'UPS', 'scope': 'System', 'online': 'bad'})
++            self.assertEqual(op.read_ac(ps, mini_model), 'unknown')
++
 +    def test_desktop_models_match_catalogue_battery_flag(self):
 +        cat = json.loads((Path(__file__).resolve().parents[2] / 'catalogue' / 'catalogue.json').read_text())
 +        for board in cat['boards'].values():
@@ -413,7 +425,7 @@ index 93b5b45..ea56105 100644
          self.assertEqual(self.operation.run('compute'), {'status':'unsupported','reason':'helper-not-built'})
  
 diff --git a/docs/benchmarks/gpu-v1.md b/docs/benchmarks/gpu-v1.md
-index fe55d41..25a0f2d 100644
+index fe55d41..d86b84b 100644
 --- a/docs/benchmarks/gpu-v1.md
 +++ b/docs/benchmarks/gpu-v1.md
 @@ -13,7 +13,7 @@ omarchy-m-test --gpu-compare left.json right.json --output comparison.json
@@ -421,7 +433,7 @@ index fe55d41..25a0f2d 100644
  The normal interactive risk confirmation remains unless `--accept-gpu-risk` is supplied by an attended test operator. Default: two discarded warmup rounds and seven measured rounds; `--benchmark-repetitions 5..31` changes the latter. Each round interleaves all seven cases in reproducible seeded order. Every case runs in a fresh helper with empty private configuration/cache directories, so this is a process-cold benchmark, including pipeline setup outside timing, rather than a persistent application or sustained thermal benchmark. Two compute controls first require correct output and detection of exactly one deliberately corrupted expected word.
  
 -Each helper is bounded to 40 seconds internally, 45 seconds by its supervisor, with individual fence waits at most five seconds. A fixed 64 MiB cap covers explicit Vulkan memory allocations, not driver/compiler/kernel allocations. Available host memory must retain at least 2 GiB and 25% of RAM. Missing AC or thermal observations, insufficient reserve, or inability to cool within 30 seconds yield `guard-inconclusive`. The 85°C experimental stop is a conservative protocol rule, not a hardware damage threshold or evidence that healthy throttling is a regression. Between cases, temperatures must be within 5°C of the starting maximum and no more than 60°C. No policy is relaxed automatically to obtain a result. Driver errors, protocol errors, incorrect output, new observed kernel fault categories or implementation changes stop the session. Kernel-log access may be unavailable and is reported explicitly. Existing boot faults are not a clean-kernel certification. Worst-case default session allowance is approximately 90 minutes; ordinary durations require measurement. Interruption stops owned helper processes and does not save a partial result or upload anything.
-+Each helper is bounded to 40 seconds internally, 45 seconds by its supervisor, with individual fence waits at most five seconds. A fixed 64 MiB cap covers explicit Vulkan memory allocations, not driver/compiler/kernel allocations. Available host memory must retain at least 2 GiB and 25% of RAM. Unconfirmed AC power refuses the benchmark before any workload starts (exit 2, no document saved). During a run, missing AC or thermal observations, insufficient reserve, or inability to cool within 30 seconds yield `guard-inconclusive`. The 85°C experimental stop is a conservative protocol rule, not a hardware damage threshold or evidence that healthy throttling is a regression. Between cases, temperatures must be within 5°C of the starting maximum and no more than 60°C. No policy is relaxed automatically to obtain a result. Driver errors, protocol errors, incorrect output, new observed kernel fault categories or implementation changes stop the session. Kernel-log access may be unavailable and is reported explicitly. Existing boot faults are not a clean-kernel certification. Worst-case default session allowance is approximately 90 minutes; ordinary durations require measurement. Interruption stops owned helper processes and does not save a partial result or upload anything.
++Each helper is bounded to 40 seconds internally, 45 seconds by its supervisor, with individual fence waits at most five seconds. A fixed 64 MiB cap covers explicit Vulkan memory allocations, not driver/compiler/kernel allocations. Available host memory must retain at least 2 GiB and 25% of RAM. Unconfirmed AC power refuses the benchmark before any workload starts (exit 2, no document saved). A desktop Mac without a system battery counts as on AC. During a run, missing AC or thermal observations, insufficient reserve, or inability to cool within 30 seconds yield `guard-inconclusive`. The 85°C experimental stop is a conservative protocol rule, not a hardware damage threshold or evidence that healthy throttling is a regression. Between cases, temperatures must be within 5°C of the starting maximum and no more than 60°C. No policy is relaxed automatically to obtain a result. Driver errors, protocol errors, incorrect output, new observed kernel fault categories or implementation changes stop the session. Kernel-log access may be unavailable and is reported explicitly. Existing boot faults are not a clean-kernel certification. Worst-case default session allowance is approximately 90 minutes; ordinary durations require measurement. Interruption stops owned helper processes and does not save a partial result or upload anything.
  
  ## Fixed workloads
  
