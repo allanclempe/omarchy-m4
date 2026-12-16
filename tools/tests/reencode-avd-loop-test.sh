@@ -174,11 +174,12 @@ else
   ng "--dry-run with standalone --verify-avd should fail"
 fi
 
-# 5b. Matching sw/hw framemd5 with [avd] log -> PASS and temp dir cleaned up
+# 5b. Matching sw/hw framemd5 with [avd] log -> PASS (AVD confirmed) and temp dir cleaned up
 if v_out=$(PATH="$STUB_BIN:$PATH" TMPDIR="$VERIFY_TMP" \
      STUB_SW_MD5="$MD5_GOOD" STUB_HW_MD5="$MD5_GOOD" STUB_HW_LOG="$AVD_LOG" \
      bash "$SCRIPT" --verify-avd "$DUMMY" 2>&1) &&
-   grep -q 'PASS: .*: 0/3 mismatches' <<<"$v_out" &&
+   grep -q 'PASS: .*: 0/3 mismatches (.*\[avd\])' <<<"$v_out" &&
+   ! grep -q 'AVD not confirmed' <<<"$v_out" &&
    [[ -z "$(ls -A "$VERIFY_TMP")" ]]; then
   ok "--verify-avd PASS on matching framemd5 with [avd] log and cleans up tmpdir"
 else
@@ -255,6 +256,18 @@ elif grep -q 'FAIL: .*: framemd5 output differs' <<<"$v_out" &&
   ok "--verify-avd FAIL catches non-numeric framemd5 differences via cmp -s"
 else
   ng "--verify-avd non-numeric diff output unexpected: $v_out"
+fi
+
+# 5i. Generic VAAPI driver: v4l2-request log without [avd] -> PASS distinctly labeled
+GENERIC_VAAPI_LOG="[AVHWDeviceContext @ 0x1] VAAPI driver: v4l2-request"
+if v_out=$(PATH="$STUB_BIN:$PATH" TMPDIR="$VERIFY_TMP" \
+     STUB_SW_MD5="$MD5_GOOD" STUB_HW_MD5="$MD5_GOOD" STUB_HW_LOG="$GENERIC_VAAPI_LOG" \
+     bash "$SCRIPT" --verify-avd "$DUMMY" 2>&1) &&
+   grep -q 'PASS: .*: 0/3 mismatches (.*VAAPI driver: v4l2-request; AVD not confirmed in log)' <<<"$v_out" &&
+   [[ -z "$(ls -A "$VERIFY_TMP")" ]]; then
+  ok "--verify-avd PASS labels generic v4l2-request fallback without [avd] distinctly"
+else
+  ng "--verify-avd generic v4l2-request fallback output unexpected: $v_out"
 fi
 
 echo "Summary: $pass passed, $fail failed"

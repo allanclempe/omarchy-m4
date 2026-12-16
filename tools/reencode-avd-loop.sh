@@ -89,15 +89,17 @@ verify_avd() {
     -vf hwdownload,format=nv12 \
     -f framemd5 "$hw_md5" 2>"$hw_log" || hw_rc=$?
 
-  if ! grep -Eq 'libva-v4l2request:.*\[avd\]|VAAPI driver: v4l2-request' "$hw_log"; then
+  local avd_line
+  if avd_line=$(grep -m1 -E 'libva-v4l2request: decoding .* \[avd\]' "$hw_log") || \
+     avd_line=$(grep -m1 -E 'libva-v4l2request:.*\[avd\]' "$hw_log"); then
+    :
+  elif avd_line=$(grep -m1 -E 'VAAPI driver: v4l2-request' "$hw_log"); then
+    avd_line="${avd_line}; AVD not confirmed in log"
+  else
     echo "FAIL: $file: VA-API v4l2_request/AVD hardware decode was not active (refusing software fallback)" >&2
     tail -n 20 "$hw_log" >&2
     return 1
   fi
-
-  local avd_line
-  avd_line=$(grep -m1 -E 'libva-v4l2request: decoding .* \[avd\]' "$hw_log" || \
-             grep -m1 -E 'VAAPI driver: v4l2-request' "$hw_log" || true)
 
   if ((hw_rc != 0)); then
     echo "FAIL: $file: VA-API decode exited with status $hw_rc ($avd_line)" >&2
