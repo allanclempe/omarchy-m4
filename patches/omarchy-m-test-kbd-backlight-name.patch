@@ -58,7 +58,7 @@ index bbde96f..1bac698 100644
      _say(ctx, "You can uncover it now.")
      if light_before and light_after:
 diff --git a/cli/omarchy_m_test/scripts.py b/cli/omarchy_m_test/scripts.py
-index eaff9d6..97eb056 100644
+index eaff9d6..b32969b 100644
 --- a/cli/omarchy_m_test/scripts.py
 +++ b/cli/omarchy_m_test/scripts.py
 @@ -27,7 +27,7 @@ import errno
@@ -77,7 +77,7 @@ index eaff9d6..97eb056 100644
 -# in its evidence. With the tool installed, both lines are judged as the script reports them.
 +# in its evidence. With the tool installed, both lines are judged as the script reports them. On Macs whose keyboard
 +# LED carries a prefix (e.g. apple::kbd_backlight, white:kbd_backlight), the vendored script skips both lines and
-+# _keyboard_auto stands in until a re-vendored script matches *kbd_backlight.
++# _keyboard_auto stands in while apple-display-check.sh checks only bare kbd_backlight.
 +LEDS_CLASS = "/sys/class/leds"
 +KEYBOARD_AUTO_LUX = "the ambient light sensor reads lux"
  KEYBOARD_AUTO = "omarchy-brightness-keyboard-auto"
@@ -86,7 +86,7 @@ index eaff9d6..97eb056 100644
  KEYBOARD_AUTO_AVAILABLE = "ALS and keyboard LED are available"
  KEYBOARD_AUTO_LOOP = "the ALS keyboard loop runs"
  KEYBOARD_AUTO_COMMAND = ["sh", "-c", f"command -v {KEYBOARD_AUTO}"]
-@@ -216,25 +222,97 @@ def _boot_check(host: Host, lines: list[tuple[str, str]]) -> list[tuple[str, str
+@@ -216,25 +222,109 @@ def _boot_check(host: Host, lines: list[tuple[str, str]]) -> list[tuple[str, str
      return lines
  
  
@@ -191,6 +191,18 @@ index eaff9d6..97eb056 100644
 +                for status, raw in found[KEYBOARD_AUTO_LOOP]
 +            ]
 +        return adjusted
++    if state == "unknown":
++        adjusted = dict(found)
++        adjusted[KEYBOARD_AUTO_AVAILABLE] = [
++            ("SKIP", f"skip: {why} ({raw})") if status == "FAIL" else (status, raw)
++            for status, raw in found[KEYBOARD_AUTO_AVAILABLE]
++        ]
++        if KEYBOARD_AUTO_LOOP in found:
++            adjusted[KEYBOARD_AUTO_LOOP] = [
++                ("SKIP", f"skip: {why} ({raw})") if status == "FAIL" else (status, raw)
++                for status, raw in found[KEYBOARD_AUTO_LOOP]
++            ]
++        return adjusted
 +    if state != "missing":
          return found
      adjusted = dict(found)
@@ -237,10 +249,10 @@ index 70ede20..a7109c2 100644
          no_sensor = copy.deepcopy(live_recording())
          no_sensor["dirs"]["/sys/bus/iio/devices"] = []
 diff --git a/cli/tests/test_core_checks.py b/cli/tests/test_core_checks.py
-index dc52e4f..4fc923f 100644
+index dc52e4f..c6b8399 100644
 --- a/cli/tests/test_core_checks.py
 +++ b/cli/tests/test_core_checks.py
-@@ -387,6 +387,165 @@ class KeyboardAutoTest(unittest.TestCase):
+@@ -387,6 +387,180 @@ class KeyboardAutoTest(unittest.TestCase):
                  self.assertEqual(found["input.ambient-light"]["status"], "fail")
                  self.assertEqual(found["input.auto-keyboard-light"]["evidence"], ["FAIL - the ALS keyboard loop runs"])
  
@@ -349,6 +361,21 @@ index dc52e4f..4fc923f 100644
 +        self.assertTrue(any("Failed to connect to bus" in line for line in found["input.auto-keyboard-light"]["evidence"]))
 +        self.assertNotIn(["omarchy-brightness-keyboard-auto", "--available"], mac.commands_run)
 +        self.assertNotIn(["systemctl", "--user", "is-active", "--quiet", "omarchy-brightness-keyboard-auto.service"], mac.commands_run)
++
++    def test_m1_m2_missing_command_and_failed_unit_lookup_skips(self):
++        rec = copy.deepcopy(M2_MAX)
++        als = ["ok - the ambient light sensor reads lux", "FAIL - ALS and keyboard LED are available", "FAIL - the ALS keyboard loop runs"]
++        edit_lines(rec, self.DISPLAY_CHECK, lambda lines: [new for l in lines if "the ALS keyboard loop runs" not in l
++                                                           for new in (als if "ALS and keyboard LED" in l else [l])])
++        answer(rec, self.COMMAND, 1, "")
++        answer(rec, self.UNIT, 1, "", "Failed to connect to bus: No medium found\n")
++
++        _, _, report = run(rec)
++        found = results(report)
++        self.assertEqual(found["input.ambient-light"]["status"], "pass")
++        self.assertTrue(any("Failed to connect to bus" in line for line in found["input.ambient-light"]["evidence"]))
++        self.assertEqual(found["input.auto-keyboard-light"]["status"], "skip")
++        self.assertTrue(any("Failed to connect to bus" in line for line in found["input.auto-keyboard-light"]["evidence"]))
 +
 +    def test_lookup_timeout_skips_on_both_m1_m2_and_prefixed_paths(self):
 +        for which in ("command", "unit"):
