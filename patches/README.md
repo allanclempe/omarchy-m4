@@ -278,9 +278,10 @@ On Apple Silicon Macs running `gtk4 1:4.24.2-1` and Mesa's Honeykrisp Vulkan dri
 
 The patch defaults `GSK_RENDERER=gl` in Hyprland on Apple Silicon until a fixed `gtk4` release ships:
 
-- `default/hypr/apple.lua` (required from `default/hypr/envs.lua` next to `default/hypr/nvidia.lua`): reads `(OMARCHY_PROC_ROOT or "/proc") .. "/device-tree/compatible"` directly in Lua (zero subprocess forks), checks for a NUL-separated `apple,*` token, and calls `hl.env("GSK_RENDERER", "gl")` only when `os.getenv("GSK_RENDERER")` is unset or empty. Pre-set `GSK_RENDERER` (e.g., `~/.config/uwsm/env`) and user overrides in `~/.config/hypr/hyprland.lua` (`hl.env("GSK_RENDERER", "vulkan")`, which loads after `default.hypr.omarchy`) are both respected and preserved across Hyprland config reloads.
-- `bin/omarchy-system-session` requires no changes: `cmd_finalize()` already runs `dbus-update-activation-environment --systemd --all`, propagating `GSK_RENDERER=gl` to `systemd --user` and D-Bus-activated GTK4 services.
-- `test/shell.d/hyprland-apple-gsk-renderer-test.sh`: offline Lua unit tests covering Apple Silicon detection (direct and via `default/hypr/envs.lua`), empty `GSK_RENDERER`, non-Apple/substring/missing device-tree fixtures, pre-set `GSK_RENDERER=vulkan`, and Hyprland reload idempotency with user overrides.
+- `default/hypr/apple.lua` (required from `default/hypr/envs.lua` next to `default/hypr/nvidia.lua`): detects Apple Silicon via `o.shell_succeeds(o.shell_quote(paths.omarchy_path .. "/bin/omarchy-hw-aarch64-apple"))` (matching `default/hypr/wide-gamut.lua` and `omacom/omarchy` `AGENTS.md`), and calls `hl.env("GSK_RENDERER", "gl")` only when `os.getenv("GSK_RENDERER")` is unset or empty. Pre-set `GSK_RENDERER` (e.g., `~/.config/uwsm/env`) and user overrides in `~/.config/hypr/hyprland.lua` (`hl.env("GSK_RENDERER", "vulkan")`, which loads after `default.hypr.omarchy`) are respected; removing a `hyprland.lua` override requires a session restart or an explicit `hl.env("GSK_RENDERER", "gl")`.
+- `bin/omarchy-system-session` requires no changes (verified by code inspection): `cmd_finalize()` already runs `dbus-update-activation-environment --systemd --all`, propagating Hyprland's environment variables to `systemd --user` and D-Bus-activated services.
+- `test/shell.d/hyprland-default-config-test.sh`: adds an offline Lua test block covering Apple Silicon (`GSK_RENDERER` unset, empty, and pre-set `vulkan`) and non-Apple hardware through `default/hypr/envs.lua`.
+- Upstream drafts ready for review before filing live in `docs/upstream/oms-104/` (GNOME GTK bug report + `omacom/omarchy` PR body).
 
 Apply and test against `omacom/omarchy` (`main`):
 
@@ -288,7 +289,6 @@ Apply and test against `omacom/omarchy` (`main`):
 git clone https://github.com/omacom/omarchy && cd omarchy
 git checkout 58d480eb77e86707e58415b51144bfde0207b408
 git apply /path/to/omarchy-m4/patches/omarchy-apple-gsk-renderer-gl.patch
-bash test/shell.d/hyprland-apple-gsk-renderer-test.sh
 bash test/shell.d/hyprland-default-config-test.sh
 bash test/shell.d/hyprland-monitor-settings-test.sh
 ```
