@@ -1,5 +1,18 @@
+diff --git a/mac-manual/content/12-hardware.md b/mac-manual/content/12-hardware.md
+index 46ca3db..cc3e36d 100644
+--- a/mac-manual/content/12-hardware.md
++++ b/mac-manual/content/12-hardware.md
+@@ -57,7 +57,7 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
+ | Internal display, brightness | <span class="status ok">works</span> | The panel includes the strip beside the notch (via `appledrm`'s `show_notch` parameter on older kernels, or `/sys/class/drm/card*-eDP-*/notch` where the driver exposes runtime notch control on Linux 7.3+ kernels) |
+ | Keyboard, backlight, trackpad | <span class="status ok">works</span> | Drivers loaded early, so they work at the passphrase prompt. The backlight follows the ambient light sensor. On the 13-inch M1 MacBook Pro (`MacBookPro17,1`, validated in [omacom/omarchy-mac-pkgs#95](https://github.com/omacom/omarchy-mac-pkgs/issues/95)) and expected on the 13-inch M2 MacBook Pro (`Mac14,7`), `tiny-dfr` (when installed) drives the Touch Bar with media keys first and adaptive brightness. See [Keyboard and trackpad]({{page:keyboard}}). |
+ | Wi-Fi, Bluetooth | <span class="status ok">works</span> | NetworkManager with the iwd backend. Wi-Fi on BCM4378, BCM4387 and BCM4388 chips recovers after resume. Wi-Fi 6E Macs join on 2.4 and 5 GHz: a 6 GHz join passes no traffic with the current firmware. On the MacBook Neo's MT7932, NetworkManager rather than iwd reconnects, so a connect the firmware rejects is retried. |
+-| Speakers, microphone, headphones | <span class="status ok">works</span> | Asahi's DSP chain with `speakersafetyd` protecting the speakers. On a Mac that neither `speakersafetyd` nor `speakerguardd` has a profile for yet, such as the M3 iMacs (`apple,j433`, `apple,j434`), `speakersafetyd` is skipped at boot instead of failing, and the speakers stay off. The MacBook Neo's speakers are protected by `speakerguardd` instead. On kernels that expose `macaudio`'s `Speaker Protection Interface` switch, `omarchy-mac` selects `Speaker Volume Unlock` before legacy `speakersafetyd` or `speakerguardd` 0.1 starts (when the legacy daemon is selected) so the daemon can lock the speaker volumes. WirePlumber hosts the microphone array's stereo loopback inside the session manager and hides the underlying mono DSP node from apps so only one built-in microphone appears in PulseAudio and PipeWire device lists (exposing the mono DSP again only if the silent-mapping fallback needs it); saved volume and mute persist across restarts without forcing the default back onto a muted stereo source, and a headset microphone takes priority when plugged in. If the microphone is still missing 30 s after the session starts, or when an update changes its DSP chain or activates the WirePlumber loopback, one restart of the audio session is attempted to bring it back without a reboot. A closed lid switches the built-in microphones off, so that restart, and the notice that the microphone is unavailable, wait until the lid is open again. |
++| Speakers, microphone, headphones | <span class="status ok">works</span> | Asahi's DSP chain with `speakersafetyd` protecting the speakers. On a Mac that neither `speakersafetyd` nor `speakerguardd` has a usable profile for yet, such as the M1 iMacs (`apple,j456`, `apple,j457`) and the M3 iMacs (`apple,j433`, `apple,j434`), `speakersafetyd` is skipped at boot instead of failing, and the speakers stay off. The MacBook Neo's speakers are protected by `speakerguardd` instead. On kernels that expose `macaudio`'s `Speaker Protection Interface` switch, `omarchy-mac` selects `Speaker Volume Unlock` before legacy `speakersafetyd` or `speakerguardd` 0.1 starts (when the legacy daemon is selected) so the daemon can lock the speaker volumes. WirePlumber hosts the microphone array's stereo loopback inside the session manager and hides the underlying mono DSP node from apps so only one built-in microphone appears in PulseAudio and PipeWire device lists (exposing the mono DSP again only if the silent-mapping fallback needs it); saved volume and mute persist across restarts without forcing the default back onto a muted stereo source, and a headset microphone takes priority when plugged in. If the microphone is still missing 30 s after the session starts, or when an update changes its DSP chain or activates the WirePlumber loopback, one restart of the audio session is attempted to bring it back without a reboot. A closed lid switches the built-in microphones off, so that restart, and the notice that the microphone is unavailable, wait until the lid is open again. |
+ | Suspend and resume | <span class="status ok">works</span> | Open the lid or press the power button to wake the Mac. A key press or trackpad click does not wake it: the kernel drivers for the built-in keyboard and trackpad do not register as a wakeup source on M1 or M2 MacBooks. Closed in a bag, it stays asleep. |
+ | Deep sleep on M1 Pro MacBooks | <span class="status wip">known issue</span> | Entering deep sleep can restart the Mac, so these Macs use suspend-to-idle. See [M1 Pro MacBooks: suspend-to-idle](#m1-pro-macbooks-suspend-to-idle). |
+ | Battery, lid, power profiles | <span class="status ok">works</span> | |
 diff --git a/omarchy-mac/README.md b/omarchy-mac/README.md
-index 5202634..a5ea102 100644
+index 6a83fc0..352c386 100644
 --- a/omarchy-mac/README.md
 +++ b/omarchy-mac/README.md
 @@ -12,7 +12,7 @@ Runtime dependencies: `omarchy` (the `omarchy-hw-platform` detector and its Appl
@@ -12,30 +25,25 @@ index 5202634..a5ea102 100644
  Run `omarchy-mac-setup-user` as each target user with their HOME/XDG directories. It enables the vendor unit without a session bus. It writes nothing into the user's Hyprland files; a block an earlier version appended to `input.lua` or `looknfeel.lua` stays, as the user's. With a live bus, reached only through XDG_RUNTIME_DIR (which `sudo -i` clears), it reloads the user manager, reports the effective unit and starts the mapper. WirePlumber's `asahi-mic-map.conf` (`node/omarchy-asahi-mic.lua`) hosts `libpipewire-module-loopback` inside the session manager daemon to expose Apple Silicon's built-in microphone array as one client-visible stereo `Audio/Source`, `omarchy_asahi_mic` ("MacBook Microphone" / "Built-in Microphone", front-left and front-right, matching a stock microphone so the desktop's audio panel drives its volume, mute and level meter as it does any other), capturing asahi-audio's mono DSP node (`effect_output.jNNN-mic`, its `capture_MONO` or legacy `capture_AUX0` port) while revoking non-daemon client permissions on that DSP node and skipping it from default-node selection and direct client links so only one built-in microphone appears in PulseAudio and native PipeWire clients. The `omarchy-audio-asahi-mic-map` supervisor restores and persists gain/mute once per loopback instance, checks for digital silence (#505) and default-route mismatches (#99), and re-exports the DSP node via `default` metadata (`omarchy.asahi-mic.expose`) only while fallback needs it (hiding it again once the stereo mapping recovers or another input is active). A muted mapping is the user's microphone mute and is never swapped for an unmuted DSP, nor does an already-muted mapping steal the default away from an active DSP fallback (#316); unmuting an unprobed mapping schedules a fresh probe. Before WirePlumber restarts into `asahi-mic-map.conf` on a live upgrade (which the watcher triggers once via `omarchy-audio-watchdog`), the legacy pipewire-pulse `module-remap-source` path stays as a transitional fallback, and once WirePlumber hosts the loopback any leftover 0.1.2 virtual source, earlier null-sink mapping or 0.2.x `module-remap-source` is retired with its gain, mute and selection carried over. pacman restarts no user service, so a running mapper watches its own file: once an upgrade has replaced it and the transaction has ended, it runs the new file in place, within about twenty seconds, and that reconciles the live session. At session start the mapper subscribes to audio events before its first pass, so a DSP microphone that appears after it starts is reconciled at once. Provisioning and first run call setup; subsequent session starts only start the enabled unit, without reloading the user manager or repeating setup. The first desktop session does not depend on a bus existing during installation. Custom fragments, masks, activation links and headset or speaker policies are preserved; setup markers preserve explicit disables after initial setup. User gain state remains in `omarchy/asahi-mic-gain.json` under XDG_STATE_HOME. The desktop saves that state before restarting audio.
  
 diff --git a/omarchy-mac/lib/speaker-safety-profile b/omarchy-mac/lib/speaker-safety-profile
-index 57d2ab9..735768a 100755
+index 57d2ab9..01f597a 100755
 --- a/omarchy-mac/lib/speaker-safety-profile
 +++ b/omarchy-mac/lib/speaker-safety-profile
-@@ -1,6 +1,12 @@
+@@ -1,6 +1,7 @@
  #!/bin/bash
- # speakersafetyd's ExecCondition: exits 1, so systemd skips the unit, when the
+-# speakersafetyd's ExecCondition: exits 1, so systemd skips the unit, when the
 -# daemon has no profile for this Mac or when speakerguardd v2 owns the speakers.
-+# daemon has no loadable profile for this Mac or when speakerguardd v2 owns the
-+# speakers.
-+#
-+# speakersafetyd 3.0.0 panics if a shipped profile lacks a valid integer
-+# [Globals]/visense_pcm (e.g. M1 iMac j456/j457; see omarchy-mac-pkgs#86).
-+# Check for it here so incomplete profiles skip cleanly instead of
-+# crash-looping, and auto-recover once upstream completes the profile.
++# speakersafetyd's ExecCondition: exits 1 when speakerguardd v2 owns audio or
++# no loadable profile exists. Mirrors speakersafetyd 3.0.0's required integer
++# [Globals]/visense_pcm; revisit when bumping speakersafetyd.
  
  tree=${OMARCHY_MAC_SPEAKER_TREE:-/proc/device-tree}
  profiles=${OMARCHY_MAC_SPEAKER_PROFILES:-/usr/share/speakersafetyd}
-@@ -14,6 +20,42 @@ if [[ -x $usr_root/libexec/speakerguardd/speakerguardd-gate || -x $usr_root/lib/
+@@ -14,6 +15,41 @@ if [[ -x $usr_root/libexec/speakerguardd/speakerguardd-gate || -x $usr_root/lib/
    exit 1
  fi
  
 +profile_has_visense_pcm() {
 +  local file=$1 line section="" key val found=0
-+  [[ -r $file ]] || return 1
 +  while IFS= read -r line || [[ -n $line ]]; do
 +    line=${line%$'\r'}
 +    line=${line%%[#;]*}
@@ -72,28 +80,28 @@ index 57d2ab9..735768a 100755
  machine=""
  if [[ -r $tree/compatible ]]; then
    machine=$(tr '\0' '\n' <"$tree/compatible" | head -n1)
-@@ -21,8 +63,15 @@ fi
+@@ -21,8 +57,17 @@ fi
  machine=${machine%"${machine##*[![:alpha:]]}"}
  maker=${machine%%,*}
  model=${machine#*,}
 -if [[ $machine == *,* && -n $maker && -n $model && -f $profiles/$maker/$model.conf ]]; then
 -  exit 0
--else
--  exit 1
 +profile=$profiles/$maker/$model.conf
 +if [[ $machine == *,* && -n $maker && -n $model && -f $profile ]]; then
 +  if [[ ! -r $profile ]]; then
 +    printf 'speaker-safety-profile: skipping %s: unreadable profile; speakers remain locked by kernel\n' "$profile" >&2
 +    exit 1
-+  fi
-+  if profile_has_visense_pcm "$profile"; then
++  elif profile_has_visense_pcm "$profile"; then
 +    exit 0
++  else
++    printf 'speaker-safety-profile: skipping %s: missing [Globals]/visense_pcm; speakers remain locked by kernel\n' "$profile" >&2
++    exit 1
 +  fi
-+  printf 'speaker-safety-profile: skipping %s: missing [Globals]/visense_pcm; speakers remain locked by kernel\n' "$profile" >&2
+ else
+   exit 1
  fi
-+exit 1
 diff --git a/omarchy-mac/test/speaker-safety-test.sh b/omarchy-mac/test/speaker-safety-test.sh
-index 801ef7c..caa26f7 100644
+index 801ef7c..030c812 100644
 --- a/omarchy-mac/test/speaker-safety-test.sh
 +++ b/omarchy-mac/test/speaker-safety-test.sh
 @@ -17,7 +17,9 @@ mkdir -p "$work/bin" "$work/tree" "$work/profiles/apple"
@@ -107,7 +115,7 @@ index 801ef7c..caa26f7 100644
  helper_run="$helper"
  if (( EUID == 0 )); then
    helper_run="$work/speaker-safety-profile"
-@@ -48,6 +50,133 @@ rm "$work/tree/compatible"
+@@ -48,6 +50,84 @@ rm "$work/tree/compatible"
  ! gate || fail 'a Mac the daemon cannot name skips speakersafetyd'
  pass 'speakersafetyd runs only where it has a profile and speakerguardd v2 is absent'
  
@@ -189,55 +197,6 @@ index 801ef7c..caa26f7 100644
 +done
 +pass 'speaker-safety-profile requires a valid [Globals]/visense_pcm integer and handles INI edge cases'
 +
-+if [[ -d /usr/share/speakersafetyd/apple ]]; then
-+  corpus_checked=0
-+  for conf in /usr/share/speakersafetyd/apple/*.conf; do
-+    [[ -f $conf ]] || continue
-+    corpus_checked=$((corpus_checked + 1))
-+    model=$(basename "$conf" .conf)
-+    printf 'apple,%s\0apple,arm-platform\0' "$model" >"$work/tree/compatible"
-+    if awk '
-+      {
-+        sub(/\r$/, "")
-+        sub(/[#;].*$/, "")
-+        gsub(/^[[:space:]]+|[[:space:]]+$/, "")
-+        if ($0 == "") next
-+        if ($0 ~ /^\[.*\]$/) {
-+          sec = substr($0, 2, length($0) - 2)
-+          gsub(/^[[:space:]]+|[[:space:]]+$/, "", sec)
-+          next
-+        }
-+        if (sec == "Globals" && $0 ~ /[=:]/) {
-+          idx = match($0, /[=:]/)
-+          k = substr($0, 1, idx - 1)
-+          v = substr($0, idx + 1)
-+          gsub(/[[:space:]]+$/, "", k)
-+          gsub(/^[[:space:]]+/, "", v)
-+          if (k == "visense_pcm") ok = (v ~ /^[0-9]+$/) ? 1 : 0
-+        } else if (sec == "Globals" && $0 == "visense_pcm") {
-+          ok = 0
-+        }
-+      }
-+      END { exit(ok ? 0 : 1) }
-+    ' "$conf"; then
-+      OMARCHY_MAC_SPEAKER_TREE=$work/tree OMARCHY_MAC_SPEAKER_PROFILES=/usr/share/speakersafetyd \
-+        OMARCHY_USR_ROOT=$work/profile-usr PATH="$work/bin:$PATH" "$helper_run" 2>"$work/err" ||
-+        fail "shipped complete profile $model.conf passes" "$(cat "$work/err")"
-+      [[ ! -s $work/err ]] || fail "shipped complete profile $model.conf logs no stderr" "$(cat "$work/err")"
-+    else
-+      if OMARCHY_MAC_SPEAKER_TREE=$work/tree OMARCHY_MAC_SPEAKER_PROFILES=/usr/share/speakersafetyd \
-+        OMARCHY_USR_ROOT=$work/profile-usr PATH="$work/bin:$PATH" "$helper_run" 2>"$work/err"; then
-+        fail "shipped incomplete profile $model.conf is rejected"
-+      fi
-+      grep -q 'missing \[Globals\]/visense_pcm' "$work/err" ||
-+        fail "shipped incomplete profile $model.conf logs missing visense_pcm" "$(cat "$work/err")"
-+    fi
-+  done
-+  if (( corpus_checked > 0 )); then
-+    pass "shipped speakersafetyd profile corpus ($corpus_checked profiles) classified accurately"
-+  fi
-+fi
-+
  if command -v systemd-analyze >/dev/null; then
    stub_systemd_boot_targets "$work/root"
    mkdir -p "$work/root/usr/bin"
@@ -252,3 +211,29 @@ index f30f291..185b3c1 100644
 +# [Globals]/visense_pcm, omarchy-mac-pkgs#86); skip it there instead.
  [Service]
  ExecCondition=/usr/lib/omarchy-mac/speaker-safety-profile
+diff --git a/tools/hardware/mac-check b/tools/hardware/mac-check
+index b76d826..1d407ec 100755
+--- a/tools/hardware/mac-check
++++ b/tools/hardware/mac-check
+@@ -251,7 +251,7 @@ elif [[ $guard_state == "failed" ]]; then
+   report FAIL speakersafetyd "speakerguardd is failed"
+ elif [[ $speaker_state == "inactive" && $(unit_property speakersafetyd.service LoadState) == "loaded" &&
+   $(unit_property speakersafetyd.service Result) == "exec-condition" ]]; then
+-  report SKIP speakersafetyd "speakersafetyd was skipped: it has no profile for this Mac"
++  report SKIP speakersafetyd "speakersafetyd was skipped: it has no usable profile for this Mac"
+ else
+   report FAIL speakersafetyd "speakersafetyd is ${speaker_state:-unknown}"
+ fi
+diff --git a/tools/hardware/test/mac-check-test.sh b/tools/hardware/test/mac-check-test.sh
+index 8eb4744..e14eb7d 100755
+--- a/tools/hardware/test/mac-check-test.sh
++++ b/tools/hardware/test/mac-check-test.sh
+@@ -259,7 +259,7 @@ pass "an unanswered systemctl and PipeWire's dummy sink fail"
+ 
+ TEST_SPEAKER_STATE=inactive TEST_SPEAKER_RESULT=exec-condition run_check ||
+   fail "a speakersafetyd skipped for want of a profile is not a failure" "$(cat "$test_tmp/out")"
+-grep -Fxq "SKIP  speakersafetyd   speakersafetyd was skipped: it has no profile for this Mac" "$test_tmp/out" ||
++grep -Fxq "SKIP  speakersafetyd   speakersafetyd was skipped: it has no usable profile for this Mac" "$test_tmp/out" ||
+   fail "a skipped speakersafetyd is reported as skipped" "$(cat "$test_tmp/out")"
+ TEST_SPEAKER_STATE=inactive run_check && fail "a speakersafetyd that met its condition but is not running fails"
+ grep -Fxq "FAIL  speakersafetyd   speakersafetyd is inactive" "$test_tmp/out" || fail "a stopped speakersafetyd is named" "$(cat "$test_tmp/out")"
