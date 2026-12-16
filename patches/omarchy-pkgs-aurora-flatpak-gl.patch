@@ -47,10 +47,10 @@ index 0000000..68403a9
 +SOFTWARE.
 diff --git a/pkgbuilds/aurora-flatpak-gl/PKGBUILD b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 new file mode 100644
-index 0000000..46f337d
+index 0000000..ec3ea3b
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,78 @@
 +pkgname=aurora-flatpak-gl
 +epoch=1
 +# Keep epoch, pkgver, and _commit in exact lockstep with
@@ -62,7 +62,7 @@ index 0000000..46f337d
 +arch=('aarch64')
 +groups=('omarchy-platform-apple-silicon')
 +url='https://github.com/omacom/mesa'
-+license=('MIT' 'BSD-3-Clause' 'SGI-B-2.0' 'GPL-3.0-or-later')
++license=('MIT' 'BSD-3-Clause' 'SGI-B-2.0' 'GPL-3.0-or-later' 'Apache-2.0 WITH LLVM-exception')
 +depends=('flatpak' 'python' 'mesa-aurora' 'vulkan-aurora')
 +makedepends=('flatpak-builder' 'dbus')
 +options=('!strip' '!debug')
@@ -80,7 +80,7 @@ index 0000000..46f337d
 +        LICENSE
 +        user-gl.py
 +        aurora-flatpak-gl-user.service)
-+sha256sums=('fda129de9e0ccd2c455c2be7c8c41d71f7974f149679c30dd6a0aee1a5563f4f'
++sha256sums=('3119db5f91a369f0fb5682a7bb54609a31a4862278fe0e6071ed1a0614a8d0d3'
 +            '32cf9c71aef5f13664369f299a2872835302410fd1a03ddca2a13a87879357b3'
 +            'e193fb70d360d81729615a18e9eb08dd715839f78767d82fde218727b1ca49f2'
 +            'e772d30cc3cae28706716bee63f7cdb77eaf193790720dcfb4901c188449ce57'
@@ -94,6 +94,7 @@ index 0000000..46f337d
 +build() {
 +  export AURORA_MESA_COMMIT=$_commit AURORA_MESA_SHA256=$_sha256
 +  # Build in makepkg's isolated home. Never use a host Flatpak installation.
++  unset FLATPAK_USER_DIR
 +  export XDG_DATA_HOME="$srcdir/flatpak-data" XDG_CACHE_HOME="$srcdir/flatpak-cache"
 +  export XDG_RUNTIME_DIR="$srcdir/flatpak-runtime"
 +  install -d -m700 "$XDG_RUNTIME_DIR"
@@ -171,10 +172,10 @@ index 0000000..ae8f28c
 +--security-opt apparmor=unconfined` or `--privileged`).
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
 new file mode 100755
-index 0000000..6d72234
+index 0000000..daaa61f
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
-@@ -0,0 +1,261 @@
+@@ -0,0 +1,289 @@
 +#!/bin/bash
 +# aurora-flatpak-gl enable|disable|status
 +#
@@ -291,7 +292,7 @@ index 0000000..6d72234
 +}
 +
 +remote_names() {
-+  flatpak remotes --system --columns=name || {
++  flatpak remotes --system --show-disabled --columns=name || {
 +    echo "aurora-flatpak-gl: failed to query remotes" >&2
 +    return 1
 +  }
@@ -302,11 +303,36 @@ index 0000000..6d72234
 +add_remote() {
 +  local name=$1 url=$2 title=$3 remotes=$4
 +  if grep -qxF "$name" <<< "$remotes"; then
-+    flatpak remote-modify --system --url="$url" "$name"
++    flatpak remote-modify --system --enable --url="$url" "$name"
 +  else
 +    flatpak remote-add --system --no-gpg-verify --no-enumerate --no-use-for-deps \
 +      --title="$title" "$name" "$url"
 +  fi
++}
++
++is_unset_in_overrides() {
++  local key=$1 section='' line v item
++  local -a items=()
++  [ -f "$overrides" ] || return 1
++  while IFS= read -r line || [ -n "$line" ]; do
++    line=${line%$'\r'}
++    line=${line#"${line%%[![:space:]]*}"}
++    line=${line%"${line##*[![:space:]]}"}
++    case $line in
++      \[*\]) section=$line; continue ;;
++    esac
++    [ "$section" = '[Context]' ] || continue
++    case $line in
++      unset-environment=*)
++        v=${line#unset-environment=}
++        IFS=';' read -ra items <<< "$v"
++        for item in "${items[@]}"; do
++          [ "$item" = "$key" ] && return 0
++        done
++        ;;
++    esac
++  done < "$overrides"
++  return 1
 +}
 +
 +install_ref() {
@@ -334,6 +360,9 @@ index 0000000..6d72234
 +      for value in "${managed_vk[@]}" "$egl_native" "$dri_old_native" "$dri_native" "$env_ld"; do
 +        [ "${value%%=*}" != "$key" ] || managed+=(-e "$value")
 +      done
++      if is_unset_in_overrides "$key"; then
++        continue
++      fi
 +      if [ -f "$overrides" ] && grep -q "^$key=" "$overrides" &&
 +         grep "^$key=" "$overrides" | grep -qvxF "${managed[@]}"; then
 +        continue
@@ -458,10 +487,10 @@ index 0000000..58347c7
 +ExecStop=/usr/bin/python3 %t/aurora-flatpak-gl/user-gl.py stop
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install
 new file mode 100644
-index 0000000..84d7667
+index 0000000..b98eaa7
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install
-@@ -0,0 +1,13 @@
+@@ -0,0 +1,27 @@
 +post_install() {
 +  /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl enable || \
 +    echo 'Aurora Flatpak GL setup failed; run /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl enable to retry.' >&2
@@ -472,6 +501,20 @@ index 0000000..84d7667
 +}
 +
 +pre_remove() {
++  # Stop active user units before pacman removes the unit file and Arch's
++  # 30-systemd-daemon-reload-user.hook reloads user managers (dropping ExecStop).
++  if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && \
++     ! systemd-detect-virt -q --chroot 2>/dev/null; then
++    for unit in $(systemctl --system list-units --type=service --state=active \
++        --no-legend --plain 'user@*.service' 2>/dev/null | awk '{print $1}'); do
++      uid=${unit#user@}
++      uid=${uid%.service}
++      case $uid in
++        ''|*[!0-9]*) continue ;;
++      esac
++      systemctl --user -M "${uid}@.host" stop aurora-flatpak-gl-user.service 2>/dev/null || true
++    done
++  fi
 +  /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl disable || \
 +    echo 'Aurora Flatpak GL cleanup failed; run /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl disable manually if needed.' >&2
 +}
@@ -775,10 +818,10 @@ index 0000000..af1e476
 +      - install -Dm644 ../COPYING ${FLATPAK_DEST}/share/licenses/libva-v4l2-request-avd/COPYING
 diff --git a/pkgbuilds/aurora-flatpak-gl/test.sh b/pkgbuilds/aurora-flatpak-gl/test.sh
 new file mode 100755
-index 0000000..d4c9256
+index 0000000..6dbbd7b
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/test.sh
-@@ -0,0 +1,143 @@
+@@ -0,0 +1,303 @@
 +#!/bin/bash
 +set -euo pipefail
 +
@@ -922,6 +965,166 @@ index 0000000..d4c9256
 +
 +print("PASS: aurora-flatpak-gl unit tests")
 +PY
++
++# 3. Verify aurora-flatpak-gl enable/disable/remove_overrides/installed_icd_mode
++#    behavior with a stub flatpak binary.
++tmp_gl=$(mktemp -d -t aurora-flatpak-gl-sh-XXXXXX)
++trap 'rm -rf "$tmp_gl"' EXIT
++mkdir -p "$tmp_gl/bin" "$tmp_gl/repo/objects" \
++  "$tmp_gl/repo/refs/heads/runtime/org.freedesktop.Platform.GL.aurora/aarch64" \
++  "$tmp_gl/installed/files/vulkan/icd.d"
++touch "$tmp_gl/repo/refs/heads/runtime/org.freedesktop.Platform.GL.aurora/aarch64/26.08"
++printf '{"ICD":{"library_path":"/usr/lib/aarch64-linux-gnu/GL/aurora/lib/libvulkan_asahi.so"}}\n' \
++  > "$tmp_gl/installed/files/vulkan/icd.d/asahi_icd.aarch64.json"
++
++cat > "$tmp_gl/bin/flatpak" <<'STUB'
++#!/bin/bash
++set -euo pipefail
++log=${STUB_FLATPAK_LOG:?}
++state=${STUB_FLATPAK_STATE:?}
++overrides=${AURORA_FLATPAK_GL_OVERRIDES:?}
++printf '%s\n' "$*" >> "$log"
++case "${1-}" in
++  remotes)
++    show_disabled=0
++    for a in "$@"; do [ "$a" = "--show-disabled" ] && show_disabled=1; done
++    if [ -f "$state/remote-enabled" ]; then
++      echo "aurora-gl"
++    elif [ -f "$state/remote-disabled" ] && [ "$show_disabled" -eq 1 ]; then
++      echo "aurora-gl"
++    fi
++    ;;
++  remote-add)
++    [ ! -f "$state/remote-enabled" ] && [ ! -f "$state/remote-disabled" ] || {
++      echo "remote aurora-gl already exists" >&2; exit 1
++    }
++    touch "$state/remote-enabled"
++    ;;
++  remote-modify)
++    rm -f "$state/remote-disabled"
++    touch "$state/remote-enabled"
++    ;;
++  remote-delete)
++    rm -f "$state/remote-enabled" "$state/remote-disabled"
++    ;;
++  install)
++    touch "$state/installed"
++    ;;
++  pin)
++    if [[ " $* " == *" --remove "* ]]; then
++      rm -f "$state/pinned"
++    else
++      touch "$state/pinned"
++    fi
++    ;;
++  uninstall)
++    rm -f "$state/installed"
++    ;;
++  list)
++    if [ -f "$state/installed" ]; then
++      echo "org.freedesktop.Platform.GL.aurora/aarch64/26.08"
++    fi
++    ;;
++  info)
++    echo "${STUB_FLATPAK_LOC:?}"
++    ;;
++  override)
++    for a in "$@"; do
++      case $a in
++        --env=*)
++          kv=${a#--env=}
++          k=${kv%%=*}
++          mkdir -p "$(dirname "$overrides")"
++          if [ ! -f "$overrides" ]; then
++            printf '[Environment]\n' > "$overrides"
++          elif ! grep -qxF '[Environment]' "$overrides"; then
++            printf '\n[Environment]\n' >> "$overrides"
++          fi
++          grep -v "^$k=" "$overrides" > "$overrides.tmp" || true
++          mv "$overrides.tmp" "$overrides"
++          printf '%s\n' "$kv" >> "$overrides"
++          ;;
++      esac
++    done
++    ;;
++  *)
++    echo "unexpected stub flatpak call: $*" >&2
++    exit 1
++    ;;
++esac
++STUB
++chmod +x "$tmp_gl/bin/flatpak"
++
++mkdir -p "$tmp_gl/state"
++run_gl() {
++  PATH="$tmp_gl/bin:$PATH" \
++  STUB_FLATPAK_LOG="$tmp_gl/log" \
++  STUB_FLATPAK_STATE="$tmp_gl/state" \
++  STUB_FLATPAK_LOC="$tmp_gl/installed" \
++  AURORA_FLATPAK_GL_REPO="$tmp_gl/repo" \
++  AURORA_FLATPAK_GL_OVERRIDES="$tmp_gl/overrides/global" \
++    "$PKG_DIR/aurora-flatpak-gl" "$@"
++}
++
++# 3a. Fresh enable installs, pins, and writes all 4 driver keys (asahi_icd layout).
++run_gl enable
++[ -f "$tmp_gl/state/remote-enabled" ] && [ -f "$tmp_gl/state/installed" ] && [ -f "$tmp_gl/state/pinned" ]
++grep -qxF 'VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json' "$tmp_gl/overrides/global"
++grep -qxF 'LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/mesa:/app/lib' "$tmp_gl/overrides/global"
++
++# 3b. Re-enable with disabled remote re-enables via remote-modify --enable, and preserves
++#     both admin custom env values and [Context] unset-environment=.
++rm -f "$tmp_gl/state/remote-enabled"
++touch "$tmp_gl/state/remote-disabled"
++cat > "$tmp_gl/overrides/global" <<'EOF'
++[Context]
++unset-environment=VK_DRIVER_FILES;OTHER_VAR;
++
++[Environment]
++LIBGL_DRIVERS_PATH=/custom/dri
++LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/mesa:/app/lib
++EOF
++: > "$tmp_gl/log"
++run_gl enable
++[ -f "$tmp_gl/state/remote-enabled" ] && [ ! -f "$tmp_gl/state/remote-disabled" ]
++grep -q 'remote-modify --system --enable' "$tmp_gl/log"
++! grep -q '^VK_DRIVER_FILES=' "$tmp_gl/overrides/global"
++grep -qxF 'LIBGL_DRIVERS_PATH=/custom/dri' "$tmp_gl/overrides/global"
++grep -qxF '__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json' "$tmp_gl/overrides/global"
++
++# 3c. Disable removes only managed lines, preserves custom/unset-environment, and deletes
++#     even a disabled remote.
++rm -f "$tmp_gl/state/remote-enabled"
++touch "$tmp_gl/state/remote-disabled"
++run_gl disable
++[ ! -f "$tmp_gl/state/remote-disabled" ] && [ ! -f "$tmp_gl/state/installed" ] && [ ! -f "$tmp_gl/state/pinned" ]
++grep -qxF 'LIBGL_DRIVERS_PATH=/custom/dri' "$tmp_gl/overrides/global"
++grep -qxF 'unset-environment=VK_DRIVER_FILES;OTHER_VAR;' "$tmp_gl/overrides/global"
++! grep -q '^LD_LIBRARY_PATH=' "$tmp_gl/overrides/global"
++! grep -q '^__EGL_VENDOR_LIBRARY_FILENAMES=' "$tmp_gl/overrides/global"
++
++# 3d. Disable removes the overrides file completely when only managed lines remain.
++rm -f "$tmp_gl/overrides/global"
++run_gl enable
++[ -f "$tmp_gl/overrides/global" ]
++run_gl disable
++[ ! -e "$tmp_gl/overrides/global" ]
++
++# 3e. Masked and unmasked aurora_icd layouts are detected cleanly.
++printf '{"ICD":{"library_path":"/usr/lib/aarch64-linux-gnu/GL/aurora/lib/libvulkan_aurora.so"}}\n' \
++  > "$tmp_gl/installed/files/vulkan/icd.d/aurora_icd.aarch64.json"
++printf '{"comment":"Masked by org.freedesktop.Platform.GL.aurora"}\n' \
++  > "$tmp_gl/installed/files/vulkan/icd.d/asahi_icd.aarch64.json"
++run_gl enable
++grep -qxF 'VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/aurora_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json' "$tmp_gl/overrides/global"
++run_gl disable
++
++rm -f "$tmp_gl/installed/files/vulkan/icd.d/asahi_icd.aarch64.json"
++run_gl enable
++grep -qxF 'VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/aurora_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json' "$tmp_gl/overrides/global"
++run_gl disable
++
++echo "PASS: aurora-flatpak-gl shell lifecycle tests"
 diff --git a/pkgbuilds/aurora-flatpak-gl/user-gl.py b/pkgbuilds/aurora-flatpak-gl/user-gl.py
 new file mode 100644
 index 0000000..d4f920d
@@ -1178,7 +1381,7 @@ index 6457026..c950b21 100644
   {"dir":"aurora-touchid-rearm","pkgbase":"aurora-touchid-rearm","arches":["aarch64"],"names":["aurora-touchid-rearm"],"provides":[],"replaces":[]},
 diff --git a/tests/aurora-flatpak-gl-lockstep.sh b/tests/aurora-flatpak-gl-lockstep.sh
 new file mode 100755
-index 0000000..1bb3577
+index 0000000..499493a
 --- /dev/null
 +++ b/tests/aurora-flatpak-gl-lockstep.sh
 @@ -0,0 +1,36 @@
@@ -1190,7 +1393,7 @@ index 0000000..1bb3577
 +# host apps stay on the same DRM UAPI and driver fixes while allowing
 +# independent pkgrel rebuilds.
 +
-+REPO_ROOT=$(realpath "${BASH_SOURCE[0]%/*}/..")
++REPO_ROOT=$(realpath "$(dirname -- "${BASH_SOURCE[0]}")/..")
 +PKGBUILDS=${1:-"$REPO_ROOT/pkgbuilds"}
 +MESA="$PKGBUILDS/mesa-aurora"
 +FLATPAK_GL="$PKGBUILDS/aurora-flatpak-gl"

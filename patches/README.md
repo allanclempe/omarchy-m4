@@ -295,3 +295,5 @@ docker run --rm -v "$PWD:/workspace:ro" -w /workspace \
 node --test tests/pr-workflow-approval.cjs tests/sync-upstream-summary.cjs tests/builder-image.cjs
 ```
 
+To change it, apply it to a branch at `07d329e`, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 07d329e HEAD > patches/omarchy-pkgs-aurora-flatpak-gl.patch`.
+
