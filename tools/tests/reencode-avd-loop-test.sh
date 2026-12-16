@@ -97,7 +97,7 @@ if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
     ng "--dry-run output unexpected: $dry_out"
   fi
 
-  if enc_out=$(bash "$SCRIPT" --crf 18 --preset ultrafast --mvrange 512 --refs 5 "$SRC" "$OUT" 2>&1) &&
+  if enc_out=$(bash "$SCRIPT" --crf 18 --preset veryfast --mvrange 512 --refs 5 "$SRC" "$OUT" 2>&1) &&
      [[ -f "$OUT" ]] && grep -q '^OK:' <<<"$enc_out"; then
     ok "synthetic 2-frame re-encode succeeds"
   else
@@ -105,14 +105,15 @@ if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
   fi
 
   codec=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name -of default=nw=1:nk=1 "$OUT")
+  profile=$(ffprobe -v error -select_streams v:0 -show_entries stream=profile -of default=nw=1:nk=1 "$OUT")
   level=$(ffprobe -v error -select_streams v:0 -show_entries stream=level -of default=nw=1:nk=1 "$OUT")
   frames=$(ffprobe -v error -select_streams v:0 -show_entries stream=nb_frames -of default=nw=1:nk=1 "$OUT")
   csp=$(ffprobe -v error -select_streams v:0 -show_entries stream=color_space -of default=nw=1:nk=1 "$OUT")
   tb=$(ffprobe -v error -select_streams v:0 -show_entries stream=time_base -of default=nw=1:nk=1 "$OUT")
-  if [[ "$codec" == "h264" && "$level" == "60" && "$frames" == "2" && "$csp" == "smpte170m" && "$tb" == "1/12288" ]]; then
-    ok "output preserves h264 level 6.0, 2 frames, smpte170m, time_base 1/12288"
+  if [[ "$codec" == "h264" && "$profile" == "High" && "$level" == "60" && "$frames" == "2" && "$csp" == "smpte170m" && "$tb" == "1/12288" ]]; then
+    ok "output preserves h264 High level 6.0, 2 frames, smpte170m, time_base 1/12288"
   else
-    ng "output metadata mismatch: codec=$codec level=$level frames=$frames csp=$csp tb=$tb"
+    ng "output metadata mismatch: codec=$codec profile=$profile level=$level frames=$frames csp=$csp tb=$tb"
   fi
 
   # Same-file / symlink-to-same-file guard must refuse before ffmpeg -y truncates input
@@ -126,7 +127,7 @@ if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
   fi
 
   # Symlinked input reports target file size (stat -L), not symlink path length
-  if sym_out=$(bash "$SCRIPT" --crf 18 --preset ultrafast --mvrange 512 "$TMP/src-link.mp4" "$TMP/out-sym.mp4" 2>&1) &&
+  if sym_out=$(bash "$SCRIPT" --crf 18 --preset veryfast --mvrange 512 "$TMP/src-link.mp4" "$TMP/out-sym.mp4" 2>&1) &&
      grep -q "size=${src_size_before}->" <<<"$sym_out"; then
     ok "symlinked input reports target file size via stat -L"
   else

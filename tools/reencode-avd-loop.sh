@@ -278,10 +278,7 @@ out_profile=$(probe_field stream=profile "$OUTPUT")
 out_level=$(probe_field stream=level "$OUTPUT")
 out_pix_fmt=$(probe_field stream=pix_fmt "$OUTPUT")
 [[ "$out_codec" == "h264" ]] || die "expected h264 codec, got ${out_codec:-unset}"
-case "$out_profile" in
-  High|Main|Baseline|"Constrained Baseline") ;;
-  *) die "expected H.264 8-bit profile (<=High), got ${out_profile:-unset}" ;;
-esac
+[[ "$out_profile" == "High" ]] || die "expected H.264 High profile, got ${out_profile:-unset}"
 [[ "$out_level" == "60" ]] || die "expected H.264 level 6.0 (60), got ${out_level:-unset}"
 [[ "$out_pix_fmt" == "yuv420p" ]] || die "expected yuv420p, got ${out_pix_fmt:-unset}"
 
