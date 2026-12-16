@@ -3375,3 +3375,36 @@ After live visual comparison against native macOS 27.2 showed the userspace stab
     - `aurora-silicon/camera-denoise#31` merged (2026-12-12) with generic `[of:apple,center-stage]` DT pre-probe fallback (explicitly covering J614c/J616c), superseding `patches/camera-denoise-j616c-j614c-boards.patch`; `aurora-silicon/linux#5686` and `#5687` also merged into `main`.
     - Scrubbed the H17 ISP parity series on `main` (`efaeacb1b225`) to satisfy Aurora's provenance policy and `#5688`'s review feedback: dropped `0x0a15` (`be_lasetting`, measured ~0 difference in `j1213-122914-5893`) and unnamed opcodes (`0x040f`, `0x0411`, `0x0242`, `0x0255`), replaced raw `mbnr_cfg` words with named `band_weights[10]=0x80` and `band_enable[5]=1`, started face detection (`0x0d00`) after privacy approval and before `CH_START` with full unwind on `CH_START` failure, and added `isp_test_h17_ae_and_lifecycle` (including failed `CH_START` unwind) and `isp_test_h17_p010_and_legacy_unchanged`. Verified at exact head `7b8b1e61a713` (`checkpatch --strict` 0/0/0, `ARCH=arm64 LLVM=1 W=1 KCFLAGS="-Werror"` 0 warnings, `run-host-tests.py --only isp` 45/45, UML KUnit `apple-isp-camera` 43/43, J616c run `j1213-163253-87c4`: 2 raw 1080p30 start/stop cycles, 1080p60 at `60.10 fps` -> 1080p30, PipeWire `dY=0.157, eq0=84.3%, le1=100.0%, dU=0.046, dV=0.052, edgeUV=0.7/0.7`, `0` ISP/ANE warnings or errors), refreshed `patches/linux-h17-isp-camera-parity.patch`, and opened [aurora-silicon/linux#6007](https://github.com/aurora-silicon/linux/pull/6007) (relating to `#5688`). Kept `m4-max-16` lease held as requested.
 
+### 9.127 Hackerman and Ristretto background loops re-encoded with `mvrange=512` for Apple AVD (OMS-105, 2026-12-16)
+
+Apple's AVD hardware H.264 decoder enforces Level <=5.2 motion-vector bounds (±2048 H, ±512 V), whereas `hackerman/1-synth-scape.mp4` (`3840×2720`, 92 frames, 24 fps, `1/12288` timebase, High L6.0, `yuv420p`, `smpte170m`, x264 `veryslow` `ref=16` `crf=18.0`, `3,692,696` B) and `ristretto/0-launch.mp4` (`3840×2560`, 336 frames, 24 fps, `1/12288` timebase, High L6.0, `yuv420p`, `smpte170m`, x264 `veryslow` `ref=16` `crf=23.0`, `925,248` B) in `omacom/omarchy-themes-loops` exceed Level 5.2 macroblock limits, auto-bump to Level 6.0, and emit unconstrained motion vectors beyond AVD's bounds ([omacom/omarchy#21906](https://github.com/omacom/omarchy/issues/21906)). On an 8 GiB M1 Air (`apple,j313`), `hackerman`'s `ref=16` at `3840×2720` also exhausts AVD DMA-BUF allocation (`avd 269080000.avd: dma alloc of size 34635776 failed`, surface `0x04000013`), losing 73/92 frames.
+
+- **Reproducible encoder & verifier (`tools/reencode-avd-loop.sh`, tests in `tools/tests/reencode-avd-loop-test.sh`):**
+  - Probes input colour tags (`color_range`/`color_space`/`color_transfer`/`color_primaries`), `time_base`, and `nb_frames`, and re-encodes with `libx264` High L6.0 `yuv420p`, `-an`, `-movflags +faststart`, and `-x264-params bframes=0:keyint=infinite:scenecut=0:mvrange=512` (plus optional `--refs`), preserving every `omarchy-themes-loops` `bin/check` invariant (single keyframe, zero B-frames, matching frame count, colour tags, duration <= 20 s).
+  - `--verify-avd` diffs software `framemd5` (`-pix_fmt nv12`) against strict VA-API hardware decode (`LIBVA_DRIVER_NAME=v4l2_request`, `-hwaccel vaapi -hwaccel_output_format vaapi -vf hwdownload,format=nv12`), failing loudly if `libva-v4l2request` / `[avd]` is not active.
+  - Offline verification: `bash tools/tests/reencode-avd-loop-test.sh` **11/11 PASS** (`bash -n`, `--help`, CLI validation, `--dry-run`, synthetic 2-frame re-encode + `ffprobe` metadata check).
+- **Candidate re-encodes (kept outside git; ready as fallback if maintainers cannot re-export from original masters):**
+  - `hackerman/1-synth-scape.mp4` (`--crf 17 --preset slow --mvrange 512`, `ref=5`): `4,116,268` B (`1.115×` of `3,692,696` B), sha256 `6c6735f10a41e321ce93addd4b5fd477e257608d4b237c5c7093ebe4f180d052`, SSIM All `0.998813` (`29.25 dB`), PSNR avg `54.12 dB`, VMAF **`97.12`**.
+  - `ristretto/0-launch.mp4` (`--crf 18 --preset veryslow --mvrange 512 --refs 5`): `1,308,488` B (`1.414×` of `925,248` B), sha256 `7ac7c063dcb2375641efe9315af930fbf8d17835e228d85a290914b8cb758d16`, SSIM All `0.999806` (`37.12 dB`), PSNR avg `61.17 dB`, VMAF **`96.78`**.
+  - `omarchy-themes-loops/bin/check` against `omacom/omarchy-themes-backgrounds`: **`12 loops match their stills`** (exit 0).
+- **3-Mac strict VA-API hardware AVD `framemd5` verification (all temp files cleaned up on exit):**
+  - Packages across all 3 Macs: `ffmpeg 2:9.1-2`, `libva-v4l2_request-avd 1.3.r11.r169.gc653eaa-2`, `avd-fw 0.2.aurora4-1`; kernels `7.3.0-14-1-ARCH` (`linux-aurora 7.3.0.aurora14-1`) on `apple,j313` and `apple,j314s`, and `7.3.0-11-1.1-ARCH` (`linux-aurora 7.3.0.aurora11-1.1`) on `apple,j616c`.
+
+  | Loop (`omarchy-themes-loops`) | Frames | `apple,j313` (T8103, `/dev/video16`) | `apple,j314s` (T6000, `/dev/video10`) | `apple,j616c` (T6041, `/dev/video19`) |
+  | --- | ---: | --- | --- | --- |
+  | `catppuccin/1-totoro.mp4` (shipped) | 192 | — | — | `0/192` |
+  | `catppuccin-latte/1-color-fade.mp4` (shipped) | 384 | — | — | `0/384` |
+  | `ethereal/1-cosmic.mp4` (shipped) | 480 | — | — | `0/480` |
+  | `everforest/1-tree-tops.mp4` (shipped) | 240 | — | — | `0/240` |
+  | `flexoki-light/1-orb.mp4` (shipped) | 384 | — | — | `0/384` |
+  | `lumon/01-united-in-severance.mp4` (shipped) | 240 | — | — | `0/240` |
+  | `lupine/01-cherry-blossom-bokeh.mp4` (shipped) | 288 | — | — | `0/288` |
+  | `rose-pine/1-funky-shapes.mp4` (shipped) | 336 | — | — | `0/336` |
+  | `vantablack/0-dot-hands.mp4` (shipped) | 194 | — | — | `0/194` |
+  | `white/1-white.mp4` (shipped) | 288 | — | — | `0/288` |
+  | `hackerman/1-synth-scape.mp4` (shipped) | 92 | **FAIL** (DMA alloc fail, 73/92 lost) | **9/92** mismatches | **9/92** mismatches |
+  | `ristretto/0-launch.mp4` (shipped) | 336 | **12/336** mismatches | **12/336** mismatches | **12/336** mismatches |
+  | `hackerman/1-synth-scape.mp4` (`mvrange=512`, `ref=5`) | 92 | **`0/92`** | **`0/92`** | **`0/92`** |
+  | `ristretto/0-launch.mp4` (`mvrange=512`, `ref=5`) | 336 | **`0/336`** | **`0/336`** | **`0/336`** |
+
+
