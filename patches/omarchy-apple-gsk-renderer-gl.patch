@@ -1,26 +1,19 @@
 diff --git a/default/hypr/apple.lua b/default/hypr/apple.lua
 new file mode 100644
-index 0000000..a7717f4
+index 0000000..e1b3e4a
 --- /dev/null
 +++ b/default/hypr/apple.lua
-@@ -0,0 +1,19 @@
-+-- GTK 4.24 defaults to the Vulkan renderer, which segfaults inside
-+-- vkAcquireNextImageKHR(VK_NULL_HANDLE) on Apple Silicon when Mesa's
-+-- Honeykrisp memory reserve rejects vkCreateSwapchainKHR under memory
-+-- pressure (omacom/omarchy#17932). Use the OpenGL renderer by default on
-+-- Apple Silicon until a fixed gtk4 release ships. To choose another renderer,
-+-- export GSK_RENDERER before Hyprland starts or set it with hl.env in your
-+-- Hyprland config, which loads after this (removing a hyprland.lua override
-+-- takes effect on the next login after clearing systemd --user via
-+-- systemctl --user unset-environment GSK_RENDERER or a user-manager restart;
-+-- within the current session, set hl.env("GSK_RENDERER", "gl") explicitly).
-+
+@@ -0,0 +1,12 @@
 +local paths = require("default.hypr.paths")
 +
-+local existing = os.getenv("GSK_RENDERER")
-+if (existing == nil or existing == "")
-+  and o.shell_succeeds(o.shell_quote(paths.omarchy_path .. "/bin/omarchy-hw-aarch64-apple"))
-+then
++if o.shell_succeeds(o.shell_quote(paths.omarchy_path .. "/bin/omarchy-hw-aarch64-apple")) then
++  -- GTK 4.24 defaults to the Vulkan renderer, which segfaults inside
++  -- vkAcquireNextImageKHR(VK_NULL_HANDLE) on Apple Silicon when Mesa's
++  -- Honeykrisp memory reserve rejects vkCreateSwapchainKHR under memory
++  -- pressure (omacom/omarchy#17932). Use the OpenGL renderer by default on
++  -- Apple Silicon until a fixed gtk4 release ships. To choose another
++  -- renderer, set GSK_RENDERER with hl.env in your Hyprland config, which
++  -- loads after this.
 +  hl.env("GSK_RENDERER", "gl")
 +end
 diff --git a/default/hypr/envs.lua b/default/hypr/envs.lua
@@ -36,17 +29,18 @@ index ef4b2cf..0e36b34 100644
  hl.config({
    xwayland = {
 diff --git a/test/shell.d/hyprland-default-config-test.sh b/test/shell.d/hyprland-default-config-test.sh
-index 79d1ec1..23e9afb 100644
+index 79d1ec1..13abaa5 100644
 --- a/test/shell.d/hyprland-default-config-test.sh
 +++ b/test/shell.d/hyprland-default-config-test.sh
-@@ -367,3 +367,31 @@ focus(other)
+@@ -367,3 +367,32 @@ focus(other)
  assert(cursor_timeout == 5, "a user's own cursor timeout should survive leaving a game")
  LUA
  pass "touchpad stays live while typing and an idle cursor hides only while a game has focus"
 +
-+# On Apple Silicon, envs.lua defaults GSK_RENDERER to gl when unset or empty,
-+# leaves pre-set GSK_RENDERER alone, and does nothing on other platforms.
-+for case in "true:__UNSET__:gl" "true::gl" "true:vulkan:" "false:__UNSET__:"; do
++# On Apple Silicon, envs.lua sets GSK_RENDERER=gl unconditionally (matching
++# nvidia.lua, so removing a hyprland.lua override takes effect on reload),
++# and does nothing on other platforms.
++for case in "true:__UNSET__:gl" "true::gl" "true:vulkan:gl" "false:__UNSET__:"; do
 +  IFS=: read -r is_apple preset expected <<<"$case"
 +  env_cmd=(env)
 +  if [[ $preset == "__UNSET__" ]]; then
@@ -70,4 +64,4 @@ index 79d1ec1..23e9afb 100644
 +  "expected GSK_RENDERER=" .. expected .. ", got " .. tostring(envs.GSK_RENDERER))
 +LUA
 +done
-+pass "apple.lua defaults GSK_RENDERER=gl on Apple Silicon unless already set"
++pass "apple.lua sets GSK_RENDERER=gl unconditionally on Apple Silicon"

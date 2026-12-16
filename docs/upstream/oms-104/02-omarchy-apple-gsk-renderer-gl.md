@@ -7,8 +7,8 @@
 ## Body
 
 ### What
-- Add `default/hypr/apple.lua` (required from `default/hypr/envs.lua` next to `default/hypr/nvidia.lua`) setting `hl.env("GSK_RENDERER", "gl")` on Apple Silicon (`omarchy-hw-aarch64-apple`) when `GSK_RENDERER` is unset or empty.
-- Add a test case to `test/shell.d/hyprland-default-config-test.sh` verifying Apple Silicon defaults to `gl` when unset or empty, respects a pre-set `GSK_RENDERER`, and leaves non-Apple platforms untouched.
+- Add `default/hypr/apple.lua` (required from `default/hypr/envs.lua` next to `default/hypr/nvidia.lua`) setting `hl.env("GSK_RENDERER", "gl")` unconditionally on Apple Silicon (`omarchy-hw-aarch64-apple`), matching `default/hypr/nvidia.lua`.
+- Add a test case to `test/shell.d/hyprland-default-config-test.sh` verifying Apple Silicon sets `GSK_RENDERER=gl` unconditionally (including when already present in the environment) and leaves non-Apple platforms untouched.
 
 ### Why
 Fixes #17932.
@@ -17,7 +17,7 @@ GTK 4.24 defaults to the Vulkan renderer. On Apple Silicon, Mesa's Honeykrisp dr
 
 Upstream GTK bug report: `<link to GNOME/gtk issue from 01-gnome-gtk-vulkan-swapchain-oom-crash.md>`.
 
-This is a platform workaround gated on a fixed `gtk4` release, mirroring `default/hypr/nvidia.lua`. Users who want Vulkan can still override `GSK_RENDERER` before Hyprland starts (`~/.config/uwsm/env`) or in `~/.config/hypr/hyprland.lua` (`hl.env("GSK_RENDERER", "vulkan")`); because `apple.lua` checks `os.getenv("GSK_RENDERER")`, removing a `hyprland.lua` override takes effect on the next login after clearing `systemd --user` (`systemctl --user unset-environment GSK_RENDERER` or a user-manager restart); within the current session, set `hl.env("GSK_RENDERER", "gl")` explicitly.
+This is a platform workaround gated on a fixed `gtk4` release, mirroring `default/hypr/nvidia.lua`. Users who want Vulkan can override `GSK_RENDERER` with `hl.env("GSK_RENDERER", "vulkan")` in `~/.config/hypr/hyprland.lua` (which loads after `default.hypr.omarchy`), and removing that line restores `gl` on reload.
 
 `bin/omarchy-system-session` requires no changes: `cmd_finalize()` already runs `dbus-update-activation-environment --systemd --all`, propagating `GSK_RENDERER=gl` to `systemd --user` and D-Bus-activated services.
 
