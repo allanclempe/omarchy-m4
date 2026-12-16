@@ -1,6 +1,6 @@
 diff --git a/pkgbuilds/aurora-flatpak-gl/.omarchy/package.json b/pkgbuilds/aurora-flatpak-gl/.omarchy/package.json
 new file mode 100644
-index 0000000..283d159
+index 00000000..283d1596
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/.omarchy/package.json
 @@ -0,0 +1,4 @@
@@ -10,7 +10,7 @@ index 0000000..283d159
 +}
 diff --git a/pkgbuilds/aurora-flatpak-gl/60-aurora-flatpak-gl.conf b/pkgbuilds/aurora-flatpak-gl/60-aurora-flatpak-gl.conf
 new file mode 100644
-index 0000000..5f90791
+index 00000000..5f907913
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/60-aurora-flatpak-gl.conf
 @@ -0,0 +1,4 @@
@@ -20,7 +20,7 @@ index 0000000..5f90791
 +FLATPAK_GL_DRIVERS=${FLATPAK_GL_DRIVERS:-aurora:default:host}
 diff --git a/pkgbuilds/aurora-flatpak-gl/LICENSE b/pkgbuilds/aurora-flatpak-gl/LICENSE
 new file mode 100644
-index 0000000..68403a9
+index 00000000..68403a9c
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/LICENSE
 @@ -0,0 +1,21 @@
@@ -47,7 +47,7 @@ index 0000000..68403a9
 +SOFTWARE.
 diff --git a/pkgbuilds/aurora-flatpak-gl/PKGBUILD b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 new file mode 100644
-index 0000000..f8d0b4f
+index 00000000..42feacdc
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 @@ -0,0 +1,78 @@
@@ -80,15 +80,15 @@ index 0000000..f8d0b4f
 +        LICENSE
 +        user-gl.py
 +        aurora-flatpak-gl-user.service)
-+sha256sums=('ec78b731ffde29f9964158c05ea88063b2cfade12d0f538fee36955c1ed13f14'
++sha256sums=('2cd44bd0090d7befc6f60f426f75f15ff03674f71d4fe4016d9275ed6e2fda74'
 +            '32cf9c71aef5f13664369f299a2872835302410fd1a03ddca2a13a87879357b3'
 +            'e193fb70d360d81729615a18e9eb08dd715839f78767d82fde218727b1ca49f2'
-+            'e772d30cc3cae28706716bee63f7cdb77eaf193790720dcfb4901c188449ce57'
-+            '3a4f4dad8bce71154b3904a2726d46a6526f7ca8668149dc52e9eb6a2232b144'
++            '27766394ef5f018063288dc25ca51fb3efc5f30f7b89bac7f8775792ae4c3b7d'
++            'b9053fd2ea1540520b789d141fab5e19bfb371ac1bf52efddbfa08e3e52e99f7'
 +            'cef349f4463bc6aae2d8c07d9711c0999ebb61dc850dac96292ba58c3fd41546'
-+            'b85eed842a77591758e030c05ad1ed52bf5c606c3476214d704ce41c601ec0c7'
++            'f652f61c1c826619a818124f39e50805f3c0bfc01091dfad830c5ebd84fff487'
 +            '4dacd52d2a49c7d6d27af38d8190a505c10e23ce6ac98917a69d340676a8c893'
-+            '8522f3b50ef2f967e605ef1a8640d7e6d052cb1119a3f78fe581f886c3aab941'
++            '0bb7a6eb6cc21ba18a88e4d121660717ed07b5586a559544d5c6b02d9b6c389c'
 +            '9e4c24f1a3481f0110e5c0bb49d4cb948ce737ce17155b7e4f4b59edacc3f6a5')
 +
 +build() {
@@ -131,19 +131,17 @@ index 0000000..f8d0b4f
 +}
 diff --git a/pkgbuilds/aurora-flatpak-gl/README.md b/pkgbuilds/aurora-flatpak-gl/README.md
 new file mode 100644
-index 0000000..61f4b8f
+index 00000000..c9385e49
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/README.md
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,40 @@
 +# aurora-flatpak-gl
 +
 +Builds and installs the `aarch64` Flatpak GL extension
 +`org.freedesktop.Platform.GL.aurora//26.08` from the exact `omacom/mesa` commit
 +shipped by `pkgbuilds/mesa-aurora` (enforced by `tests/aurora-flatpak-gl-lockstep.sh`),
 +giving Flatpak apps hardware OpenGL/EGL and Vulkan (Borealis/Honeykrisp)
-+acceleration on Apple Silicon running `linux-aurora` 7.3. The extension also
-+bundles `libva-v4l2-request-avd` driver aliases for apps granted V4L2/media
-+device access (`--device=all`; not yet hardware-verified inside Flatpak).
++acceleration on Apple Silicon running `linux-aurora` 7.3.
 +
 +## How activation works
 +
@@ -152,15 +150,20 @@ index 0000000..61f4b8f
 +  `file:///usr/share/aurora-flatpak-gl/repo`), installs
 +  `runtime/org.freedesktop.Platform.GL.aurora/aarch64/26.08` into the system
 +  Flatpak installation, pins it so `flatpak uninstall --unused` keeps it, and
-+  writes the four system-wide driver environment overrides (`VK_DRIVER_FILES`,
-+  `__EGL_VENDOR_LIBRARY_FILENAMES`, `LIBGL_DRIVERS_PATH`, `LD_LIBRARY_PATH`)
-+  while preserving any administrator-customized override keys.
++  writes the three system-wide driver environment overrides (`VK_DRIVER_FILES`,
++  `__EGL_VENDOR_LIBRARY_FILENAMES`, `LIBGL_DRIVERS_PATH`) while preserving any
++  administrator-customized override keys. `LD_LIBRARY_PATH` is intentionally
++  not set globally so apps' own `finish-args` `LD_LIBRARY_PATH` entries are
++  preserved (`GL.aurora`'s `priority=10` places its Mesa libraries ahead of
++  `GL.default` in `ld.so.cache` via `add-ld-path`; a Mesa-only symlink
++  directory at `/usr/lib/aarch64-linux-gnu/GL/aurora/lib/mesa` remains
++  available for per-app overrides if an app bundles its own Mesa in `/app/lib`).
 +- `/usr/lib/environment.d/60-aurora-flatpak-gl.conf` and
 +  `/etc/profile.d/aurora-flatpak-gl.sh` default `FLATPAK_GL_DRIVERS` to
 +  `aurora:default:host` so Flatpak mounts `GL.aurora` (priority 10) ahead of
 +  Flathub's `GL.default`.
 +- `aurora-flatpak-gl-user.service` runs `user-gl.py` in user sessions to mirror
-+  those four driver defaults into per-user Flatpak overrides (leaving explicit
++  those three driver defaults into per-user Flatpak overrides (leaving explicit
 +  user choices untouched) and removes them cleanly on stop.
 +
 +## Build-environment note
@@ -174,10 +177,10 @@ index 0000000..61f4b8f
 +--security-opt apparmor=unconfined` or `--privileged`).
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
 new file mode 100755
-index 0000000..4b891c0
+index 00000000..5cda66a0
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
-@@ -0,0 +1,287 @@
+@@ -0,0 +1,284 @@
 +#!/bin/bash
 +# aurora-flatpak-gl enable|disable|status
 +#
@@ -207,9 +210,6 @@ index 0000000..4b891c0
 +env_vk_new=$(vk_line aurora_icd.aarch64.json)
 +env_vk_old=$(vk_line asahi_icd.aarch64.json)
 +egl_native="__EGL_VENDOR_LIBRARY_FILENAMES=$a64/glvnd/egl_vendor.d/50_mesa.json"
-+# Flatpak searches /app/lib before runtime extensions in ld.so.cache.
-+# Prefer only Mesa's driver libraries, not the SDK's LLVM or unrelated DSOs.
-+env_ld="LD_LIBRARY_PATH=$a64/aurora/lib/mesa:/app/lib"
 +dri_old_native="LIBGL_DRIVERS_PATH=$a64/lib/dri"
 +dri_native="LIBGL_DRIVERS_PATH=$a64/aurora/lib/dri:$a64/lib/dri"
 +managed_vk=("$env_vk_new" "$env_vk_old")
@@ -352,12 +352,12 @@ index 0000000..4b891c0
 +  done
 +  local line key env_vk
 +  if env_vk=$(installed_vk_line); then
-+    for line in "$env_vk" "$egl_native" "$dri_native" "$env_ld"; do
++    for line in "$env_vk" "$egl_native" "$dri_native"; do
 +      key=${line%%=*}
 +      # Only replace exact values written by this package. An administrator's
 +      # setting for the same key wins even if a packaged line is also present.
 +      local managed=() value
-+      for value in "${managed_vk[@]}" "$egl_native" "$dri_old_native" "$dri_native" "$env_ld"; do
++      for value in "${managed_vk[@]}" "$egl_native" "$dri_old_native" "$dri_native"; do
 +        [ "${value%%=*}" != "$key" ] || managed+=(-e "$value")
 +      done
 +      if is_unset_in_overrides "$key"; then
@@ -438,7 +438,7 @@ index 0000000..4b891c0
 +  # Query both before changing anything: failure is not an empty installation.
 +  refs=$(installed_refs) || return 1
 +  remotes=$(remote_names) || return 1
-+  remove_overrides "${managed_vk[@]}" "$egl_native" "$dri_old_native" "$dri_native" "$env_ld" || return 1
++  remove_overrides "${managed_vk[@]}" "$egl_native" "$dri_old_native" "$dri_native" || return 1
 +  for ref in $refs; do
 +    # A ref that was never pinned has no pattern to remove; that is fine.
 +    flatpak pin --system --remove "$ref" >/dev/null 2>&1 || true
@@ -467,7 +467,7 @@ index 0000000..4b891c0
 +esac
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl-user.service b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl-user.service
 new file mode 100644
-index 0000000..58347c7
+index 00000000..58347c78
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl-user.service
 @@ -0,0 +1,14 @@
@@ -487,7 +487,7 @@ index 0000000..58347c7
 +ExecStop=/usr/bin/python3 %t/aurora-flatpak-gl/user-gl.py stop
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install
 new file mode 100644
-index 0000000..b98eaa7
+index 00000000..b98eaa7e
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install
 @@ -0,0 +1,27 @@
@@ -520,7 +520,7 @@ index 0000000..b98eaa7
 +}
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.sh b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.sh
 new file mode 100644
-index 0000000..2ced277
+index 00000000..2ced277c
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.sh
 @@ -0,0 +1,5 @@
@@ -531,10 +531,10 @@ index 0000000..2ced277
 +fi
 diff --git a/pkgbuilds/aurora-flatpak-gl/build-extension.sh b/pkgbuilds/aurora-flatpak-gl/build-extension.sh
 new file mode 100755
-index 0000000..431d79a
+index 00000000..342f5e9d
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/build-extension.sh
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,49 @@
 +#!/bin/bash
 +# build-extension.sh BRANCH REPO [WORKDIR]
 +#
@@ -555,15 +555,11 @@ index 0000000..431d79a
 +work=${3:-$PWD/gl-aurora-$branch}
 +commit=${AURORA_MESA_COMMIT:?exact Mesa commit is required}
 +sha256=${AURORA_MESA_SHA256:?Mesa archive SHA256 is required}
-+libva_commit=${AURORA_LIBVA_COMMIT:-961df5dfeb9ebd7756106eb42edd12ebd584a5a2}
-+libva_sha256=${AURORA_LIBVA_SHA256:-dc3ac255e02cb3d618708550f787571559d558e212c4fa3855bae9f088c3195d}
 +[[ $branch == 26.08 ]]
 +[[ $commit =~ ^[0-9a-f]{40}$ && $sha256 =~ ^[0-9a-f]{64}$ ]]
-+[[ $libva_commit =~ ^[0-9a-f]{40}$ && $libva_sha256 =~ ^[0-9a-f]{64}$ ]]
 +mkdir -p "$work"
 +manifest=$work/org.freedesktop.Platform.GL.aurora.yml
 +sed -e "s/@BRANCH@/$branch/g" -e "s/@COMMIT@/$commit/g" -e "s/@SHA256@/$sha256/g" \
-+  -e "s/@LIBVA_COMMIT@/$libva_commit/g" -e "s/@LIBVA_SHA256@/$libva_sha256/g" \
 +  "$here/org.freedesktop.Platform.GL.aurora.yml.in" > "$manifest"
 +flatpak-builder --arch=aarch64 --disable-rofiles-fuse --force-clean \
 +  --state-dir="$work/state" "$work/build" "$manifest"
@@ -590,10 +586,10 @@ index 0000000..431d79a
 +echo "exported org.freedesktop.Platform.GL.aurora/aarch64/$branch from $commit"
 diff --git a/pkgbuilds/aurora-flatpak-gl/org.freedesktop.Platform.GL.aurora.yml.in b/pkgbuilds/aurora-flatpak-gl/org.freedesktop.Platform.GL.aurora.yml.in
 new file mode 100644
-index 0000000..af1e476
+index 00000000..a9ba3524
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/org.freedesktop.Platform.GL.aurora.yml.in
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,199 @@
 +# Aurora Mesa as a Flatpak GL driver extension.
 +#
 +# Same omacom/mesa commit and driver set as pkgbuilds/mesa-aurora, built against
@@ -793,35 +789,12 @@ index 0000000..af1e476
 +      - find ${FLATPAK_DEST}/lib -name '*.so*' -type f -exec strip --strip-unneeded {} +
 +      - install -Dm644 -t ${FLATPAK_DEST}/share/licenses/llvm /usr/lib/sdk/llvm22/share/licenses/llvm/* || true
 +      - install -Dm644 ../docs/license.rst ${FLATPAK_DEST}/share/licenses/mesa/license.rst
-+
-+  - name: libva-v4l2-request-avd
-+    buildsystem: meson
-+    builddir: true
-+    config-opts:
-+      - --buildtype=release
-+      - -Ddriverdir=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri
-+      - -Dstrip=false
-+      - -Dcodec_h264=enabled
-+      - -Dcodec_hevc=enabled
-+      - -Dcodec_vp9=enabled
-+      - -Dcodec_av1=enabled
-+    sources:
-+      - type: archive
-+        url: https://codeload.github.com/aurora-silicon/libva-v4l2_request/tar.gz/@LIBVA_COMMIT@
-+        dest-filename: libva-v4l2-request-avd-@LIBVA_COMMIT@.tar.gz
-+        sha256: '@LIBVA_SHA256@'
-+    post-install:
-+      - ln -sf v4l2_request_drv_video.so ${FLATPAK_DEST}/lib/dri/asahi_drv_video.so
-+      - ln -sf v4l2_request_drv_video.so ${FLATPAK_DEST}/lib/dri/aurora_drv_video.so
-+      - ln -sf v4l2_request_drv_video.so ${FLATPAK_DEST}/lib/dri/aurora-agx_drv_video.so
-+      - strip --strip-unneeded ${FLATPAK_DEST}/lib/dri/v4l2_request_drv_video.so
-+      - install -Dm644 ../COPYING ${FLATPAK_DEST}/share/licenses/libva-v4l2-request-avd/COPYING
 diff --git a/pkgbuilds/aurora-flatpak-gl/test.sh b/pkgbuilds/aurora-flatpak-gl/test.sh
 new file mode 100755
-index 0000000..c97bc2f
+index 00000000..8b9b48cb
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/test.sh
-@@ -0,0 +1,339 @@
+@@ -0,0 +1,337 @@
 +#!/bin/bash
 +set -euo pipefail
 +
@@ -855,7 +828,7 @@ index 0000000..c97bc2f
 +user_gl = load_module("user_gl", pkg_dir / "user-gl.py")
 +validator = load_module("validate_repository", pkg_dir / "validate-repository.py")
 +
-+# 1. Verify user-gl.py mirrors only the four aarch64 GL keys and respects user overrides.
++# 1. Verify user-gl.py mirrors only the three aarch64 GL keys and respects user overrides.
 +with tempfile.TemporaryDirectory(prefix="aurora-flatpak-gl-test-") as td:
 +    tmp = Path(td)
 +    system = tmp / "system-global"
@@ -863,7 +836,7 @@ index 0000000..c97bc2f
 +    state = tmp / ".aurora-gl-defaults"
 +    system.write_text(
 +        "[Environment]\n"
-+        "LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/mesa:/app/lib\n"
++        "LD_LIBRARY_PATH=/app/lib/should-not-copy\n"
 +        "LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri\n"
 +        "__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json\n"
 +        "VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json\n"
@@ -886,26 +859,27 @@ index 0000000..c97bc2f
 +    assert len(captured) == 1, f"expected one flatpak override call, got {captured}"
 +    args = captured[0]
 +    assert not any("VK_DRIVER_FILES=" in a for a in args), "overwrote user VK_DRIVER_FILES"
++    assert not any("LD_LIBRARY_PATH=" in a for a in args), "mirrored LD_LIBRARY_PATH"
 +    assert not any("UNRELATED=" in a for a in args), "copied unrelated env var"
-+    assert any("LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/mesa:/app/lib" in a for a in args)
++    assert any("LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri" in a for a in args)
++    assert any("__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json" in a for a in args)
 +
 +    # Stopping removes only owned lines and preserves user's VK_DRIVER_FILES.
 +    user_gl.sync(target, state, None)
 +    assert not state.exists(), "state file not cleaned up"
 +    remaining = target.read_text()
 +    assert "VK_DRIVER_FILES=/custom/icd.json" in remaining
-+    assert "LD_LIBRARY_PATH=" not in remaining
++    assert "LIBGL_DRIVERS_PATH=" not in remaining
++    assert "__EGL_VENDOR_LIBRARY_FILENAMES=" not in remaining
 +
-+    # Customizing or unsetting LD_LIBRARY_PATH system-wide still mirrors the other
-+    # three Aurora GL keys (F12).
-+    system_custom = tmp / "system-global-custom-ld"
-+    target_custom = tmp / "user-global-custom-ld"
-+    state_custom = tmp / ".aurora-gl-defaults-custom-ld"
++    # Unsetting one Aurora GL key system-wide still mirrors the other two (F12).
++    system_custom = tmp / "system-global-custom"
++    target_custom = tmp / "user-global-custom"
++    state_custom = tmp / ".aurora-gl-defaults-custom"
 +    system_custom.write_text(
 +        "[Context]\n"
-+        "unset-environment=LD_LIBRARY_PATH;\n"
++        "unset-environment=LIBGL_DRIVERS_PATH;\n"
 +        "[Environment]\n"
-+        "LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri\n"
 +        "__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json\n"
 +        "VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json\n"
 +    )
@@ -914,8 +888,7 @@ index 0000000..c97bc2f
 +        user_gl.sync(target_custom, state_custom, system_custom)
 +    assert len(captured) == 1, f"expected one flatpak override call, got {captured}"
 +    custom_args = captured[0]
-+    assert not any("LD_LIBRARY_PATH=" in a for a in custom_args), "mirrored unset LD_LIBRARY_PATH"
-+    assert any("LIBGL_DRIVERS_PATH=" in a for a in custom_args), "failed to mirror LIBGL_DRIVERS_PATH"
++    assert not any("LIBGL_DRIVERS_PATH=" in a for a in custom_args), "mirrored unset LIBGL_DRIVERS_PATH"
 +    assert any("__EGL_VENDOR_LIBRARY_FILENAMES=" in a for a in custom_args), "failed to mirror EGL vendor"
 +    assert any("VK_DRIVER_FILES=" in a for a in custom_args), "failed to mirror VK_DRIVER_FILES"
 +
@@ -958,11 +931,8 @@ index 0000000..c97bc2f
 +            "lib/dri/asahi_dri.so",
 +            "lib/dri/zink_dri.so",
 +            "lib/dri/swrast_dri.so",
-+            "lib/dri/v4l2_request_drv_video.so",
 +        ):
 +            (files / rel).write_bytes(elf_a64)
-+        for alias in ("asahi_drv_video.so", "aurora_drv_video.so", "aurora-agx_drv_video.so"):
-+            (files / "lib/dri" / alias).symlink_to("v4l2_request_drv_video.so")
 +        for so in ("libEGL_mesa.so.0", "libGLX_mesa.so.0", "libgbm.so.1", "libgallium-27.0.0-devel.so"):
 +            (files / "lib/mesa" / so).symlink_to(f"../{so}")
 +        (files / "vulkan/icd.d/asahi_icd.aarch64.json").write_text(
@@ -1091,13 +1061,18 @@ index 0000000..c97bc2f
 +
 +fail() { echo "FAIL: $*" >&2; exit 1; }
 +
-+# 3a. Fresh enable installs, pins, and writes all 4 driver keys (asahi_icd layout).
++# 3a. Fresh enable installs, pins, and writes all 3 driver keys (asahi_icd layout),
++#     without touching LD_LIBRARY_PATH so app finish-args LD_LIBRARY_PATH is preserved.
 +run_gl enable
 +[ -f "$tmp_gl/state/remote-enabled" ] || fail "3a: remote not enabled"
 +[ -f "$tmp_gl/state/installed" ] || fail "3a: ref not installed"
 +[ -f "$tmp_gl/state/pinned" ] || fail "3a: ref not pinned"
 +grep -qxF 'VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json' "$tmp_gl/overrides/global" || fail "3a: missing VK_DRIVER_FILES"
-+grep -qxF 'LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/mesa:/app/lib' "$tmp_gl/overrides/global" || fail "3a: missing LD_LIBRARY_PATH"
++grep -qxF 'LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri' "$tmp_gl/overrides/global" || fail "3a: missing LIBGL_DRIVERS_PATH"
++grep -qxF '__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json' "$tmp_gl/overrides/global" || fail "3a: missing __EGL_VENDOR_LIBRARY_FILENAMES"
++if grep -q '^LD_LIBRARY_PATH=' "$tmp_gl/overrides/global"; then
++  fail "3a: unexpected global LD_LIBRARY_PATH override"
++fi
 +
 +# 3b. Re-enable with disabled remote re-enables via remote-modify --enable, and preserves
 +#     both admin custom env values and [Context] unset-environment=.
@@ -1109,7 +1084,6 @@ index 0000000..c97bc2f
 +
 +[Environment]
 +LIBGL_DRIVERS_PATH=/custom/dri
-+LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/mesa:/app/lib
 +EOF
 +: > "$tmp_gl/log"
 +run_gl enable
@@ -1132,9 +1106,6 @@ index 0000000..c97bc2f
 +[ ! -f "$tmp_gl/state/pinned" ] || fail "3c: ref still pinned"
 +grep -qxF 'LIBGL_DRIVERS_PATH=/custom/dri' "$tmp_gl/overrides/global" || fail "3c: admin custom LIBGL_DRIVERS_PATH removed"
 +grep -qxF 'unset-environment=VK_DRIVER_FILES;OTHER_VAR;' "$tmp_gl/overrides/global" || fail "3c: unset-environment removed"
-+if grep -q '^LD_LIBRARY_PATH=' "$tmp_gl/overrides/global"; then
-+  fail "3c: managed LD_LIBRARY_PATH not removed"
-+fi
 +if grep -q '^__EGL_VENDOR_LIBRARY_FILENAMES=' "$tmp_gl/overrides/global"; then
 +  fail "3c: managed EGL override not removed"
 +fi
@@ -1163,7 +1134,7 @@ index 0000000..c97bc2f
 +echo "PASS: aurora-flatpak-gl shell lifecycle tests"
 diff --git a/pkgbuilds/aurora-flatpak-gl/user-gl.py b/pkgbuilds/aurora-flatpak-gl/user-gl.py
 new file mode 100644
-index 0000000..e4c7823
+index 00000000..e0c32505
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/user-gl.py
 @@ -0,0 +1,105 @@
@@ -1178,7 +1149,7 @@ index 0000000..e4c7823
 +import tempfile
 +
 +GL = '/usr/lib/aarch64-linux-gnu/GL'
-+KEYS = ('LD_LIBRARY_PATH', 'LIBGL_DRIVERS_PATH', '__EGL_VENDOR_LIBRARY_FILENAMES', 'VK_DRIVER_FILES')
++KEYS = ('LIBGL_DRIVERS_PATH', '__EGL_VENDOR_LIBRARY_FILENAMES', 'VK_DRIVER_FILES')
 +
 +
 +def environment(text):
@@ -1246,7 +1217,7 @@ index 0000000..e4c7823
 +    remove_owned(target, state)
 +    if system is None or not system.is_file():
 +        return
-+    # Mirror only the four driver settings, never app permissions or unrelated
++    # Mirror only the three driver settings, never app permissions or unrelated
 +    # environment variables. Leave explicit user choices (including unsets) alone.
 +    defaults = environment(system.read_text())
 +    if not is_aurora_sentinel(defaults):
@@ -1254,7 +1225,7 @@ index 0000000..e4c7823
 +    current = environment(target.read_text()) if target.exists() else {}
 +    lines = [f'{key}={defaults[key]}' for key in KEYS
 +             if key not in current and defaults.get(key) and
-+             all(path == '/app/lib' or path.startswith('/usr/lib/aarch64-linux-gnu/GL/')
++             all(path.startswith('/usr/lib/aarch64-linux-gnu/GL/')
 +                 for path in defaults[key].split(':'))]
 +    if not lines:
 +        return
@@ -1274,7 +1245,7 @@ index 0000000..e4c7823
 +         Path('/var/lib/flatpak/overrides/global') if enabled and sys.argv[1] == 'start' else None)
 diff --git a/pkgbuilds/aurora-flatpak-gl/validate-repo.sh b/pkgbuilds/aurora-flatpak-gl/validate-repo.sh
 new file mode 100755
-index 0000000..17b4f5c
+index 00000000..17b4f5c6
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/validate-repo.sh
 @@ -0,0 +1,6 @@
@@ -1286,10 +1257,10 @@ index 0000000..17b4f5c
 +  --commit "${2:?exact Mesa commit required}"
 diff --git a/pkgbuilds/aurora-flatpak-gl/validate-repository.py b/pkgbuilds/aurora-flatpak-gl/validate-repository.py
 new file mode 100644
-index 0000000..4b0957d
+index 00000000..cce68568
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/validate-repository.py
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,128 @@
 +#!/usr/bin/env python3
 +# SPDX-License-Identifier: MIT
 +"""Validate complete committed GL extensions before packaging or installation."""
@@ -1328,9 +1299,7 @@ index 0000000..4b0957d
 +    for name in (vulkan, 'lib/libvulkan_lvp.so',
 +                 'lib/libEGL_mesa.so.0', 'lib/libGLX_mesa.so.0',
 +                 'lib/libLLVM.so.22.1', 'lib/dri/aurora_dri.so', 'lib/dri/asahi_dri.so',
-+                 'lib/dri/zink_dri.so', 'lib/dri/swrast_dri.so',
-+                 'lib/dri/v4l2_request_drv_video.so', 'lib/dri/aurora_drv_video.so',
-+                 'lib/dri/aurora-agx_drv_video.so', 'lib/dri/asahi_drv_video.so'):
++                 'lib/dri/zink_dri.so', 'lib/dri/swrast_dri.so'):
 +        path = (root / name).resolve(strict=True)
 +        if not path.is_relative_to(root):
 +            raise ValueError(f'{name}: symlink escapes the payload')
@@ -1421,7 +1390,7 @@ index 0000000..4b0957d
 +    args = parser.parse_args()
 +    validate(args.repo, args.commit)
 diff --git a/release/owners.json b/release/owners.json
-index 6457026..c950b21 100644
+index 6457026b..c950b214 100644
 --- a/release/owners.json
 +++ b/release/owners.json
 @@ -119,6 +119,7 @@
@@ -1434,7 +1403,7 @@ index 6457026..c950b21 100644
   {"dir":"aurora-touchid-rearm","pkgbase":"aurora-touchid-rearm","arches":["aarch64"],"names":["aurora-touchid-rearm"],"provides":[],"replaces":[]},
 diff --git a/tests/aurora-flatpak-gl-lockstep.sh b/tests/aurora-flatpak-gl-lockstep.sh
 new file mode 100755
-index 0000000..499493a
+index 00000000..499493af
 --- /dev/null
 +++ b/tests/aurora-flatpak-gl-lockstep.sh
 @@ -0,0 +1,36 @@
@@ -1475,7 +1444,7 @@ index 0000000..499493a
 +
 +echo "PASS: aurora-flatpak-gl $gl_epoch:$gl_ver ($gl_commit) matches mesa-aurora"
 diff --git a/tests/run-self-tests.py b/tests/run-self-tests.py
-index 1b8bf00..76f71b0 100755
+index 1b8bf00b..76f71b02 100755
 --- a/tests/run-self-tests.py
 +++ b/tests/run-self-tests.py
 @@ -105,6 +105,7 @@ def build_test_list():
