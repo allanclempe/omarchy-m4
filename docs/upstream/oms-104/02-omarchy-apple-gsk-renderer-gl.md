@@ -17,7 +17,7 @@ GTK 4.24 defaults to the Vulkan renderer. On Apple Silicon, Mesa's Honeykrisp dr
 
 Upstream GTK bug report: `<link to GNOME/gtk issue from 01-gnome-gtk-vulkan-swapchain-oom-crash.md>`.
 
-This is a platform workaround gated on a fixed `gtk4` release, mirroring `default/hypr/nvidia.lua`. Users who want Vulkan can still override `GSK_RENDERER` before Hyprland starts (`~/.config/uwsm/env`) or in `~/.config/hypr/hyprland.lua` (`hl.env("GSK_RENDERER", "vulkan")`).
+This is a platform workaround gated on a fixed `gtk4` release, mirroring `default/hypr/nvidia.lua`. Users who want Vulkan can still override `GSK_RENDERER` before Hyprland starts (`~/.config/uwsm/env`) or in `~/.config/hypr/hyprland.lua` (`hl.env("GSK_RENDERER", "vulkan")`); because `apple.lua` checks `os.getenv("GSK_RENDERER")`, removing a `hyprland.lua` override requires `systemctl --user unset-environment GSK_RENDERER` (or a `systemd --user` manager restart) or an explicit `hl.env("GSK_RENDERER", "gl")`.
 
 `bin/omarchy-system-session` requires no changes: `cmd_finalize()` already runs `dbus-update-activation-environment --systemd --all`, propagating `GSK_RENDERER=gl` to `systemd --user` and D-Bus-activated services.
 

@@ -20,9 +20,9 @@ and then proceeds to call `vkAcquireNextImageKHR` with `swapchain == VK_NULL_HAN
 
 On Apple Silicon systems using Mesa's Honeykrisp Vulkan driver (`vulkan-aurora` / `vulkan-asahi`), the driver enforces a memory reserve and rejects `vkCreateSwapchainKHR` with `VK_ERROR_OUT_OF_DEVICE_MEMORY` whenever `MemAvailable` drops below the reserve (for example under zram memory pressure). Any GTK4 application recreating its swapchain then segfaults instead of handling the failed swapchain creation gracefully.
 
-The crash itself is driver-independent: any Vulkan driver returning `VK_ERROR_OUT_OF_DEVICE_MEMORY` on the second `vkCreateSwapchainKHR` call triggers the same null-swapchain dereference in GDK.
+The shim triggers the crash without depending on Honeykrisp's memory-reserve heuristic, by forcing `vkCreateSwapchainKHR` to return `VK_ERROR_OUT_OF_DEVICE_MEMORY` on the second call. (Tested on Apple Silicon with Honeykrisp below; run with lavapipe `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.aarch64.json` before filing if a second driver confirmation is wanted.)
 
-### Minimal driver-independent reproducer
+### Minimal reproducer
 
 Compile a small `LD_PRELOAD` shim that intercepts `vkCreateSwapchainKHR` (both direct symbol and via `vkGetDeviceProcAddr`) and returns `VK_ERROR_OUT_OF_DEVICE_MEMORY` (`-2`) starting from the `N`-th call (`OMS104_FAIL_FROM`):
 
