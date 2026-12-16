@@ -47,7 +47,7 @@ index 0000000..68403a9
 +SOFTWARE.
 diff --git a/pkgbuilds/aurora-flatpak-gl/PKGBUILD b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 new file mode 100644
-index 0000000..ec3ea3b
+index 0000000..f8d0b4f
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 @@ -0,0 +1,78 @@
@@ -80,7 +80,7 @@ index 0000000..ec3ea3b
 +        LICENSE
 +        user-gl.py
 +        aurora-flatpak-gl-user.service)
-+sha256sums=('3119db5f91a369f0fb5682a7bb54609a31a4862278fe0e6071ed1a0614a8d0d3'
++sha256sums=('ec78b731ffde29f9964158c05ea88063b2cfade12d0f538fee36955c1ed13f14'
 +            '32cf9c71aef5f13664369f299a2872835302410fd1a03ddca2a13a87879357b3'
 +            'e193fb70d360d81729615a18e9eb08dd715839f78767d82fde218727b1ca49f2'
 +            'e772d30cc3cae28706716bee63f7cdb77eaf193790720dcfb4901c188449ce57'
@@ -88,7 +88,7 @@ index 0000000..ec3ea3b
 +            'cef349f4463bc6aae2d8c07d9711c0999ebb61dc850dac96292ba58c3fd41546'
 +            'b85eed842a77591758e030c05ad1ed52bf5c606c3476214d704ce41c601ec0c7'
 +            '4dacd52d2a49c7d6d27af38d8190a505c10e23ce6ac98917a69d340676a8c893'
-+            '0704ebdd0bffda715e4841c210cd0044a652bd12df2768abf45cd0cfcb82e8ed'
++            '8522f3b50ef2f967e605ef1a8640d7e6d052cb1119a3f78fe581f886c3aab941'
 +            '9e4c24f1a3481f0110e5c0bb49d4cb948ce737ce17155b7e4f4b59edacc3f6a5')
 +
 +build() {
@@ -131,17 +131,19 @@ index 0000000..ec3ea3b
 +}
 diff --git a/pkgbuilds/aurora-flatpak-gl/README.md b/pkgbuilds/aurora-flatpak-gl/README.md
 new file mode 100644
-index 0000000..ae8f28c
+index 0000000..61f4b8f
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/README.md
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,37 @@
 +# aurora-flatpak-gl
 +
 +Builds and installs the `aarch64` Flatpak GL extension
 +`org.freedesktop.Platform.GL.aurora//26.08` from the exact `omacom/mesa` commit
 +shipped by `pkgbuilds/mesa-aurora` (enforced by `tests/aurora-flatpak-gl-lockstep.sh`),
-+giving Flatpak apps hardware OpenGL/EGL, Vulkan (Borealis/Honeykrisp), and
-+VA-API (AVD) acceleration on Apple Silicon running `linux-aurora` 7.3.
++giving Flatpak apps hardware OpenGL/EGL and Vulkan (Borealis/Honeykrisp)
++acceleration on Apple Silicon running `linux-aurora` 7.3. The extension also
++bundles `libva-v4l2-request-avd` driver aliases for apps granted V4L2/media
++device access (`--device=all`; not yet hardware-verified inside Flatpak).
 +
 +## How activation works
 +
@@ -172,10 +174,10 @@ index 0000000..ae8f28c
 +--security-opt apparmor=unconfined` or `--privileged`).
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
 new file mode 100755
-index 0000000..daaa61f
+index 0000000..4b891c0
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
-@@ -0,0 +1,289 @@
+@@ -0,0 +1,287 @@
 +#!/bin/bash
 +# aurora-flatpak-gl enable|disable|status
 +#
@@ -202,8 +204,7 @@ index 0000000..daaa61f
 +vk_line() {
 +  echo "VK_DRIVER_FILES=$a64/vulkan/icd.d/$1:$a64/vulkan/icd.d/lvp_icd.aarch64.json"
 +}
-+env_vk_new="VK_DRIVER_FILES=$a64/vulkan/icd.d/aurora_icd.aarch64.json:$a64/vulkan/icd.d/asahi_icd.aarch64.json:$a64/vulkan/icd.d/lvp_icd.aarch64.json"
-+env_vk_new_unmasked=$(vk_line aurora_icd.aarch64.json)
++env_vk_new=$(vk_line aurora_icd.aarch64.json)
 +env_vk_old=$(vk_line asahi_icd.aarch64.json)
 +egl_native="__EGL_VENDOR_LIBRARY_FILENAMES=$a64/glvnd/egl_vendor.d/50_mesa.json"
 +# Flatpak searches /app/lib before runtime extensions in ld.so.cache.
@@ -211,7 +212,7 @@ index 0000000..daaa61f
 +env_ld="LD_LIBRARY_PATH=$a64/aurora/lib/mesa:/app/lib"
 +dri_old_native="LIBGL_DRIVERS_PATH=$a64/lib/dri"
 +dri_native="LIBGL_DRIVERS_PATH=$a64/aurora/lib/dri:$a64/lib/dri"
-+managed_vk=("$env_vk_new" "$env_vk_new_unmasked" "$env_vk_old")
++managed_vk=("$env_vk_new" "$env_vk_old")
 +
 +repo_refs() {
 +  local d=$repo/refs/heads/runtime/$id/aarch64
@@ -285,9 +286,8 @@ index 0000000..daaa61f
 +  local mode
 +  mode=$(installed_icd_mode) || return 1
 +  case $mode in
-+    masked) echo "$env_vk_new" ;;
++    masked|unmasked) echo "$env_vk_new" ;;
 +    old) echo "$env_vk_old" ;;
-+    unmasked) echo "$env_vk_new_unmasked" ;;
 +  esac
 +}
 +
@@ -818,10 +818,10 @@ index 0000000..af1e476
 +      - install -Dm644 ../COPYING ${FLATPAK_DEST}/share/licenses/libva-v4l2-request-avd/COPYING
 diff --git a/pkgbuilds/aurora-flatpak-gl/test.sh b/pkgbuilds/aurora-flatpak-gl/test.sh
 new file mode 100755
-index 0000000..6dbbd7b
+index 0000000..c97bc2f
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/test.sh
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,339 @@
 +#!/bin/bash
 +set -euo pipefail
 +
@@ -895,6 +895,29 @@ index 0000000..6dbbd7b
 +    remaining = target.read_text()
 +    assert "VK_DRIVER_FILES=/custom/icd.json" in remaining
 +    assert "LD_LIBRARY_PATH=" not in remaining
++
++    # Customizing or unsetting LD_LIBRARY_PATH system-wide still mirrors the other
++    # three Aurora GL keys (F12).
++    system_custom = tmp / "system-global-custom-ld"
++    target_custom = tmp / "user-global-custom-ld"
++    state_custom = tmp / ".aurora-gl-defaults-custom-ld"
++    system_custom.write_text(
++        "[Context]\n"
++        "unset-environment=LD_LIBRARY_PATH;\n"
++        "[Environment]\n"
++        "LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri\n"
++        "__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json\n"
++        "VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json\n"
++    )
++    captured.clear()
++    with mock.patch.object(user_gl.subprocess, "run", side_effect=lambda cmd, check=False: captured.append(cmd)):
++        user_gl.sync(target_custom, state_custom, system_custom)
++    assert len(captured) == 1, f"expected one flatpak override call, got {captured}"
++    custom_args = captured[0]
++    assert not any("LD_LIBRARY_PATH=" in a for a in custom_args), "mirrored unset LD_LIBRARY_PATH"
++    assert any("LIBGL_DRIVERS_PATH=" in a for a in custom_args), "failed to mirror LIBGL_DRIVERS_PATH"
++    assert any("__EGL_VENDOR_LIBRARY_FILENAMES=" in a for a in custom_args), "failed to mirror EGL vendor"
++    assert any("VK_DRIVER_FILES=" in a for a in custom_args), "failed to mirror VK_DRIVER_FILES"
 +
 +# 2. Verify validate-repository.py accepts a valid synthetic 26.08 aarch64 payload
 +#    and rejects a wrong Mesa commit.
@@ -1066,11 +1089,15 @@ index 0000000..6dbbd7b
 +    "$PKG_DIR/aurora-flatpak-gl" "$@"
 +}
 +
++fail() { echo "FAIL: $*" >&2; exit 1; }
++
 +# 3a. Fresh enable installs, pins, and writes all 4 driver keys (asahi_icd layout).
 +run_gl enable
-+[ -f "$tmp_gl/state/remote-enabled" ] && [ -f "$tmp_gl/state/installed" ] && [ -f "$tmp_gl/state/pinned" ]
-+grep -qxF 'VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json' "$tmp_gl/overrides/global"
-+grep -qxF 'LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/mesa:/app/lib' "$tmp_gl/overrides/global"
++[ -f "$tmp_gl/state/remote-enabled" ] || fail "3a: remote not enabled"
++[ -f "$tmp_gl/state/installed" ] || fail "3a: ref not installed"
++[ -f "$tmp_gl/state/pinned" ] || fail "3a: ref not pinned"
++grep -qxF 'VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json' "$tmp_gl/overrides/global" || fail "3a: missing VK_DRIVER_FILES"
++grep -qxF 'LD_LIBRARY_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/mesa:/app/lib' "$tmp_gl/overrides/global" || fail "3a: missing LD_LIBRARY_PATH"
 +
 +# 3b. Re-enable with disabled remote re-enables via remote-modify --enable, and preserves
 +#     both admin custom env values and [Context] unset-environment=.
@@ -1086,51 +1113,60 @@ index 0000000..6dbbd7b
 +EOF
 +: > "$tmp_gl/log"
 +run_gl enable
-+[ -f "$tmp_gl/state/remote-enabled" ] && [ ! -f "$tmp_gl/state/remote-disabled" ]
-+grep -q 'remote-modify --system --enable' "$tmp_gl/log"
-+! grep -q '^VK_DRIVER_FILES=' "$tmp_gl/overrides/global"
-+grep -qxF 'LIBGL_DRIVERS_PATH=/custom/dri' "$tmp_gl/overrides/global"
-+grep -qxF '__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json' "$tmp_gl/overrides/global"
++[ -f "$tmp_gl/state/remote-enabled" ] || fail "3b: remote not re-enabled"
++[ ! -f "$tmp_gl/state/remote-disabled" ] || fail "3b: remote still disabled"
++grep -q 'remote-modify --system --enable' "$tmp_gl/log" || fail "3b: missing remote-modify --enable"
++if grep -q '^VK_DRIVER_FILES=' "$tmp_gl/overrides/global"; then
++  fail "3b: admin unset-environment=VK_DRIVER_FILES was overwritten"
++fi
++grep -qxF 'LIBGL_DRIVERS_PATH=/custom/dri' "$tmp_gl/overrides/global" || fail "3b: admin custom LIBGL_DRIVERS_PATH lost"
++grep -qxF '__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json' "$tmp_gl/overrides/global" || fail "3b: missing EGL override"
 +
 +# 3c. Disable removes only managed lines, preserves custom/unset-environment, and deletes
 +#     even a disabled remote.
 +rm -f "$tmp_gl/state/remote-enabled"
 +touch "$tmp_gl/state/remote-disabled"
 +run_gl disable
-+[ ! -f "$tmp_gl/state/remote-disabled" ] && [ ! -f "$tmp_gl/state/installed" ] && [ ! -f "$tmp_gl/state/pinned" ]
-+grep -qxF 'LIBGL_DRIVERS_PATH=/custom/dri' "$tmp_gl/overrides/global"
-+grep -qxF 'unset-environment=VK_DRIVER_FILES;OTHER_VAR;' "$tmp_gl/overrides/global"
-+! grep -q '^LD_LIBRARY_PATH=' "$tmp_gl/overrides/global"
-+! grep -q '^__EGL_VENDOR_LIBRARY_FILENAMES=' "$tmp_gl/overrides/global"
++[ ! -f "$tmp_gl/state/remote-disabled" ] || fail "3c: disabled remote not deleted"
++[ ! -f "$tmp_gl/state/installed" ] || fail "3c: ref still installed"
++[ ! -f "$tmp_gl/state/pinned" ] || fail "3c: ref still pinned"
++grep -qxF 'LIBGL_DRIVERS_PATH=/custom/dri' "$tmp_gl/overrides/global" || fail "3c: admin custom LIBGL_DRIVERS_PATH removed"
++grep -qxF 'unset-environment=VK_DRIVER_FILES;OTHER_VAR;' "$tmp_gl/overrides/global" || fail "3c: unset-environment removed"
++if grep -q '^LD_LIBRARY_PATH=' "$tmp_gl/overrides/global"; then
++  fail "3c: managed LD_LIBRARY_PATH not removed"
++fi
++if grep -q '^__EGL_VENDOR_LIBRARY_FILENAMES=' "$tmp_gl/overrides/global"; then
++  fail "3c: managed EGL override not removed"
++fi
 +
 +# 3d. Disable removes the overrides file completely when only managed lines remain.
 +rm -f "$tmp_gl/overrides/global"
 +run_gl enable
-+[ -f "$tmp_gl/overrides/global" ]
++[ -f "$tmp_gl/overrides/global" ] || fail "3d: overrides not created"
 +run_gl disable
-+[ ! -e "$tmp_gl/overrides/global" ]
++[ ! -e "$tmp_gl/overrides/global" ] || fail "3d: empty overrides file not removed"
 +
-+# 3e. Masked and unmasked aurora_icd layouts are detected cleanly.
++# 3e. Masked and unmasked aurora_icd layouts both emit aurora_icd:lvp (never the shadow mask).
 +printf '{"ICD":{"library_path":"/usr/lib/aarch64-linux-gnu/GL/aurora/lib/libvulkan_aurora.so"}}\n' \
 +  > "$tmp_gl/installed/files/vulkan/icd.d/aurora_icd.aarch64.json"
 +printf '{"comment":"Masked by org.freedesktop.Platform.GL.aurora"}\n' \
 +  > "$tmp_gl/installed/files/vulkan/icd.d/asahi_icd.aarch64.json"
 +run_gl enable
-+grep -qxF 'VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/aurora_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json' "$tmp_gl/overrides/global"
++grep -qxF 'VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/aurora_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json' "$tmp_gl/overrides/global" || fail "3e: masked layout emitted wrong VK_DRIVER_FILES"
 +run_gl disable
 +
 +rm -f "$tmp_gl/installed/files/vulkan/icd.d/asahi_icd.aarch64.json"
 +run_gl enable
-+grep -qxF 'VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/aurora_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json' "$tmp_gl/overrides/global"
++grep -qxF 'VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/aurora_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json' "$tmp_gl/overrides/global" || fail "3e: unmasked layout emitted wrong VK_DRIVER_FILES"
 +run_gl disable
 +
 +echo "PASS: aurora-flatpak-gl shell lifecycle tests"
 diff --git a/pkgbuilds/aurora-flatpak-gl/user-gl.py b/pkgbuilds/aurora-flatpak-gl/user-gl.py
 new file mode 100644
-index 0000000..d4f920d
+index 0000000..e4c7823
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/user-gl.py
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,105 @@
 +#!/usr/bin/python3
 +# SPDX-License-Identifier: MIT
 +"""Apply the host's Aurora driver defaults to user-installed Flatpaks at login."""
@@ -1142,7 +1178,6 @@ index 0000000..d4f920d
 +import tempfile
 +
 +GL = '/usr/lib/aarch64-linux-gnu/GL'
-+PRIORITY = GL + '/aurora/lib/mesa:/app/lib'
 +KEYS = ('LD_LIBRARY_PATH', 'LIBGL_DRIVERS_PATH', '__EGL_VENDOR_LIBRARY_FILENAMES', 'VK_DRIVER_FILES')
 +
 +
@@ -1187,6 +1222,24 @@ index 0000000..d4f920d
 +    state.unlink()
 +
 +
++def is_aurora_sentinel(defaults):
++    for key in KEYS:
++        value = defaults.get(key)
++        if not value:
++            continue
++        paths = value.split(':')
++        if any(
++            p.startswith(GL + '/aurora/')
++            or p in (
++                GL + '/vulkan/icd.d/asahi_icd.aarch64.json',
++                GL + '/vulkan/icd.d/aurora_icd.aarch64.json',
++            )
++            for p in paths
++        ):
++            return True
++    return False
++
++
 +def sync(target, state, system):
 +    if state.is_symlink() or target.is_symlink() or target.parent.is_symlink():
 +        return
@@ -1196,7 +1249,7 @@ index 0000000..d4f920d
 +    # Mirror only the four driver settings, never app permissions or unrelated
 +    # environment variables. Leave explicit user choices (including unsets) alone.
 +    defaults = environment(system.read_text())
-+    if defaults.get('LD_LIBRARY_PATH') != PRIORITY:
++    if not is_aurora_sentinel(defaults):
 +        return
 +    current = environment(target.read_text()) if target.exists() else {}
 +    lines = [f'{key}={defaults[key]}' for key in KEYS
