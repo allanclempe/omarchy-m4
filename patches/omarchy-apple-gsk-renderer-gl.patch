@@ -1,0 +1,189 @@
+diff --git a/default/hypr/apple.lua b/default/hypr/apple.lua
+new file mode 100644
+index 0000000..545fe49
+--- /dev/null
++++ b/default/hypr/apple.lua
+@@ -0,0 +1,34 @@
++-- GTK 4.24 defaults to the Vulkan renderer, which segfaults inside
++-- vkAcquireNextImageKHR(VK_NULL_HANDLE) on Apple Silicon when Mesa's
++-- Honeykrisp memory reserve rejects vkCreateSwapchainKHR under memory
++-- pressure (omacom/omarchy#17932). Use the OpenGL renderer by default on
++-- Apple Silicon until a fixed gtk4 release ships. To choose another renderer,
++-- export GSK_RENDERER before Hyprland starts or set it with hl.env in your
++-- Hyprland config, which loads after this.
++
++local function is_apple_silicon()
++  local proc_root = os.getenv("OMARCHY_PROC_ROOT") or "/proc"
++  local file = io.open(proc_root .. "/device-tree/compatible", "rb")
++  if not file then
++    return false
++  end
++
++  local compatible = file:read("*a")
++  file:close()
++  if not compatible then
++    return false
++  end
++
++  for token in compatible:gmatch("[^%z]+") do
++    if token:sub(1, 6) == "apple," then
++      return true
++    end
++  end
++
++  return false
++end
++
++local existing = os.getenv("GSK_RENDERER")
++if (existing == nil or existing == "") and is_apple_silicon() then
++  hl.env("GSK_RENDERER", "gl")
++end
+diff --git a/default/hypr/envs.lua b/default/hypr/envs.lua
+index ef4b2cf..0e36b34 100644
+--- a/default/hypr/envs.lua
++++ b/default/hypr/envs.lua
+@@ -36,6 +36,7 @@ hl.env("PATH", table.concat(kept, ":"))
+ 
+ -- Hardware-specific environment.
+ require("default.hypr.nvidia")
++require("default.hypr.apple")
+ 
+ hl.config({
+   xwayland = {
+diff --git a/test/shell.d/hyprland-apple-gsk-renderer-test.sh b/test/shell.d/hyprland-apple-gsk-renderer-test.sh
+new file mode 100755
+index 0000000..273fb9f
+--- /dev/null
++++ b/test/shell.d/hyprland-apple-gsk-renderer-test.sh
+@@ -0,0 +1,131 @@
++#!/bin/bash
++
++set -euo pipefail
++
++source "$(dirname "${BASH_SOURCE[0]}")/base-test.sh"
++
++require_command lua
++
++tmpdir=$(mktemp -d)
++trap 'rm -rf "$tmpdir"' EXIT
++
++apple_proc="$tmpdir/apple-proc"
++mkdir -p "$apple_proc/device-tree"
++printf '%s\0' "apple,j616c" "apple,t6041" "apple,arm-platform" >"$apple_proc/device-tree/compatible"
++
++qcom_proc="$tmpdir/qcom-proc"
++mkdir -p "$qcom_proc/device-tree"
++printf '%s\0' "asus,zenbook-a16-ux3607oa" "qcom,x1e80100" >"$qcom_proc/device-tree/compatible"
++
++substring_proc="$tmpdir/substring-proc"
++mkdir -p "$substring_proc/device-tree"
++printf '%s\0' "notapple,board" "vendor,apple,fake" >"$substring_proc/device-tree/compatible"
++
++missing_proc="$tmpdir/missing-proc"
++mkdir -p "$missing_proc"
++
++run_apple_lua() {
++  local proc_root="$1"
++  local gsk_value="${2-__UNSET__}"
++  local snippet="$3"
++
++  if [[ $gsk_value == "__UNSET__" ]]; then
++    env -u GSK_RENDERER HOME="$tmpdir/home" OMARCHY_PATH="$ROOT" OMARCHY_PROC_ROOT="$proc_root" lua - <<LUA
++package.path = os.getenv("OMARCHY_PATH") .. "/?.lua;" .. package.path
++$snippet
++LUA
++  else
++    GSK_RENDERER="$gsk_value" HOME="$tmpdir/home" OMARCHY_PATH="$ROOT" OMARCHY_PROC_ROOT="$proc_root" lua - <<LUA
++package.path = os.getenv("OMARCHY_PATH") .. "/?.lua;" .. package.path
++$snippet
++LUA
++  fi
++}
++
++mkdir -p "$tmpdir/home"
++
++# Apple Silicon with GSK_RENDERER unset defaults to gl (both directly and via envs.lua).
++run_apple_lua "$apple_proc" "__UNSET__" '
++local calls = {}
++hl = { env = function(k, v) table.insert(calls, { k = k, v = v }) end }
++require("default.hypr.apple")
++assert(#calls == 1, "expected 1 hl.env call, got " .. #calls)
++assert(calls[1].k == "GSK_RENDERER" and calls[1].v == "gl", "expected GSK_RENDERER=gl")
++' || fail "Apple Silicon sets GSK_RENDERER=gl when unset"
++pass "Apple Silicon sets GSK_RENDERER=gl when unset"
++
++run_apple_lua "$apple_proc" "__UNSET__" '
++local envs = {}
++o = {
++  shell_quote = function(s) return s end,
++  shell_succeeds = function() return false end,
++}
++hl = {
++  env = function(k, v) envs[k] = v end,
++  config = function() end,
++}
++require("default.hypr.envs")
++assert(envs.GSK_RENDERER == "gl", "expected envs.lua to set GSK_RENDERER=gl on Apple Silicon, got " .. tostring(envs.GSK_RENDERER))
++' || fail "envs.lua loads apple.lua and sets GSK_RENDERER=gl on Apple Silicon"
++pass "envs.lua loads apple.lua and sets GSK_RENDERER=gl on Apple Silicon"
++
++# Empty GSK_RENDERER is treated as unset.
++run_apple_lua "$apple_proc" "" '
++local calls = {}
++hl = { env = function(k, v) table.insert(calls, { k = k, v = v }) end }
++require("default.hypr.apple")
++assert(#calls == 1 and calls[1].k == "GSK_RENDERER" and calls[1].v == "gl", "expected empty GSK_RENDERER to default to gl")
++' || fail "empty GSK_RENDERER defaults to gl on Apple Silicon"
++pass "empty GSK_RENDERER defaults to gl on Apple Silicon"
++
++# Non-Apple device tree, substring-only match, and missing device tree do not set GSK_RENDERER.
++for case_dir in "$qcom_proc" "$substring_proc" "$missing_proc"; do
++  run_apple_lua "$case_dir" "__UNSET__" '
++local calls = {}
++hl = { env = function(k, v) table.insert(calls, { k = k, v = v }) end }
++require("default.hypr.apple")
++assert(#calls == 0, "expected no hl.env calls off Apple Silicon, got " .. #calls)
++' || fail "non-Apple hardware leaves GSK_RENDERER unset ($case_dir)"
++done
++pass "non-Apple hardware leaves GSK_RENDERER unset"
++
++# Pre-set GSK_RENDERER=vulkan is respected.
++run_apple_lua "$apple_proc" "vulkan" '
++local calls = {}
++hl = { env = function(k, v) table.insert(calls, { k = k, v = v }) end }
++require("default.hypr.apple")
++assert(#calls == 0, "expected pre-set GSK_RENDERER=vulkan to be respected, got " .. #calls)
++' || fail "pre-set GSK_RENDERER=vulkan is respected on Apple Silicon"
++pass "pre-set GSK_RENDERER=vulkan is respected on Apple Silicon"
++
++# Reload idempotency: reloading apple.lua after setting gl or after a user override stays stable.
++run_apple_lua "$apple_proc" "__UNSET__" '
++local current = nil
++local orig_getenv = os.getenv
++os.getenv = function(k)
++  if k == "GSK_RENDERER" then return current end
++  return orig_getenv(k)
++end
++local calls = 0
++hl = {
++  env = function(k, v)
++    if k == "GSK_RENDERER" then
++      calls = calls + 1
++      current = v
++    end
++  end,
++}
++require("default.hypr.apple")
++assert(current == "gl" and calls == 1, "first load should set gl once")
++package.loaded["default.hypr.apple"] = nil
++require("default.hypr.apple")
++assert(current == "gl" and calls == 1, "reload should be idempotent once gl is set")
++
++-- User override in hyprland.lua after defaults wins and survives reload.
++hl.env("GSK_RENDERER", "vulkan")
++assert(current == "vulkan" and calls == 2)
++package.loaded["default.hypr.apple"] = nil
++require("default.hypr.apple")
++assert(current == "vulkan" and calls == 2, "reload should preserve user GSK_RENDERER override")
++' || fail "apple.lua is idempotent across Hyprland reloads and preserves user overrides"
++pass "apple.lua is idempotent across Hyprland reloads and preserves user overrides"
