@@ -1,5 +1,5 @@
 diff --git a/cli/README.md b/cli/README.md
-index c1414a2..14510bc 100644
+index c1414a2..fa5555b 100644
 --- a/cli/README.md
 +++ b/cli/README.md
 @@ -95,7 +95,7 @@ The Display, Audio, Network, Input, Camera and Ports sections end with checks th
@@ -7,7 +7,7 @@ index c1414a2..14510bc 100644
  - **Display.** Is the bar clear of the camera notch (only asked on Macs with one), did the built-in screen step its brightness three times and go back (brightnessctl; put back before the question, and by a restorer if the run stops), is the cursor visible everywhere?
  - **Audio.** The built-in microphone is measured for 3 s (peak and RMS computed on the Mac; the sound is never kept). A 2 s tone plays only once speaker protection is confirmed active: speakersafetyd running, "Speaker volumes unlocked" in this boot's kernel log, and asahi-audio's DSP filter sink (`audio_effect.<board>-convolver`) as the default output. Otherwise nothing plays and the check is skipped with the reason. The volume is set to 30%, never more, and put back. Then the human plugs headphones in and says whether the Mac switched to them.
 -- **Network.** The human pairs a Bluetooth device (headphones, a mouse, a keyboard) and says whether it paired and works; the number of paired devices before and after is counted on the Mac, never their names or addresses. Then the first Wi-Fi join after the driver starts (omarchy-mac issue 73: on the M2 Max the first join could report connected in 0.23 s and get no DHCP lease, on the network's 6 GHz radio): the Broadcom driver is reloaded (`modprobe -r brcmfmac_wcc brcmfmac`, `modprobe brcmfmac`, through sudo) and a few lines of shell on the Mac time the rejoin for 45 s (NetworkManager's DHCP timeout): when it associated, when the first IPv4 address arrived, the band and how many joins it took. It passes when the first association carries an address. It only runs at the Mac's own seat (never over SSH, so never over an SSH session on this Wi-Fi), on a 5 GHz network NetworkManager has activated on a saved connection that connects automatically (the rejoin path), and after the human agrees. The driver and the original connection are put back when the section ends, also after Ctrl-C.
-+- **Network.** The human pairs a Bluetooth device (headphones, a mouse, a keyboard) and says whether it paired and works; the number of paired devices before and after is counted on the Mac, never their names or addresses. Then the first Wi-Fi join after the driver starts (omarchy-mac issue 73: on the M2 Max the first join could report connected in 0.23 s and get no DHCP lease, on the network's 6 GHz radio): the Wi-Fi driver is reloaded (`modprobe -r brcmfmac_wcc brcmfmac`, `modprobe brcmfmac` on Broadcom Macs; or `modprobe -r btcentauri_t6050 apple_centauri_t6050`, `modprobe apple_centauri_t6050` on Apple N1 T6050 Macs when loaded as a module with no unexpected holders, warm-reset properties in the device tree, and a kernel carrying the warm-reset reload fix, which also drops Bluetooth until the check ends, through sudo) and a few lines of shell on the Mac time the rejoin for 45 s (NetworkManager's DHCP timeout): when it associated, when the first IPv4 address arrived, the band and how many joins it took. It passes when the first association carries an address. It only runs at the Mac's own seat (never over SSH, so never over an SSH session on this Wi-Fi), on a 5 GHz network NetworkManager has activated on a saved connection that connects automatically (the rejoin path), and after the human agrees. The driver and the original connection are put back when the section ends, also after Ctrl-C.
++- **Network.** The human pairs a Bluetooth device (headphones, a mouse, a keyboard) and says whether it paired and works; the number of paired devices before and after is counted on the Mac, never their names or addresses. Then the first Wi-Fi join after the driver starts (omarchy-mac issue 73: on the M2 Max the first join could report connected in 0.23 s and get no DHCP lease, on the network's 6 GHz radio): the Wi-Fi driver is reloaded through sudo (`modprobe -r brcmfmac_wcc brcmfmac`, `modprobe brcmfmac` on Broadcom Macs; or `modprobe -r btcentauri_t6050 apple_centauri_t6050`, `modprobe apple_centauri_t6050` on Apple N1 T6050 Macs when loaded as a module with no unexpected holders, warm-reset properties in the device tree, and a kernel carrying the warm-reset reload fix, which also drops Bluetooth until the check ends) and a few lines of shell on the Mac time the rejoin for 45 s (NetworkManager's DHCP timeout): when it associated, when the first IPv4 address arrived, the band and how many joins it took. It passes when the first association carries an address. It only runs at the Mac's own seat (never over SSH, so never over an SSH session on this Wi-Fi), on a 5 GHz network NetworkManager has activated on a saved connection that connects automatically (the rejoin path), and after the human agrees. The driver and the original connection are put back when the section ends, also after Ctrl-C.
  - **Sleep** (`omarchy_m_test/sleep.py`; at the Mac only, never over SSH or without a local seat). The tool never suspends the Mac itself (the guard refuses every way to): the human closes the lid, only after answering y, and opens it again. While they do, a few lines of shell on the Mac poll logind's `LidClosed` and Hyprland's monitors every 0.5 s (connector names and on/off only), and afterwards the system log since the step began is reduced on the Mac to event words and times (logind's lid lines, the kernel's `PM: suspend entry`/`exit`, failed suspends, Thunderbolt link errors); no host name or message text leaves the Mac. First suspend and resume with no external display: it passes when the kernel went to sleep after the lid closed (how soon, the mode, how long asleep). Then clamshell with an external display on: it passes when the Mac stayed awake, the built-in screen was off and the external one on while closed, and the built-in screen came back on opening; logind's `Docked` and `HandleLidSwitchDocked` are in the evidence. The recorded failure is the M2 Max's: with a USB-C display (DRM connector type `USB`, which logind doesn't count as external) Hyprland moved to the display but logind suspended anyway (omarchy-mac issue 77). After the first wake-up, Wi-Fi (an IPv4 address again) and Thunderbolt (its networking interfaces up, as many Thunderbolt/USB4 devices as before) are polled every second for 30 s; skipped when nothing of the kind was up before. The run sleeps with the Mac and carries on; if it's stopped while the lid is closed, the step is in the checkpoint and the next run judges it from the system log (and fails it if the Mac had to be started again).
  - **Input.** With the ambient light sensor and the keyboard light present, the human covers the camera and notch and says whether the keyboard light came on; the sensor and the keys are read before and while covered. Then the human presses the brightness and volume keys on the built-in keyboard, and tries the trackpad's click, two-finger click and scroll, and the three-finger swipe when the Hyprland config turns it on (tapping, tap-to-click included, isn't a feature and is never asked); Hyprland's device list names the built-in keyboard and trackpad it sees (their driver names only, never a plugged-in or paired device's) and hid_apple's fnmode says what the top row sends first. Macs without them (Mac mini, Mac Studio) don't ask.
  - **Touch ID.** `sep.attach` checks cached SEP endpoint attachment and reports firmware provenance. `touch-id.ready` checks cached enclave and sensor readiness; `touch-id.unlock` asks a person at the active local seat whether an existing normal fingerprint unlock worked this boot. Unattended and SSH runs collect diagnostics and skip the human check.
@@ -21,7 +21,7 @@ index c1414a2..14510bc 100644
  - **Never** (`omarchy_m_test/safety.py`): every run goes through a guarded host that refuses to reboot or power off, to put the Mac to sleep (only the human does, by closing the lid when asked), to touch disk encryption, boot files, the boot loader or disks, to upgrade the system, or to install or remove kernel, firmware and boot packages, whatever a check asks (exit 126, and the reason). The Seam A tests assert it, and that whole runs never send such a command.
  
 diff --git a/cli/omarchy_m_test/changes.py b/cli/omarchy_m_test/changes.py
-index 6ca2b34..e0287b4 100644
+index 6ca2b34..7f2ac77 100644
 --- a/cli/omarchy_m_test/changes.py
 +++ b/cli/omarchy_m_test/changes.py
 @@ -14,18 +14,23 @@ radio is back. Never over SSH or without a local seat (presence.py), even if
@@ -110,7 +110,7 @@ index 6ca2b34..e0287b4 100644
 +    'fi; sleep 1; i=$((i + 1)); done; '
 +    '[ "$(timeout 5 nmcli -g GENERAL.STATE connection show "$1" 2>/dev/null)" = activated ] && exit 0; '
 +    'rem=$((end - $(date +%s))); [ "$rem" -gt 35 ] && rem=35; [ "$rem" -lt 1 ] && rem=1; '
-+    'nmcli --wait "$rem" connection up "$1"'
++    'timeout $((rem + 5)) nmcli --wait "$rem" connection up "$1"'
 +)
  
  _VOLUME = re.compile(r"^Volume:\s+([0-9]+(?:\.[0-9]+)?)(\s+\[MUTED\])?\s*$")
@@ -369,7 +369,7 @@ index aeb1233..d4dbbb1 100644
      return _automatic(FIRST_JOIN, *_judge(watched, evidence))
  
 diff --git a/cli/tests/test_network.py b/cli/tests/test_network.py
-index 6daed55..4e9a300 100644
+index 6daed55..70100db 100644
 --- a/cli/tests/test_network.py
 +++ b/cli/tests/test_network.py
 @@ -12,11 +12,15 @@ from __future__ import annotations
@@ -404,7 +404,7 @@ index 6daed55..4e9a300 100644
  
  
  def first_join(answers=("s", "y"), **kwargs) -> tuple[LiveMac, dict]:
-@@ -223,11 +235,260 @@ class FirstJoinTest(unittest.TestCase):
+@@ -223,11 +235,261 @@ class FirstJoinTest(unittest.TestCase):
          self.assertTrue(host.state.connection_active)
  
      def test_its_commands_pass_the_safety_guard(self):
@@ -425,6 +425,7 @@ index 6daed55..4e9a300 100644
 +    bt_loaded: bool = True,
 +    dt_props: list[str] | None = None,
 +    holders: list[str] | None = None,
++    holders_unreadable: bool = False,
 +    reload_probe: tuple[int, str] = (0, "supported\n"),
 +    module_live: bool = True,
 +) -> dict:
@@ -433,7 +434,7 @@ index 6daed55..4e9a300 100644
 +    rec["files"][f"/sys/module/{CENTAURI_T6050}/initstate"] = {"text": "live\n"} if module_live else None
 +    rec["files"]["/sys/module/btcentauri_t6050/initstate"] = {"text": "live\n"} if bt_loaded else None
 +    rec["dirs"][f"/sys/module/{CENTAURI_T6050}/holders"] = (
-+        holders if holders is not None else (["btcentauri_t6050"] if bt_loaded else [])
++        None if holders_unreadable else (holders if holders is not None else (["btcentauri_t6050"] if bt_loaded else []))
 +    )
 +    rec["dirs"][CENTAURI_ROOT_OF_NODE] = (
 +        list(changes.CENTAURI_WARM_RESET_PROPERTIES) if dt_props is None else dt_props
@@ -570,7 +571,7 @@ index 6daed55..4e9a300 100644
 +            ),
 +            (
 +                "unreadable holders directory",
-+                (lambda r: (r["dirs"].__setitem__(f"/sys/module/{CENTAURI_T6050}/holders", None), r)[1])(centauri_t6050_recording()),
++                centauri_t6050_recording(holders_unreadable=True),
 +                f"couldn't read {CENTAURI_T6050}'s module holders",
 +            ),
 +        ):
@@ -666,7 +667,7 @@ index 6daed55..4e9a300 100644
  # -- Bluetooth pairing --------------------------------------------------------------------
  
  class BluetoothPairingTest(unittest.TestCase):
-@@ -287,5 +548,148 @@ class GoldenTest(unittest.TestCase):
+@@ -287,5 +549,153 @@ class GoldenTest(unittest.TestCase):
                  self.assertIn("answer: none (counted as skipped)", checks[network.PAIRING]["evidence"])
  
  
@@ -788,8 +789,9 @@ index 6daed55..4e9a300 100644
 +            with open(nmcli, "w", encoding="utf-8") as f:
 +                f.write(
 +                    "#!/bin/sh\n"
-+                    f'printf "nmcli %s\\n" "$*" >> "{log}"\n'
-+                    f't=$(cat "{clock}"); echo $((t + 4)) > "{clock}"\n'
++                    f't=$(cat "{clock}")\n'
++                    f'printf "nmcli@%s %s\\n" "$t" "$*" >> "{log}"\n'
++                    f'echo $((t + 4)) > "{clock}"\n'
 +                    'exit 0\n'
 +                )
 +            os.chmod(nmcli, 0o755)
@@ -805,12 +807,16 @@ index 6daed55..4e9a300 100644
 +            calls = open(log, encoding="utf-8").read().splitlines()
 +            self.assertEqual(proc.returncode, 0)
 +            self.assertLess(calls.count("sleep 1"), 15)
-+            # Final --wait should receive remaining budget < 35 s (50 - elapsed)
++            # Final --wait should receive remaining budget within the 50 s deadline (elapsed + wait_secs <= 50)
 +            last = calls[-1]
-+            self.assertTrue(last.startswith("nmcli --wait "), last)
-+            wait_secs = int(last.split()[2])
++            tag, _, rest = last.partition(" ")
++            self.assertTrue(tag.startswith("nmcli@"), last)
++            self.assertTrue(rest.startswith("--wait "), last)
++            elapsed = int(tag.split("@", 1)[1]) - 1000
++            wait_secs = int(rest.split()[1])
 +            self.assertGreaterEqual(wait_secs, 1)
 +            self.assertLess(wait_secs, 35)
++            self.assertLessEqual(elapsed + wait_secs, 50)
 +
 +
  if __name__ == "__main__":
