@@ -25,6 +25,17 @@
 
 set -euo pipefail
 
+VERIFY_TMPDIR=""
+cleanup() {
+  if [[ -n "${VERIFY_TMPDIR:-}" ]]; then
+    rm -rf -- "$VERIFY_TMPDIR"
+    VERIFY_TMPDIR=""
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 usage() {
   sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
 }
@@ -50,19 +61,26 @@ verify_avd() {
   local file="$1"
   [[ -f "$file" ]] || die "file not found: $file"
   need_cmd ffmpeg
+  need_cmd cmp
   need_cmd diff
 
-  local tmpdir
-  tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/reencode-avd-verify.XXXXXX")
-  trap 'rm -rf "$tmpdir"' RETURN
+  VERIFY_TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/reencode-avd-verify.XXXXXX")
+  local tmpdir="$VERIFY_TMPDIR"
 
   local sw_md5="$tmpdir/sw.md5"
+  local sw_log="$tmpdir/sw.log"
   local hw_md5="$tmpdir/hw.md5"
   local hw_log="$tmpdir/hw.log"
 
+  local sw_rc=0
   ffmpeg -nostdin -y -v error -i "$file" \
     -map 0:v:0 -fps_mode passthrough -pix_fmt nv12 \
-    -f framemd5 "$sw_md5"
+    -f framemd5 "$sw_md5" 2>"$sw_log" || sw_rc=$?
+  if ((sw_rc != 0)); then
+    echo "FAIL: $file: software decode failed (exit $sw_rc)" >&2
+    tail -n 10 "$sw_log" >&2 || true
+    return 1
+  fi
 
   local hw_rc=0
   LIBVA_DRIVER_NAME=v4l2_request ffmpeg -nostdin -y -v verbose \
@@ -87,20 +105,30 @@ verify_avd() {
     return 1
   fi
 
-  local sw_frames hw_frames mismatches
-  sw_frames=$(grep -cv '^#' "$sw_md5" || true)
-  hw_frames=$(grep -cv '^#' "$hw_md5" || true)
+  local sw_frames_file="$tmpdir/sw.frames"
+  local hw_frames_file="$tmpdir/hw.frames"
+  grep -v '^#' "$sw_md5" >"$sw_frames_file" || true
+  grep -v '^#' "$hw_md5" >"$hw_frames_file" || true
+
+  local sw_frames hw_frames
+  sw_frames=$(( $(wc -l <"$sw_frames_file") ))
+  hw_frames=$(( $(wc -l <"$hw_frames_file") ))
   if ((sw_frames == 0 || sw_frames != hw_frames)); then
     echo "FAIL: $file: frame count mismatch (sw=$sw_frames hw=$hw_frames, $avd_line)" >&2
     return 1
   fi
 
-  mismatches=$(diff -u <(grep -v '^#' "$sw_md5") <(grep -v '^#' "$hw_md5") | grep -c '^-[0-9]' || true)
-  if ((mismatches == 0)); then
+  if cmp -s "$sw_frames_file" "$hw_frames_file"; then
     echo "PASS: $file: 0/$sw_frames mismatches ($avd_line)"
     return 0
   else
-    echo "FAIL: $file: $mismatches/$sw_frames frame mismatches ($avd_line)" >&2
+    local mismatches
+    mismatches=$(diff -u "$sw_frames_file" "$hw_frames_file" | grep -c '^-[0-9]' || true)
+    if ((mismatches > 0)); then
+      echo "FAIL: $file: $mismatches/$sw_frames frame mismatches ($avd_line)" >&2
+    else
+      echo "FAIL: $file: framemd5 output differs ($avd_line)" >&2
+    fi
     return 1
   fi
 }
@@ -169,6 +197,7 @@ if [[ -n "$REFS" ]]; then
 fi
 
 if ((VERIFY_AVD == 1 && ${#POSITIONAL[@]} == 1)); then
+  ((DRY_RUN == 0)) || die "--dry-run cannot be used with standalone --verify-avd"
   verify_avd "${POSITIONAL[0]}"
   exit $?
 fi
@@ -182,6 +211,7 @@ INPUT="${POSITIONAL[0]}"
 OUTPUT="${POSITIONAL[1]}"
 
 [[ -f "$INPUT" ]] || die "input file not found: $INPUT"
+[[ -e "$OUTPUT" && "$INPUT" -ef "$OUTPUT" ]] && die "input and output refer to the same file: $OUTPUT"
 need_cmd ffmpeg
 need_cmd ffprobe
 
@@ -195,6 +225,8 @@ in_frames=$(probe_field stream=nb_frames "$INPUT")
 timescale=""
 if [[ "$time_base" =~ ^1/([1-9][0-9]*)$ ]]; then
   timescale="${BASH_REMATCH[1]}"
+elif [[ -n "$time_base" && "$time_base" != "unknown" ]]; then
+  echo "reencode-avd-loop: warning: non-1/N input time_base ($time_base) cannot be passed to -video_track_timescale" >&2
 fi
 
 x264_params="bframes=0:keyint=infinite:scenecut=0:mvrange=${MVRANGE}"
@@ -241,6 +273,39 @@ if [[ -n "$in_frames" && "$in_frames" =~ ^[1-9][0-9]*$ && "$out_frames" != "$in_
   die "output frame count ($out_frames) != input frame count ($in_frames)"
 fi
 
+out_codec=$(probe_field stream=codec_name "$OUTPUT")
+out_profile=$(probe_field stream=profile "$OUTPUT")
+out_level=$(probe_field stream=level "$OUTPUT")
+out_pix_fmt=$(probe_field stream=pix_fmt "$OUTPUT")
+[[ "$out_codec" == "h264" ]] || die "expected h264 codec, got ${out_codec:-unset}"
+case "$out_profile" in
+  High|Main|Baseline|"Constrained Baseline") ;;
+  *) die "expected H.264 8-bit profile (<=High), got ${out_profile:-unset}" ;;
+esac
+[[ "$out_level" == "60" ]] || die "expected H.264 level 6.0 (60), got ${out_level:-unset}"
+[[ "$out_pix_fmt" == "yuv420p" ]] || die "expected yuv420p, got ${out_pix_fmt:-unset}"
+
+if [[ -n "$timescale" ]]; then
+  out_time_base=$(probe_field stream=time_base "$OUTPUT")
+  [[ "$out_time_base" == "1/${timescale}" ]] || die "output time_base ($out_time_base) != expected 1/${timescale}"
+fi
+if [[ -n "$color_range" && "$color_range" != "unknown" ]]; then
+  out_color_range=$(probe_field stream=color_range "$OUTPUT")
+  [[ "$out_color_range" == "$color_range" ]] || die "output color_range ($out_color_range) != input ($color_range)"
+fi
+if [[ -n "$color_space" && "$color_space" != "unknown" ]]; then
+  out_color_space=$(probe_field stream=color_space "$OUTPUT")
+  [[ "$out_color_space" == "$color_space" ]] || die "output color_space ($out_color_space) != input ($color_space)"
+fi
+if [[ -n "$color_trc" && "$color_trc" != "unknown" ]]; then
+  out_color_trc=$(probe_field stream=color_transfer "$OUTPUT")
+  [[ "$out_color_trc" == "$color_trc" ]] || die "output color_transfer ($out_color_trc) != input ($color_trc)"
+fi
+if [[ -n "$color_primaries" && "$color_primaries" != "unknown" ]]; then
+  out_color_primaries=$(probe_field stream=color_primaries "$OUTPUT")
+  [[ "$out_color_primaries" == "$color_primaries" ]] || die "output color_primaries ($out_color_primaries) != input ($color_primaries)"
+fi
+
 pictures=$(ffprobe -v error -select_streams v:0 \
   -show_entries frame=key_frame,pict_type \
   -of default=noprint_wrappers=1 "$OUTPUT")
@@ -248,8 +313,8 @@ keyframes=$(grep -c '^key_frame=1$' <<<"$pictures" || true)
 ((keyframes == 1)) || die "expected 1 keyframe, got $keyframes"
 ! grep -q '^pict_type=B$' <<<"$pictures" || die "output contains B-frames"
 
-in_size=$(stat -c %s "$INPUT")
-out_size=$(stat -c %s "$OUTPUT")
+in_size=$(stat -L -c %s "$INPUT")
+out_size=$(stat -L -c %s "$OUTPUT")
 ratio=$(awk -v o="$in_size" -v c="$out_size" 'BEGIN { printf "%.3f", c/o }')
 sha=$(sha256sum "$OUTPUT" | awk '{print $1}')
 printf 'OK: %s -> %s (frames=%s size=%d->%d ratio=%sx sha256=%s)\n' \

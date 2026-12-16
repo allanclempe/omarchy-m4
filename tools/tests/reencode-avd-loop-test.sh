@@ -114,8 +114,146 @@ if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
   else
     ng "output metadata mismatch: codec=$codec level=$level frames=$frames csp=$csp tb=$tb"
   fi
+
+  # Same-file / symlink-to-same-file guard must refuse before ffmpeg -y truncates input
+  src_size_before=$(stat -L -c %s "$SRC")
+  ln -s "$SRC" "$TMP/src-link.mp4"
+  if ! bash "$SCRIPT" "$SRC" "$TMP/src-link.mp4" >/dev/null 2>&1 &&
+     [[ "$(stat -L -c %s "$SRC")" == "$src_size_before" ]]; then
+    ok "rejects same-inode input/output (symlink) without truncating input"
+  else
+    ng "same-inode input/output guard failed"
+  fi
+
+  # Symlinked input reports target file size (stat -L), not symlink path length
+  if sym_out=$(bash "$SCRIPT" --crf 18 --preset ultrafast --mvrange 512 "$TMP/src-link.mp4" "$TMP/out-sym.mp4" 2>&1) &&
+     grep -q "size=${src_size_before}->" <<<"$sym_out"; then
+    ok "symlinked input reports target file size via stat -L"
+  else
+    ng "symlinked input size unexpected (expected ${src_size_before}): $sym_out"
+  fi
 else
   echo "SKIP: ffmpeg/ffprobe not installed; skipping synthetic encode tests"
+fi
+
+# 5. Standalone --verify-avd tests using a stub ffmpeg on PATH
+STUB_BIN="$TMP/stub-bin"
+VERIFY_TMP="$TMP/verify-tmp"
+DUMMY="$TMP/dummy.mp4"
+mkdir -p "$STUB_BIN" "$VERIFY_TMP"
+: >"$DUMMY"
+
+cat >"$STUB_BIN/ffmpeg" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+out="${@: -1}"
+if [[ "${LIBVA_DRIVER_NAME:-}" == "v4l2_request" ]]; then
+  printf '%s\n' "${STUB_HW_LOG:-}" >&2
+  printf '%s' "${STUB_HW_MD5:-}" >"$out"
+  exit "${STUB_HW_RC:-0}"
+else
+  printf '%s\n' "${STUB_SW_LOG:-}" >&2
+  printf '%s' "${STUB_SW_MD5:-}" >"$out"
+  exit "${STUB_SW_RC:-0}"
+fi
+STUB
+chmod +x "$STUB_BIN/ffmpeg"
+
+AVD_LOG="libva-v4l2request: decoding H.264 on /dev/video19 [avd]"
+MD5_GOOD=$'#format: frame checksums\n0, 0, 0, 1, 100, aaaa\n0, 1, 1, 1, 100, bbbb\n0, 2, 2, 1, 100, cccc\n'
+MD5_DIFF=$'#format: frame checksums\n0, 0, 0, 1, 100, aaaa\n0, 1, 1, 1, 100, xxxx\n0, 2, 2, 1, 100, yyyy\n'
+MD5_SHORT=$'#format: frame checksums\n0, 0, 0, 1, 100, aaaa\n0, 1, 1, 1, 100, bbbb\n'
+MD5_NONNUM=$'#format: frame checksums\n0, 0, 0, 1, 100, aaaa\nbadline\n0, 2, 2, 1, 100, cccc\n'
+
+# 5a. --dry-run is rejected with standalone --verify-avd
+if ! PATH="$STUB_BIN:$PATH" TMPDIR="$VERIFY_TMP" \
+     bash "$SCRIPT" --dry-run --verify-avd "$DUMMY" >/dev/null 2>&1; then
+  ok "--dry-run with standalone --verify-avd is rejected"
+else
+  ng "--dry-run with standalone --verify-avd should fail"
+fi
+
+# 5b. Matching sw/hw framemd5 with [avd] log -> PASS and temp dir cleaned up
+if v_out=$(PATH="$STUB_BIN:$PATH" TMPDIR="$VERIFY_TMP" \
+     STUB_SW_MD5="$MD5_GOOD" STUB_HW_MD5="$MD5_GOOD" STUB_HW_LOG="$AVD_LOG" \
+     bash "$SCRIPT" --verify-avd "$DUMMY" 2>&1) &&
+   grep -q 'PASS: .*: 0/3 mismatches' <<<"$v_out" &&
+   [[ -z "$(ls -A "$VERIFY_TMP")" ]]; then
+  ok "--verify-avd PASS on matching framemd5 with [avd] log and cleans up tmpdir"
+else
+  ng "--verify-avd PASS case failed: $v_out"
+fi
+
+# 5c. 2/3 frame mismatches -> FAIL with count
+if v_out=$(PATH="$STUB_BIN:$PATH" TMPDIR="$VERIFY_TMP" \
+     STUB_SW_MD5="$MD5_GOOD" STUB_HW_MD5="$MD5_DIFF" STUB_HW_LOG="$AVD_LOG" \
+     bash "$SCRIPT" --verify-avd "$DUMMY" 2>&1); then
+  ng "--verify-avd mismatch case unexpectedly passed: $v_out"
+elif grep -q 'FAIL: .*: 2/3 frame mismatches' <<<"$v_out" &&
+     [[ -z "$(ls -A "$VERIFY_TMP")" ]]; then
+  ok "--verify-avd FAIL reports 2/3 frame mismatches"
+else
+  ng "--verify-avd mismatch output unexpected: $v_out"
+fi
+
+# 5d. Missing v4l2_request/[avd] log -> refuses software fallback
+if v_out=$(PATH="$STUB_BIN:$PATH" TMPDIR="$VERIFY_TMP" \
+     STUB_SW_MD5="$MD5_GOOD" STUB_HW_MD5="$MD5_GOOD" STUB_HW_LOG="software fallback" \
+     bash "$SCRIPT" --verify-avd "$DUMMY" 2>&1); then
+  ng "--verify-avd missing AVD log unexpectedly passed: $v_out"
+elif grep -q 'refusing software fallback' <<<"$v_out" &&
+     [[ -z "$(ls -A "$VERIFY_TMP")" ]]; then
+  ok "--verify-avd FAIL refuses software fallback when AVD log is absent"
+else
+  ng "--verify-avd missing AVD log output unexpected: $v_out"
+fi
+
+# 5e. Non-zero VA-API hardware decode exit -> FAIL
+if v_out=$(PATH="$STUB_BIN:$PATH" TMPDIR="$VERIFY_TMP" \
+     STUB_SW_MD5="$MD5_GOOD" STUB_HW_MD5="$MD5_GOOD" STUB_HW_LOG="$AVD_LOG" STUB_HW_RC=1 \
+     bash "$SCRIPT" --verify-avd "$DUMMY" 2>&1); then
+  ng "--verify-avd non-zero hw exit unexpectedly passed: $v_out"
+elif grep -q 'VA-API decode exited with status 1' <<<"$v_out" &&
+     [[ -z "$(ls -A "$VERIFY_TMP")" ]]; then
+  ok "--verify-avd FAIL catches non-zero hardware decode exit"
+else
+  ng "--verify-avd non-zero hw exit output unexpected: $v_out"
+fi
+
+# 5f. Frame count mismatch -> FAIL
+if v_out=$(PATH="$STUB_BIN:$PATH" TMPDIR="$VERIFY_TMP" \
+     STUB_SW_MD5="$MD5_GOOD" STUB_HW_MD5="$MD5_SHORT" STUB_HW_LOG="$AVD_LOG" \
+     bash "$SCRIPT" --verify-avd "$DUMMY" 2>&1); then
+  ng "--verify-avd frame count mismatch unexpectedly passed: $v_out"
+elif grep -q 'frame count mismatch (sw=3 hw=2' <<<"$v_out" &&
+     [[ -z "$(ls -A "$VERIFY_TMP")" ]]; then
+  ok "--verify-avd FAIL catches frame count mismatch"
+else
+  ng "--verify-avd frame count mismatch output unexpected: $v_out"
+fi
+
+# 5g. Non-zero software decode exit -> FAIL and cleans up tmpdir (no leak)
+if v_out=$(PATH="$STUB_BIN:$PATH" TMPDIR="$VERIFY_TMP" \
+     STUB_SW_RC=1 STUB_SW_LOG="Invalid data found when processing input" \
+     bash "$SCRIPT" --verify-avd "$DUMMY" 2>&1); then
+  ng "--verify-avd non-zero sw exit unexpectedly passed: $v_out"
+elif grep -q 'software decode failed (exit 1)' <<<"$v_out" &&
+     [[ -z "$(ls -A "$VERIFY_TMP")" ]]; then
+  ok "--verify-avd FAIL catches software decode failure and cleans up tmpdir"
+else
+  ng "--verify-avd non-zero sw exit output unexpected: $v_out (leftover: $(ls -A "$VERIFY_TMP"))"
+fi
+
+# 5h. Non-numeric framemd5 difference still fails (cmp -s gates PASS)
+if v_out=$(PATH="$STUB_BIN:$PATH" TMPDIR="$VERIFY_TMP" \
+     STUB_SW_MD5="$MD5_NONNUM" STUB_HW_MD5="$MD5_GOOD" STUB_HW_LOG="$AVD_LOG" \
+     bash "$SCRIPT" --verify-avd "$DUMMY" 2>&1); then
+  ng "--verify-avd non-numeric diff unexpectedly passed: $v_out"
+elif grep -q 'FAIL: .*: framemd5 output differs' <<<"$v_out" &&
+     [[ -z "$(ls -A "$VERIFY_TMP")" ]]; then
+  ok "--verify-avd FAIL catches non-numeric framemd5 differences via cmp -s"
+else
+  ng "--verify-avd non-numeric diff output unexpected: $v_out"
 fi
 
 echo "Summary: $pass passed, $fail failed"
