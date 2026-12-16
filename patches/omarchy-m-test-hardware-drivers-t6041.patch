@@ -1,8 +1,8 @@
 diff --git a/cli/omarchy_m_test/inventory.py b/cli/omarchy_m_test/inventory.py
-index 1dc387d..a206540 100644
+index c0bab83..5651469 100644
 --- a/cli/omarchy_m_test/inventory.py
 +++ b/cli/omarchy_m_test/inventory.py
-@@ -33,10 +33,15 @@ register-block containers (simple-bus, simple-mfd, syscon: their children are
+@@ -33,13 +33,17 @@ register-block containers (simple-bus, simple-mfd, syscon: their children are
  the hardware, e.g. the power manager's power domains) usually have no driver
  of their own and are never unclaimed. Nor are the nodes no driver ever binds
  by design: the CPU frequency clusters (apple-soc-cpufreq drives them through
@@ -10,6 +10,9 @@ index 1dc387d..a206540 100644
 -table (operating-points-v2-apple-dram, consumed via phandle), the
 -architected timer (the kernel core sets it up) and U-Boot's SMBIOS node
 -(the boot loader's, nothing for Linux). Nor is a node whose driver the
+-running kernel builds as a module that loads only on request: the SEP
+-(apple-sep has no module alias; Omarchy loads it when Touch ID is turned on,
+-and the Touch ID section checks it then).
 +the CPUs' performance domains; the CPU section checks it works), early-initcall
 +cluster power gates (apple-cluster-pwrgate.c), phandle-consumed DCP
 +display-power descriptors, DT root cache descriptors, the DRAM OPP table
@@ -18,11 +21,13 @@ index 1dc387d..a206540 100644
 +for Linux), bootloader ATC handoff nodes (apple,atc-handoff), and Apple N1
 +Centauri Alpha PCI function 1 (pci106b,1902) when sibling function 0 is bound
 +to apple_centauri_t6050 (which rejects binding function 1 and manages it
-+directly). Nor is a node whose driver the
- running kernel builds as a module that loads only on request: the SEP
- (apple-sep has no module alias; Omarchy loads it when Touch ID is turned on,
- and the Touch ID section checks it then).
-@@ -72,16 +77,28 @@ SKIPPED_SUBTREES = ("/cpus", "/chosen", "/reserved-memory")
++directly). Nor is a node whose driver the running kernel builds as a module
++that loads only on request: the SEP (apple-sep has no module alias; Omarchy
++loads it when Touch ID is turned on, and the Touch ID section checks it then).
+ 
+ The report's inventory block carries only node types, statuses, driver-bound
+ states and counts, never a property value or a node's path; kernel-log lines
+@@ -73,16 +77,28 @@ SKIPPED_SUBTREES = ("/cpus", "/chosen", "/reserved-memory")
  # Containers: their children are the hardware; simple-pm-bus binds them only when this is their first compatible.
  CONTAINERS = frozenset({"simple-bus", "simple-mfd", "simple-pm-bus", "syscon"})
  # Nodes whose device no driver binds by design (seen unbound on the M1 Pro, 2026-09-27;
@@ -55,7 +60,7 @@ index 1dc387d..a206540 100644
  # Compatible -> the kernel option whose module drives it but loads only on request (no module alias).
  OPT_IN_DRIVERS = {"apple,sep": "CONFIG_APPLE_SEP"}
  
-@@ -118,6 +135,7 @@ class Node:
+@@ -119,6 +135,7 @@ class Node:
      driver: str  # bound, unbound or none
      opt_in: bool = False  # its driver is a module the running kernel loads only on request (OPT_IN_DRIVERS)
      deferred: str = ""  # why its device is still waiting for its driver (devices_deferred), if the kernel says
@@ -63,7 +68,7 @@ index 1dc387d..a206540 100644
  
      @property
      def type(self) -> str:
-@@ -134,7 +152,7 @@ class Node:
+@@ -135,7 +152,7 @@ class Node:
  
      @property
      def unbound_by_design(self) -> bool:
@@ -72,7 +77,7 @@ index 1dc387d..a206540 100644
              UNBOUND_BY_DESIGN_PATTERN.fullmatch(compatible) for compatible in self.compatibles)
  
  
-@@ -337,6 +355,7 @@ def _nodes(host: Host) -> tuple[list[Node] | None, str, set[str], bool]:
+@@ -338,6 +355,7 @@ def _nodes(host: Host) -> tuple[list[Node] | None, str, set[str], bool]:
  
      devices = host.run(DEVICES)
      node_of: dict[str, str] = {}
@@ -80,7 +85,7 @@ index 1dc387d..a206540 100644
      bound: set[str] = set()
      for line in devices.stdout.splitlines():
          match = _UEVENT.match(line)
-@@ -344,12 +363,15 @@ def _nodes(host: Host) -> tuple[list[Node] | None, str, set[str], bool]:
+@@ -345,12 +363,15 @@ def _nodes(host: Host) -> tuple[list[Node] | None, str, set[str], bool]:
              node_of[match[1]] = match[3].strip()
          elif match:
              bound.add(match[1])
@@ -96,7 +101,7 @@ index 1dc387d..a206540 100644
      reasons, deferrals_read = _deferrals(host)
      deferred_at = {node: reasons[device.rsplit("/", 1)[-1]] for device, node in node_of.items()
                     if device.rsplit("/", 1)[-1] in reasons and device not in bound}
-@@ -358,11 +380,31 @@ def _nodes(host: Host) -> tuple[list[Node] | None, str, set[str], bool]:
+@@ -359,11 +380,31 @@ def _nodes(host: Host) -> tuple[list[Node] | None, str, set[str], bool]:
      for path, compatibles in compatible.items():
          if path == "/" or not compatibles or any(path == s or path.startswith(s + "/") for s in SKIPPED_SUBTREES):
              continue
@@ -130,7 +135,7 @@ index 1dc387d..a206540 100644
      value = (values[0] if values else "okay").strip().lower()
      if value in ("okay", "ok"):
 diff --git a/cli/tests/test_inventory.py b/cli/tests/test_inventory.py
-index 6912fec..aaabd91 100644
+index 5529070..d42249a 100644
 --- a/cli/tests/test_inventory.py
 +++ b/cli/tests/test_inventory.py
 @@ -150,17 +150,100 @@ class GoldenInventoryTest(unittest.TestCase):

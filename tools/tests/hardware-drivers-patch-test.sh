@@ -41,14 +41,13 @@ assert_not_grep() {
 assert_eq "patch exists and non-empty" "1" "$([[ -s $PATCH ]] && echo 1 || echo 0)"
 assert_grep "standard a/b prefix on inventory.py" '^diff --git a/cli/omarchy_m_test/inventory\.py b/cli/omarchy_m_test/inventory\.py$' "$PATCH"
 assert_grep "standard a/b prefix on test_inventory.py" '^diff --git a/cli/tests/test_inventory\.py b/cli/tests/test_inventory\.py$' "$PATCH"
+assert_grep "adds apple,atc-handoff" '^\+    "apple,atc-handoff",$' "$PATCH"
 assert_grep "adds apple,cluster-pwrgate" '^\+    "apple,cluster-pwrgate",$' "$PATCH"
 assert_grep "adds cache" '^\+    "cache",$' "$PATCH"
 assert_grep "widens pattern for display-power and cluster-pwrgate" '^\+UNBOUND_BY_DESIGN_PATTERN = re\.compile\(r"apple,t\[0-9\]\{4\}-\(cluster-cpufreq\|cluster-pwrgate\|display-power\)"\)$' "$PATCH"
-assert_grep "defines AUTO_MANAGED_PMGR" '^\+AUTO_MANAGED_PMGR = frozenset\(\{"apple,t8103-pmgr-pwrstate", "apple,pmgr-pwrstate"\}\)$' "$PATCH"
-assert_grep "checks apple,auto-managed and excludes apple,always-on" '^\+    return "apple,auto-managed" in props and "apple,always-on" not in props$' "$PATCH"
-assert_grep "guards against deferred nodes" '^\+            and not deferred$' "$PATCH"
-assert_grep "uses Host.regular_files boundary" '^\+        props = set\(host\.regular_files\(f"\{DT_BASE\}\{path\}"\)\)$' "$PATCH"
-assert_grep "adds unit test for fused-off auto-managed PMGR domains" '^\+    def test_fused_off_auto_managed_pmgr_domains_are_unbound_by_design\(self\):$' "$PATCH"
+assert_grep "adds T6050 Centauri fn1 helper" '^\+def _is_centauri_t6050_alpha\(' "$PATCH"
+assert_grep "adds unit test for Linux 7.3 by-design unbound nodes" '^\+    def test_linux_7_3_by_design_unbound_nodes_are_not_unclaimed\(self\):$' "$PATCH"
+assert_grep "adds unit test for T6050 Centauri Alpha fn1 ownership" '^\+    def test_t6050_centauri_alpha_is_by_design_only_when_sibling_fn0_uses_t6050_driver\(self\):$' "$PATCH"
 assert_not_grep "no attribution strings in patch" 'co-authored-by|claude|anthropic|gemini|antigravity|openai' "$PATCH"
 
 # If the host has an installed omarchy_m_test/inventory.py, verify the runtime hunk applies cleanly to a temp copy.
