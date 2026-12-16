@@ -73,6 +73,11 @@ row below. A task whose fix lives only on the Mac isn't done.
   firmware, `imx958-uw` sensor and `distortion_data` sysfs, ISP/AVE MCTF/scaler V4L2 nodes,
   `aurora-camera-denoise` AVE backend + `boards.conf` + WirePlumber raw-node hiding, browser
   `WebRtcPipeWireCamera` flags, and advertised modes/60 fps (OMS-100, JOURNEY 9.120).
+- `tools/reencode-avd-loop.sh` (offline tests in `tools/tests/reencode-avd-loop-test.sh`)
+  re-encodes `omacom/omarchy-themes-loops` H.264 background loops with `mvrange=512` (and optional
+  `--refs`) so Apple's AVD hardware decoder decodes them cleanly while preserving `bin/check`
+  invariants, and verifies hardware vs. software `framemd5` parity with `--verify-avd` (OMS-105,
+  JOURNEY 9.127).
 - `docs/sptm-virt-j616c-runbook.md` documents building `aura` (`SPTM_VIRT=1 AURACTL=1 LAB_PROXY=1`),
   booting macOS 27.2 (`26B123`) as a 16-core `FEAT_NV2` guest on the J616c for `auractl-dcc`
   hardware trace capture, and cleanly restoring Full Security + FileVault + Omarchy afterward
