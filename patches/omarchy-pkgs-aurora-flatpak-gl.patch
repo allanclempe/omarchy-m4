@@ -1,3 +1,21 @@
+diff --git a/.greptile/files.json b/.greptile/files.json
+index 1c21a4b5..2b5f9298 100644
+--- a/.greptile/files.json
++++ b/.greptile/files.json
+@@ -86,6 +86,13 @@
+         "pkgbuilds/fwupd-efi-omarchy-signed/**"
+       ]
+     },
++    {
++      "path": "pkgbuilds/aurora-flatpak-gl/README.md",
++      "description": "Aurora Mesa Flatpak GL extension guide: activation overrides, system and per-user opt-out, branch retirement, manual cleanup, and bubblewrap build requirements.",
++      "scope": [
++        "pkgbuilds/aurora-flatpak-gl/**"
++      ]
++    },
+     {
+       "path": "pkgbuilds/hp-omnibook-5-audio/README.package.md",
+       "description": "HP OmniBook 5 (14-he0xxx, board 8E33) AudioReach topology packaging: pinned audioreach-topology source, SoundWire/WSA/WCD/DMIC/DP mapping, and upstream retirement condition.",
 diff --git a/pkgbuilds/aurora-flatpak-gl/.omarchy/package.json b/pkgbuilds/aurora-flatpak-gl/.omarchy/package.json
 new file mode 100644
 index 00000000..283d1596
@@ -47,10 +65,10 @@ index 00000000..68403a9c
 +SOFTWARE.
 diff --git a/pkgbuilds/aurora-flatpak-gl/PKGBUILD b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 new file mode 100644
-index 00000000..feaf2b9c
+index 00000000..33a8c623
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,101 @@
 +pkgname=aurora-flatpak-gl
 +epoch=1
 +# Keep epoch, pkgver, and _commit in exact lockstep with
@@ -63,8 +81,7 @@ index 00000000..feaf2b9c
 +groups=('omarchy-platform-apple-silicon')
 +url='https://github.com/omacom/mesa'
 +license=('MIT' 'BSD-3-Clause' 'SGI-B-2.0' 'GPL-3.0-or-later' 'Apache-2.0 WITH LLVM-exception')
-+depends=('flatpak' 'python' 'mesa-aurora' 'vulkan-aurora')
-+makedepends=('flatpak-builder' 'dbus' 'git')
++makedepends=('flatpak' 'flatpak-builder' 'dbus' 'git' 'python')
 +options=('!strip' '!debug')
 +install=aurora-flatpak-gl.install
 +backup=('etc/profile.d/aurora-flatpak-gl.sh')
@@ -84,7 +101,7 @@ index 00000000..feaf2b9c
 +        LICENSE
 +        user-gl.py
 +        aurora-flatpak-gl-user.service)
-+sha256sums=('91f24aec0cbae6d605119e25c11ad6a63554fb22572a70e309087642c4eb4b71'
++sha256sums=('c1603e4a76fa653d9daded777287fb1a86544391ab2553867e6423b0055a756e'
 +            '32cf9c71aef5f13664369f299a2872835302410fd1a03ddca2a13a87879357b3'
 +            'e193fb70d360d81729615a18e9eb08dd715839f78767d82fde218727b1ca49f2'
 +            'e922f877bf92d8ef2c476b6eaf26de299e7287b3d2dcf725977948b7eaa1dac0'
@@ -132,6 +149,13 @@ index 00000000..feaf2b9c
 +}
 +
 +package() {
++  # Runtime-only depends: keep host kernel and Aurora Mesa drivers paired with
++  # this 7.3-UAPI Flatpak extension so installing aurora-flatpak-gl on a
++  # linux-asahi host cannot pull mesa-aurora/vulkan-aurora without linux-aurora
++  # (nor linux-aurora without host Aurora Mesa), and avoid installing host
++  # kernel/graphics packages in the build container.
++  depends=('flatpak' 'python' 'linux-aurora>=7.3.0' 'mesa-aurora' 'vulkan-aurora')
++
 +  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 +  # Refuse a stale cache even when makepkg is run with --nocheck.
 +  bash validate-repo.sh "$srcdir/repo" "$_commit"
@@ -148,10 +172,10 @@ index 00000000..feaf2b9c
 +}
 diff --git a/pkgbuilds/aurora-flatpak-gl/README.md b/pkgbuilds/aurora-flatpak-gl/README.md
 new file mode 100644
-index 00000000..15139ff1
+index 00000000..1e41e87c
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/README.md
-@@ -0,0 +1,70 @@
+@@ -0,0 +1,72 @@
 +# aurora-flatpak-gl
 +
 +Builds and installs the `aarch64` Flatpak GL extension
@@ -171,7 +195,9 @@ index 00000000..15139ff1
 +  `flatpak uninstall --unused` keeps it, and writes two system-wide driver
 +  environment overrides (`__EGL_VENDOR_LIBRARY_FILENAMES` and
 +  `LIBGL_DRIVERS_PATH`) while preserving any administrator-customized or
-+  symlinked override file.
++  symlinked override file, then starts unmasked active users'
++  `aurora-flatpak-gl-user.service` units so enabling (or re-enabling after
++  `disable`) takes effect immediately in existing login sessions.
 +- `VK_DRIVER_FILES` is intentionally not set globally so runtime branches
 +  without `GL.aurora` (such as `25.08`) keep their own Vulkan ICDs. On `26.08`,
 +  `GL.aurora`'s priority-10 `aurora_icd.aarch64.json` and non-ICD
@@ -224,10 +250,10 @@ index 00000000..15139ff1
 +--security-opt apparmor=unconfined` or `--privileged`).
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
 new file mode 100755
-index 00000000..f3146ef0
+index 00000000..716c51d9
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,319 @@
 +#!/bin/bash
 +# aurora-flatpak-gl enable [--if-enabled]|disable [--remove]|status
 +#
@@ -239,7 +265,9 @@ index 00000000..f3146ef0
 +#          loader at Aurora Mesa ahead of app-bundled drivers. Vulkan uses the
 +#          merged GL extension directory directly via aurora_icd.aarch64.json
 +#          and the priority-10 asahi_icd.aarch64.json shadow mask so runtime
-+#          branches without GL.aurora keep their own Vulkan ICDs.
++#          branches without GL.aurora keep their own Vulkan ICDs. Start unmasked
++#          active user session units after successful setup so re-enabling in the
++#          same login session restores user overrides immediately.
 +#          With --if-enabled (used by post_upgrade), do nothing when an
 +#          administrator has persisted a disable marker.
 +# disable: stop active user session units, undo overrides and installed GL.aurora
@@ -299,7 +327,7 @@ index 00000000..f3146ef0
 +  fi
 +}
 +
-+stop_user_units() {
++active_user_uids() {
 +  local unit uid
 +  command -v systemctl >/dev/null 2>&1 || return 0
 +  [ -d "$systemd_run_dir" ] || return 0
@@ -314,6 +342,24 @@ index 00000000..f3146ef0
 +    case $uid in
 +      ''|*[!0-9]*) continue ;;
 +    esac
++    printf '%s\n' "$uid"
++  done
++}
++
++start_user_units() {
++  local uid state
++  for uid in $(active_user_uids); do
++    state=$(systemctl --user -M "${uid}@.host" is-enabled aurora-flatpak-gl-user.service 2>/dev/null || true)
++    case $state in
++      masked|masked-runtime|disabled|not-found) continue ;;
++    esac
++    systemctl --user -M "${uid}@.host" start aurora-flatpak-gl-user.service 2>/dev/null || true
++  done
++}
++
++stop_user_units() {
++  local uid
++  for uid in $(active_user_uids); do
 +    systemctl --user -M "${uid}@.host" stop aurora-flatpak-gl-user.service 2>/dev/null || true
 +  done
 +}
@@ -462,6 +508,9 @@ index 00000000..f3146ef0
 +      # Flatpak replaces the existing value for each environment key.
 +      flatpak override --system --env="$line" || rc=1
 +    done
++  fi
++  if [ "$rc" -eq 0 ]; then
++    start_user_units
 +  fi
 +  return $rc
 +}
@@ -850,10 +899,10 @@ index 00000000..c60e1264
 +      - install -Dm644 ../docs/license.rst ${FLATPAK_DEST}/share/licenses/mesa/license.rst
 diff --git a/pkgbuilds/aurora-flatpak-gl/test.sh b/pkgbuilds/aurora-flatpak-gl/test.sh
 new file mode 100755
-index 00000000..c8fc0697
+index 00000000..57a61393
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/test.sh
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,489 @@
 +#!/bin/bash
 +set -euo pipefail
 +
@@ -1153,7 +1202,14 @@ index 00000000..c8fc0697
 +printf '%s\n' "$*" >> "$log"
 +if [[ " $* " == *" list-units "* ]]; then
 +  printf 'user@1000.service loaded active running User Manager for UID 1000\n'
++  printf 'user@1001.service loaded active running User Manager for UID 1001\n'
 +  printf 'user@bad.service loaded active running Ignored\n'
++elif [[ " $* " == *" is-enabled "* ]]; then
++  if [[ " $* " == *" 1001@.host "* ]]; then
++    echo "masked"
++    exit 1
++  fi
++  echo "static"
 +fi
 +STUB
 +chmod +x "$tmp_gl/bin/systemctl"
@@ -1186,12 +1242,20 @@ index 00000000..c8fc0697
 +[Environment]
 +VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json
 +EOF
++: > "$tmp_gl/systemctl.log"
 +run_gl enable
 +[ -f "$tmp_gl/state/remote-enabled" ] || fail "3a: remote not enabled"
 +[ -f "$tmp_gl/state/installed/26.08" ] || fail "3a: ref not installed"
 +[ -f "$tmp_gl/state/pinned/26.08" ] || fail "3a: ref not pinned"
 +grep -qxF 'LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri' "$tmp_gl/overrides/global" || fail "3a: missing LIBGL_DRIVERS_PATH"
 +grep -qxF '__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json' "$tmp_gl/overrides/global" || fail "3a: missing __EGL_VENDOR_LIBRARY_FILENAMES"
++grep -q -- '--user -M 1000@.host start aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log" || fail "3a: unmasked active user unit not started"
++if grep -q -- '--user -M 1001@.host start aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log"; then
++  fail "3a: masked user unit was started"
++fi
++if grep -q 'bad@.host' "$tmp_gl/systemctl.log"; then
++  fail "3a: invalid uid unit was not ignored"
++fi
 +if grep -q '^VK_DRIVER_FILES=' "$tmp_gl/overrides/global"; then
 +  fail "3a: unexpected global VK_DRIVER_FILES override"
 +fi
@@ -1251,20 +1315,56 @@ index 00000000..c8fc0697
 +fi
 +
 +# 3d. post_upgrade path (enable --if-enabled) honors persisted disable marker; explicit
-+#     enable clears it; disable --remove cleans up overrides, marker, and state dir.
++#     enable clears it and restarts unmasked active user units (skipping masked ones);
++#     disable --remove cleans up overrides, marker, and state dir.
 +: > "$tmp_gl/log"
++: > "$tmp_gl/systemctl.log"
 +run_gl enable --if-enabled
 +[ ! -s "$tmp_gl/log" ] || fail "3d: enable --if-enabled ran while disabled"
++[ ! -s "$tmp_gl/systemctl.log" ] || fail "3d: enable --if-enabled touched user units while disabled"
 +[ -f "$tmp_gl/pkg-state/disabled" ] || fail "3d: disable marker cleared by enable --if-enabled"
 +
 +rm -f "$tmp_gl/overrides/global"
++: > "$tmp_gl/systemctl.log"
 +run_gl enable
 +[ ! -e "$tmp_gl/pkg-state/disabled" ] || fail "3d: explicit enable did not clear disable marker"
 +[ -f "$tmp_gl/overrides/global" ] || fail "3d: overrides not created"
++grep -q -- '--user -M 1000@.host start aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log" || fail "3d: re-enable did not start unmasked user unit"
++if grep -q -- '--user -M 1001@.host start aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log"; then
++  fail "3d: re-enable started masked user unit"
++fi
 +run_gl disable --remove
 +[ ! -e "$tmp_gl/overrides/global" ] || fail "3d: empty overrides file not removed"
 +[ ! -e "$tmp_gl/pkg-state/disabled" ] || fail "3d: disable --remove left disable marker"
 +[ ! -d "$tmp_gl/pkg-state" ] || fail "3d: disable --remove left empty state dir"
++
++# 3d2. Offline/chroot enable and failed enable do not start user units.
++: > "$tmp_gl/systemctl.log"
++AURORA_FLATPAK_GL_SYSTEMD_RUN_DIR="$tmp_gl/no-systemd" \
++  PATH="$tmp_gl/bin:$PATH" \
++  STUB_FLATPAK_LOG="$tmp_gl/log" \
++  STUB_FLATPAK_STATE="$tmp_gl/state" \
++  STUB_SYSTEMCTL_LOG="$tmp_gl/systemctl.log" \
++  AURORA_FLATPAK_GL_REPO="$tmp_gl/repo" \
++  AURORA_FLATPAK_GL_OVERRIDES="$tmp_gl/overrides/global" \
++  AURORA_FLATPAK_GL_STATE_DIR="$tmp_gl/pkg-state" \
++  "$PKG_DIR/aurora-flatpak-gl" enable
++[ ! -s "$tmp_gl/systemctl.log" ] || fail "3d2: offline enable invoked systemctl"
++run_gl disable --remove
++
++: > "$tmp_gl/systemctl.log"
++if AURORA_FLATPAK_GL_REPO="$tmp_gl/missing-repo" \
++  PATH="$tmp_gl/bin:$PATH" \
++  STUB_FLATPAK_LOG="$tmp_gl/log" \
++  STUB_FLATPAK_STATE="$tmp_gl/state" \
++  STUB_SYSTEMCTL_LOG="$tmp_gl/systemctl.log" \
++  AURORA_FLATPAK_GL_OVERRIDES="$tmp_gl/overrides/global" \
++  AURORA_FLATPAK_GL_STATE_DIR="$tmp_gl/pkg-state" \
++  AURORA_FLATPAK_GL_SYSTEMD_RUN_DIR="$tmp_gl/systemd-run" \
++  "$PKG_DIR/aurora-flatpak-gl" enable 2>/dev/null; then
++  fail "3d2: enable unexpectedly succeeded with missing repo"
++fi
++[ ! -s "$tmp_gl/systemctl.log" ] || fail "3d2: failed enable invoked systemctl"
 +
 +# 3e. Admin symlink at overrides/global is preserved untouched by both enable and disable.
 +printf '[Environment]\n__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json\n' \
@@ -1558,7 +1658,7 @@ index 00000000..2574edd5
 +    args = parser.parse_args()
 +    validate(args.repo, args.commit)
 diff --git a/release/owners.json b/release/owners.json
-index 6457026b..c950b214 100644
+index acdefa0f..cfb1d4b4 100644
 --- a/release/owners.json
 +++ b/release/owners.json
 @@ -119,6 +119,7 @@
@@ -1570,7 +1670,7 @@ index 6457026b..c950b214 100644
   {"dir":"aurora-scripts","pkgbase":"aurora-scripts","arches":["aarch64"],"names":["aurora-scripts"],"provides":["asahi-scripts"],"replaces":["asahi-scripts"]},
   {"dir":"aurora-touchid-rearm","pkgbase":"aurora-touchid-rearm","arches":["aarch64"],"names":["aurora-touchid-rearm"],"provides":[],"replaces":[]},
 diff --git a/tests/aurora-edge/metadata.py b/tests/aurora-edge/metadata.py
-index e6fb2968..0681846e 100644
+index 8dbf3c59..b259cf91 100644
 --- a/tests/aurora-edge/metadata.py
 +++ b/tests/aurora-edge/metadata.py
 @@ -12,7 +12,8 @@ import unittest
@@ -1592,7 +1692,7 @@ index e6fb2968..0681846e 100644
              package = next(iter(srcinfo(name).values()))
              sources, digests = package['source'], package['sha256sums']
              self.assertEqual(len(sources), len(digests))
-@@ -555,6 +556,30 @@ class EdgeMetadataTests(unittest.TestCase):
+@@ -567,6 +568,38 @@ class EdgeMetadataTests(unittest.TestCase):
          self.assertIn('ConditionPathIsDirectory=/usr/share/guestos/fex-mesa/usr/lib32', service)
          self.assertNotIn('ConditionPathExists=/usr/share/guestos/fex-mesa/graphics_provider.json', service)
  
@@ -1604,6 +1704,14 @@ index e6fb2968..0681846e 100644
 +        self.assertEqual(gl['url'], mesa['url'])
 +        self.assertEqual(gl['arch'], ['aarch64'])
 +        self.assertEqual(gl['groups'], ['omarchy-platform-apple-silicon'])
++        self.assertEqual(
++            gl['depends'],
++            ['flatpak', 'python', 'linux-aurora>=7.3.0', 'mesa-aurora', 'vulkan-aurora'],
++        )
++        build_dependencies = subprocess.check_output(
++            ['bash', '-c', 'source "$1"; printf "%s\\n" "${depends[@]}"',
++             'fixture', str(ROOT / 'pkgbuilds' / 'aurora-flatpak-gl' / 'PKGBUILD')], text=True)
++        self.assertEqual(build_dependencies.strip(), '')
 +        mesa_commit = next(s for s in mesa['source'] if '#commit=' in s).split('#commit=', 1)[1]
 +        recipe = (ROOT / 'pkgbuilds' / 'aurora-flatpak-gl' / 'PKGBUILD').read_text()
 +        gl_commit = next(line.split('=', 1)[1] for line in recipe.splitlines()
