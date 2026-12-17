@@ -1,0 +1,1625 @@
+diff --git a/pkgbuilds/aurora-flatpak-gl/.omarchy/package.json b/pkgbuilds/aurora-flatpak-gl/.omarchy/package.json
+new file mode 100644
+index 00000000..283d1596
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/.omarchy/package.json
+@@ -0,0 +1,4 @@
++{
++  "source": "local",
++  "sync": false
++}
+diff --git a/pkgbuilds/aurora-flatpak-gl/60-aurora-flatpak-gl.conf b/pkgbuilds/aurora-flatpak-gl/60-aurora-flatpak-gl.conf
+new file mode 100644
+index 00000000..5f907913
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/60-aurora-flatpak-gl.conf
+@@ -0,0 +1,4 @@
++# Enable Aurora's Mesa (org.freedesktop.Platform.GL.aurora) for Flatpak apps,
++# ahead of Flathub's GL.default, which stays enabled as the fallback for
++# runtime branches GL.aurora is not built for. A value the user sets wins.
++FLATPAK_GL_DRIVERS=${FLATPAK_GL_DRIVERS:-aurora:default:host}
+diff --git a/pkgbuilds/aurora-flatpak-gl/LICENSE b/pkgbuilds/aurora-flatpak-gl/LICENSE
+new file mode 100644
+index 00000000..68403a9c
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/LICENSE
+@@ -0,0 +1,21 @@
++MIT License
++
++Copyright (c) 2026 Omarchy / Aurora contributors
++
++Permission is hereby granted, free of charge, to any person obtaining a copy
++of this software and associated documentation files (the "Software"), to deal
++in the Software without restriction, including without limitation the rights
++to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
++copies of the Software, and to permit persons to whom the Software is
++furnished to do so, subject to the following conditions:
++
++The above copyright notice and this permission notice shall be included in all
++copies or substantial portions of the Software.
++
++THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
++IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
++FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
++AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
++LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
++OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
++SOFTWARE.
+diff --git a/pkgbuilds/aurora-flatpak-gl/PKGBUILD b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
+new file mode 100644
+index 00000000..feaf2b9c
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
+@@ -0,0 +1,95 @@
++pkgname=aurora-flatpak-gl
++epoch=1
++# Keep epoch, pkgver, and _commit in exact lockstep with
++# pkgbuilds/mesa-aurora/PKGBUILD (enforced by tests/aurora-edge/metadata.py)
++# while allowing independent host-only pkgrel rebuilds.
++pkgver=27.0.0_devel.20261215.243611.3373905f2dc
++pkgrel=1
++pkgdesc='Aurora Mesa Flatpak GL extension for Freedesktop 26.08 (aarch64)'
++arch=('aarch64')
++groups=('omarchy-platform-apple-silicon')
++url='https://github.com/omacom/mesa'
++license=('MIT' 'BSD-3-Clause' 'SGI-B-2.0' 'GPL-3.0-or-later' 'Apache-2.0 WITH LLVM-exception')
++depends=('flatpak' 'python' 'mesa-aurora' 'vulkan-aurora')
++makedepends=('flatpak-builder' 'dbus' 'git')
++options=('!strip' '!debug')
++install=aurora-flatpak-gl.install
++backup=('etc/profile.d/aurora-flatpak-gl.sh')
++_commit=3373905f2dcbc2378a8e9ac0353d646be876d999
++# Pin the Flathub aarch64 26.08 runtime, SDK, and LLVM 22 extension commits
++# so builds are reproducible (libLLVM.so.22.1 is bundled from llvm22).
++_flathub_platform_2608_commit=c7ee145b703a5972c86cc493e7d6a43a39408feeb5e12751e64e5ecd4a00fcd2
++_flathub_sdk_2608_commit=c97f9dacf1dfe6576799ce041ea23d3346a5230338885b0e57f885054582d9c7
++_flathub_llvm22_2608_commit=eae2178a24b7e7a47b4a38b1e1b77a2d4c0955623608ebcd562d9aaf756a9981
++source=(aurora-flatpak-gl
++        60-aurora-flatpak-gl.conf
++        aurora-flatpak-gl.sh
++        build-extension.sh
++        org.freedesktop.Platform.GL.aurora.yml.in
++        validate-repo.sh
++        validate-repository.py
++        LICENSE
++        user-gl.py
++        aurora-flatpak-gl-user.service)
++sha256sums=('91f24aec0cbae6d605119e25c11ad6a63554fb22572a70e309087642c4eb4b71'
++            '32cf9c71aef5f13664369f299a2872835302410fd1a03ddca2a13a87879357b3'
++            'e193fb70d360d81729615a18e9eb08dd715839f78767d82fde218727b1ca49f2'
++            'e922f877bf92d8ef2c476b6eaf26de299e7287b3d2dcf725977948b7eaa1dac0'
++            '356cffcdb19b47f77fee6023246a03d82177f5c74f5859f39bfc469a636a6414'
++            'cef349f4463bc6aae2d8c07d9711c0999ebb61dc850dac96292ba58c3fd41546'
++            '3265720d56cf38a0e3249dd316dc8b6129065d8914dd3e81b8f7c6744455a61b'
++            '4dacd52d2a49c7d6d27af38d8190a505c10e23ce6ac98917a69d340676a8c893'
++            'c72e1861214b386ebc5bca6142192dccc3c5ddca91bb5993add0c7ad5eb23198'
++            '9e4c24f1a3481f0110e5c0bb49d4cb948ce737ce17155b7e4f4b59edacc3f6a5')
++
++build() {
++  export AURORA_MESA_COMMIT=$_commit
++  export AURORA_FLATHUB_PLATFORM_2608_COMMIT=$_flathub_platform_2608_commit
++  export AURORA_FLATHUB_SDK_2608_COMMIT=$_flathub_sdk_2608_commit
++  export AURORA_FLATHUB_LLVM22_2608_COMMIT=$_flathub_llvm22_2608_commit
++  # Build in makepkg's isolated home. Never use a host Flatpak installation.
++  unset FLATPAK_USER_DIR
++  export XDG_DATA_HOME="$srcdir/flatpak-data" XDG_CACHE_HOME="$srcdir/flatpak-cache"
++  export XDG_RUNTIME_DIR="$srcdir/flatpak-runtime"
++  install -d -m700 "$XDG_RUNTIME_DIR"
++  dbus-run-session -- bash -euo pipefail -c '
++    flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
++    for branch in 26.08; do
++      flatpak install --user --noninteractive --no-related -y flathub \
++        "org.freedesktop.Platform/aarch64/$branch" \
++        "org.freedesktop.Sdk/aarch64/$branch" \
++        "org.freedesktop.Sdk.Extension.llvm22/aarch64/$branch"
++      for pair in \
++        "org.freedesktop.Platform/aarch64/$branch:$AURORA_FLATHUB_PLATFORM_2608_COMMIT" \
++        "org.freedesktop.Sdk/aarch64/$branch:$AURORA_FLATHUB_SDK_2608_COMMIT" \
++        "org.freedesktop.Sdk.Extension.llvm22/aarch64/$branch:$AURORA_FLATHUB_LLVM22_2608_COMMIT"; do
++        ref=${pair%%:*}
++        want=${pair#*:}
++        flatpak update --user --noninteractive --no-related -y --commit="$want" "$ref"
++        got=$(flatpak info --user --show-commit "$ref")
++        [[ $got == "$want" ]] || { echo "Expected $ref at $want, got $got" >&2; exit 1; }
++      done
++      bash ./build-extension.sh "$branch" "$PWD/repo" "$PWD/work-$branch"
++    done
++  '
++}
++
++check() {
++  bash validate-repo.sh "$srcdir/repo" "$_commit"
++}
++
++package() {
++  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
++  # Refuse a stale cache even when makepkg is run with --nocheck.
++  bash validate-repo.sh "$srcdir/repo" "$_commit"
++  install -Dm755 aurora-flatpak-gl "$pkgdir/usr/lib/aurora-flatpak-gl/aurora-flatpak-gl"
++  install -Dm644 user-gl.py "$pkgdir/usr/lib/aurora-flatpak-gl/user-gl.py"
++  local units="$pkgdir/usr/lib/systemd/user"
++  install -Dm644 aurora-flatpak-gl-user.service "$units/aurora-flatpak-gl-user.service"
++  install -d "$units/default.target.wants"
++  ln -s ../aurora-flatpak-gl-user.service "$units/default.target.wants/"
++  install -Dm644 60-aurora-flatpak-gl.conf "$pkgdir/usr/lib/environment.d/60-aurora-flatpak-gl.conf"
++  install -Dm644 aurora-flatpak-gl.sh "$pkgdir/etc/profile.d/aurora-flatpak-gl.sh"
++  install -d "$pkgdir/usr/share/aurora-flatpak-gl"
++  cp -a "$srcdir/repo" "$pkgdir/usr/share/aurora-flatpak-gl/repo"
++}
+diff --git a/pkgbuilds/aurora-flatpak-gl/README.md b/pkgbuilds/aurora-flatpak-gl/README.md
+new file mode 100644
+index 00000000..15139ff1
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/README.md
+@@ -0,0 +1,70 @@
++# aurora-flatpak-gl
++
++Builds and installs the `aarch64` Flatpak GL extension
++`org.freedesktop.Platform.GL.aurora//26.08` from the exact `omacom/mesa` commit
++shipped by `pkgbuilds/mesa-aurora` (enforced by
++`tests/aurora-edge/metadata.py`), giving Flatpak apps hardware OpenGL/EGL and
++Vulkan (Borealis/Honeykrisp) acceleration on Apple Silicon running
++`linux-aurora` 7.3.
++
++## How activation works
++
++- `aurora-flatpak-gl.install` runs `/usr/lib/aurora-flatpak-gl/aurora-flatpak-gl enable`
++  on install and `enable --if-enabled` on upgrade. It registers a local
++  read-only OSTree remote (`aurora-gl` at
++  `file:///usr/share/aurora-flatpak-gl/repo`), installs and pins every active
++  `aarch64` branch in that repository into the system Flatpak installation so
++  `flatpak uninstall --unused` keeps it, and writes two system-wide driver
++  environment overrides (`__EGL_VENDOR_LIBRARY_FILENAMES` and
++  `LIBGL_DRIVERS_PATH`) while preserving any administrator-customized or
++  symlinked override file.
++- `VK_DRIVER_FILES` is intentionally not set globally so runtime branches
++  without `GL.aurora` (such as `25.08`) keep their own Vulkan ICDs. On `26.08`,
++  `GL.aurora`'s priority-10 `aurora_icd.aarch64.json` and non-ICD
++  `asahi_icd.aarch64.json` shadow mask win the merged directory directly.
++- `LD_LIBRARY_PATH` is intentionally not set globally so apps' own
++  `finish-args` `LD_LIBRARY_PATH` entries are preserved (`GL.aurora`'s
++  `priority=10` places its Mesa libraries ahead of `GL.default` in
++  `ld.so.cache` via `add-ld-path`; a Mesa-only symlink directory at
++  `/usr/lib/aarch64-linux-gnu/GL/aurora/lib/mesa` remains available for per-app
++  overrides if an app bundles its own Mesa in `/app/lib`).
++- `/usr/lib/environment.d/60-aurora-flatpak-gl.conf` and
++  `/etc/profile.d/aurora-flatpak-gl.sh` default `FLATPAK_GL_DRIVERS` to
++  `aurora:default:host` so Flatpak mounts `GL.aurora` (priority 10) ahead of
++  Flathub's `GL.default`.
++- `aurora-flatpak-gl-user.service` is vendor-enabled via
++  `/usr/lib/systemd/user/default.target.wants/` and runs `user-gl.py` in user
++  sessions to mirror those two driver defaults into per-user Flatpak overrides
++  (leaving explicit user choices untouched) and remove them cleanly on stop.
++
++## Administration, retirement, and manual cleanup
++
++- **System-wide opt-out:** run `sudo /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl disable`.
++  This stops active users' `aurora-flatpak-gl-user.service` units, removes the
++  managed overrides, uninstalls `GL.aurora` and the `aurora-gl` remote, and
++  writes `/var/lib/aurora-flatpak-gl/disabled` so subsequent package upgrades
++  stay disabled until `aurora-flatpak-gl enable` is run explicitly.
++- **Per-user opt-out:** because `aurora-flatpak-gl-user.service` is
++  vendor-enabled, disabling it for a single user account requires masking it:
++  `systemctl --user mask --now aurora-flatpak-gl-user.service`.
++- **Branch retirement:** when a future package drops an older runtime branch
++  (for example moving from `26.08` to `27.08`), `enable` unpins the retired
++  installed branch without uninstalling it so apps still using the old runtime
++  keep working until `flatpak uninstall --unused` reclaims it.
++- **Manual cleanup after an unclean logout and package removal:** if a user
++  session ended uncleanly and `aurora-flatpak-gl` was removed before that user
++  logged back in, clear their mirrored user overrides with:
++  ```bash
++  flatpak override --user --unset-env=LIBGL_DRIVERS_PATH --unset-env=__EGL_VENDOR_LIBRARY_FILENAMES
++  rm -f "${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/flatpak}/.aurora-gl-defaults"
++  ```
++
++## Build-environment note
++
++`build()` runs `flatpak-builder`, which invokes `bwrap` (bubblewrap) to create
++unprivileged user/mount namespaces. A default unprivileged Docker container
++(`bin/build`'s standard `docker run --rm`) blocks `unshare(CLONE_NEWUSER)`
++(`bwrap: Creating new namespace failed: Operation not permitted`), so building
++this recipe requires either a native `aarch64` host or a builder container with
++user-namespace creation permitted (`--security-opt seccomp=unconfined
++--security-opt apparmor=unconfined` or `--privileged`).
+diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
+new file mode 100755
+index 00000000..f3146ef0
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
+@@ -0,0 +1,296 @@
++#!/bin/bash
++# aurora-flatpak-gl enable [--if-enabled]|disable [--remove]|status
++#
++# enable:  install org.freedesktop.Platform.GL.aurora for every aarch64 branch in
++#          the packaged OSTree repository (system installation, pinned so
++#          "flatpak uninstall --unused" keeps it), unpin any retired GL.aurora
++#          branches no longer in the repository without uninstalling them, and
++#          set the system-wide Flatpak overrides that point glvnd and the DRI
++#          loader at Aurora Mesa ahead of app-bundled drivers. Vulkan uses the
++#          merged GL extension directory directly via aurora_icd.aarch64.json
++#          and the priority-10 asahi_icd.aarch64.json shadow mask so runtime
++#          branches without GL.aurora keep their own Vulkan ICDs.
++#          With --if-enabled (used by post_upgrade), do nothing when an
++#          administrator has persisted a disable marker.
++# disable: stop active user session units, undo overrides and installed GL.aurora
++#          branches/remote, and persist a disable marker so upgrades keep it off.
++#          With --remove (used by pre_remove), remove the disable marker too.
++#          Override keys an administrator has changed or symlinked are left alone.
++set -u
++repo=${AURORA_FLATPAK_GL_REPO:-/usr/share/aurora-flatpak-gl/repo}
++remote=aurora-gl
++id=org.freedesktop.Platform.GL.aurora
++a64=/usr/lib/aarch64-linux-gnu/GL
++overrides=${AURORA_FLATPAK_GL_OVERRIDES:-/var/lib/flatpak/overrides/global}
++state_dir=${AURORA_FLATPAK_GL_STATE_DIR:-/var/lib/aurora-flatpak-gl}
++disabled_marker=$state_dir/disabled
++systemd_run_dir=${AURORA_FLATPAK_GL_SYSTEMD_RUN_DIR:-/run/systemd/system}
++
++egl_native="__EGL_VENDOR_LIBRARY_FILENAMES=$a64/glvnd/egl_vendor.d/50_mesa.json"
++dri_old_native="LIBGL_DRIVERS_PATH=$a64/lib/dri"
++dri_native="LIBGL_DRIVERS_PATH=$a64/aurora/lib/dri:$a64/lib/dri"
++# Legacy VK_DRIVER_FILES values from pre-release builds; cleaned up on upgrade
++# and disable, never written by enable.
++legacy_vk=(
++  "VK_DRIVER_FILES=$a64/vulkan/icd.d/aurora_icd.aarch64.json:$a64/vulkan/icd.d/lvp_icd.aarch64.json"
++  "VK_DRIVER_FILES=$a64/vulkan/icd.d/asahi_icd.aarch64.json:$a64/vulkan/icd.d/lvp_icd.aarch64.json"
++)
++
++repo_refs() {
++  local d=$repo/refs/heads/runtime/$id/aarch64
++  [ -d "$d" ] && ls -1 "$d" | sort | sed "s|^|runtime/$id/aarch64/|"
++}
++
++installed_refs() {
++  local refs
++  refs=$(flatpak list --system --runtime --columns=ref) || {
++    echo "aurora-flatpak-gl: failed to query installed runtimes" >&2
++    return 1
++  }
++  printf '%s\n' "$refs" | grep "^$id/aarch64/" | sed 's|^|runtime/|'
++}
++
++remote_names() {
++  flatpak remotes --system --show-disabled --columns=name || {
++    echo "aurora-flatpak-gl: failed to query remotes" >&2
++    return 1
++  }
++}
++
++# Add the remote, or point it at the repository if it exists. The caller
++# passes the names it has already listed, so a failed query is not "absent".
++add_remote() {
++  local name=$1 url=$2 title=$3 remotes=$4
++  if grep -qxF "$name" <<< "$remotes"; then
++    flatpak remote-modify --system --enable --url="$url" "$name"
++  else
++    flatpak remote-add --system --no-gpg-verify --no-enumerate --no-use-for-deps \
++      --title="$title" "$name" "$url"
++  fi
++}
++
++stop_user_units() {
++  local unit uid
++  command -v systemctl >/dev/null 2>&1 || return 0
++  [ -d "$systemd_run_dir" ] || return 0
++  if command -v systemd-detect-virt >/dev/null 2>&1 &&
++     systemd-detect-virt -q --chroot 2>/dev/null; then
++    return 0
++  fi
++  for unit in $(systemctl --system list-units --type=service --state=active \
++      --no-legend --plain 'user@*.service' 2>/dev/null | awk '{print $1}'); do
++    uid=${unit#user@}
++    uid=${uid%.service}
++    case $uid in
++      ''|*[!0-9]*) continue ;;
++    esac
++    systemctl --user -M "${uid}@.host" stop aurora-flatpak-gl-user.service 2>/dev/null || true
++  done
++}
++
++is_unset_in_overrides() {
++  local key=$1 section='' line v item
++  local -a items=()
++  [ ! -L "$overrides" ] && [ -f "$overrides" ] || return 1
++  while IFS= read -r line || [ -n "$line" ]; do
++    line=${line%$'\r'}
++    line=${line#"${line%%[![:space:]]*}"}
++    line=${line%"${line##*[![:space:]]}"}
++    case $line in
++      \[*\]) section=$line; continue ;;
++    esac
++    [ "$section" = '[Context]' ] || continue
++    case $line in
++      unset-environment=*)
++        v=${line#unset-environment=}
++        IFS=';' read -ra items <<< "$v"
++        for item in "${items[@]}"; do
++          [ "$item" = "$key" ] && return 0
++        done
++        ;;
++    esac
++  done < "$overrides"
++  return 1
++}
++
++install_ref() {
++  flatpak install --system --noninteractive -y --or-update "$1" "$2" || return 1
++  # Unpinned, "flatpak uninstall --unused" would remove it.
++  flatpak pin --system "$2" >/dev/null || return 1
++}
++
++# Remove exactly the given lines from the overrides file.
++remove_overrides() {
++  # Never replace or delete an administrator's symlink (or /dev/null mask).
++  [ ! -L "$overrides" ] && [ -f "$overrides" ] || return 0
++  local tmp output_fd filter_rc=0 content_rc pat pats=()
++  for pat in "$@"; do pats+=(-e "$pat"); done
++  # Work beside the target so replacement is a rename, never a partial copy.
++  # mktemp owns a unique file; an unrelated overrides.tmp must stay untouched.
++  tmp=$(mktemp -- "$overrides.XXXXXX") || {
++    echo "aurora-flatpak-gl: cannot create override cleanup file for $overrides" >&2
++    return 1
++  }
++  # Check the redirection separately: a shell open failure can also return 1,
++  # whereas grep returning 1 means the filter validly selected no lines.
++  if exec {output_fd}>"$tmp"; then
++    grep -vxF "${pats[@]}" "$overrides" >&"$output_fd" || filter_rc=$?
++    exec {output_fd}>&- || filter_rc=2
++  else
++    filter_rc=2
++  fi
++  if [ "$filter_rc" -gt 1 ]; then
++    echo "aurora-flatpak-gl: cannot filter overrides in $overrides" >&2
++  else
++    # grep's no-selected-lines status is valid, including an empty result.
++    grep -qvE '^(\[.*\]|[[:space:]]*)$' "$tmp"
++    content_rc=$?
++    case $content_rc in
++      0)
++        # Apply metadata only after writing, keeping restrictive modes and ACLs.
++        if ! cp --attributes-only --preserve=mode,ownership,timestamps -- "$overrides" "$tmp"; then
++          echo "aurora-flatpak-gl: cannot preserve override metadata for $overrides" >&2
++        elif ! mv -fT -- "$tmp" "$overrides"; then
++          echo "aurora-flatpak-gl: cannot replace overrides in $overrides" >&2
++        else
++          return 0
++        fi
++        ;;
++      1)
++        # Remove only after inspection succeeds, without first rewriting the
++        # original: a failed final removal leaves all its content retryable.
++        if ! rm -f -- "$tmp"; then
++          echo "aurora-flatpak-gl: cannot remove override cleanup file $tmp" >&2
++          return 1
++        fi
++        rm -f -- "$overrides" || {
++          echo "aurora-flatpak-gl: cannot remove empty overrides in $overrides" >&2
++          return 1
++        }
++        return 0
++        ;;
++      *) echo "aurora-flatpak-gl: cannot inspect override cleanup file $tmp" >&2 ;;
++    esac
++  fi
++  # Every failed preparation leaves the original intact. Clean only our temp.
++  rm -f -- "$tmp" || echo "aurora-flatpak-gl: cannot remove override cleanup file $tmp" >&2
++  return 1
++}
++
++enable() {
++  local if_enabled=0
++  case ${1-} in
++    '') ;;
++    --if-enabled) if_enabled=1 ;;
++    *) echo "usage: $0 enable [--if-enabled]" >&2; return 2 ;;
++  esac
++  if [ "$if_enabled" -eq 1 ] && [ -e "$disabled_marker" ]; then
++    return 0
++  fi
++  rm -f -- "$disabled_marker"
++  rmdir -- "$state_dir" 2>/dev/null || true
++
++  [ -d "$repo/objects" ] || { echo "aurora-flatpak-gl: no repository at $repo" >&2; return 1; }
++  local active_refs existing_refs remotes ref rc=0
++  active_refs=$(repo_refs)
++  [ -n "$active_refs" ] || { echo "aurora-flatpak-gl: no aarch64 GL.aurora branches in $repo" >&2; return 1; }
++  remotes=$(remote_names) || return 1
++  add_remote "$remote" "file://$repo" "Aurora Mesa (local)" "$remotes" || return 1
++  for ref in $active_refs; do
++    install_ref "$remote" "$ref" || rc=1
++  done
++  # Retire older installed GL.aurora branches no longer shipped in the packaged
++  # repository by unpinning them (never uninstalling them), so existing apps on
++  # older runtimes keep working until "flatpak uninstall --unused" reclaims them.
++  if existing_refs=$(installed_refs); then
++    for ref in $existing_refs; do
++      if ! grep -qxF "$ref" <<< "$active_refs"; then
++        flatpak pin --system --remove "$ref" >/dev/null 2>&1 || true
++      fi
++    done
++  else
++    rc=1
++  fi
++  if [ ! -L "$overrides" ]; then
++    remove_overrides "${legacy_vk[@]}" || rc=1
++    local line key
++    for line in "$egl_native" "$dri_native"; do
++      key=${line%%=*}
++      # Only replace exact values written by this package. An administrator's
++      # setting for the same key wins even if a packaged line is also present.
++      local managed=() value
++      for value in "$egl_native" "$dri_old_native" "$dri_native"; do
++        [ "${value%%=*}" != "$key" ] || managed+=(-e "$value")
++      done
++      if is_unset_in_overrides "$key"; then
++        continue
++      fi
++      if [ -f "$overrides" ] && grep -q "^$key=" "$overrides" &&
++         grep "^$key=" "$overrides" | grep -qvxF "${managed[@]}"; then
++        continue
++      fi
++      # Flatpak replaces the existing value for each environment key.
++      flatpak override --system --env="$line" || rc=1
++    done
++  fi
++  return $rc
++}
++
++disable() {
++  local removing=0
++  case ${1-} in
++    '') ;;
++    --remove) removing=1 ;;
++    *) echo "usage: $0 disable [--remove]" >&2; return 2 ;;
++  esac
++  if [ "$removing" -eq 0 ]; then
++    mkdir -p -- "$state_dir" || {
++      echo "aurora-flatpak-gl: cannot create state directory $state_dir" >&2
++      return 1
++    }
++    : > "$disabled_marker" || {
++      echo "aurora-flatpak-gl: cannot write disable marker $disabled_marker" >&2
++      return 1
++    }
++  fi
++  stop_user_units
++  local refs remotes ref rc=0
++  # Query both before changing anything: failure is not an empty installation.
++  refs=$(installed_refs) || return 1
++  remotes=$(remote_names) || return 1
++  remove_overrides "${legacy_vk[@]}" "$egl_native" "$dri_old_native" "$dri_native" || return 1
++  for ref in $refs; do
++    # A ref that was never pinned has no pattern to remove; that is fine.
++    flatpak pin --system --remove "$ref" >/dev/null 2>&1 || true
++    flatpak uninstall --system --noninteractive -y "$ref" || rc=1
++  done
++  if grep -qxF "$remote" <<< "$remotes"; then
++    flatpak remote-delete --system --force "$remote" || rc=1
++  fi
++  if [ "$removing" -eq 1 ]; then
++    rm -f -- "$disabled_marker"
++    rmdir -- "$state_dir" 2>/dev/null || true
++  fi
++  return $rc
++}
++
++status() {
++  local refs
++  refs=$(installed_refs) || return 1
++  if [ -e "$disabled_marker" ]; then
++    echo "state: disabled ($disabled_marker)"
++  else
++    echo "state: enabled"
++  fi
++  echo "repository branches:"; repo_refs | sed 's/^/  /'
++  echo "installed:"; printf '%s\n' "$refs" | sed 's/^/  /'
++  echo "system override ($overrides):"; [ -f "$overrides" ] && sed 's/^/  /' "$overrides"
++  echo "FLATPAK_GL_DRIVERS=${FLATPAK_GL_DRIVERS-}"
++}
++
++case ${1-} in
++  enable) enable "${2-}" ;;
++  disable) disable "${2-}" ;;
++  status) status ;;
++  *) echo "usage: $0 enable [--if-enabled]|disable [--remove]|status" >&2; exit 2 ;;
++esac
+diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl-user.service b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl-user.service
+new file mode 100644
+index 00000000..58347c78
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl-user.service
+@@ -0,0 +1,14 @@
++[Unit]
++Description=Aurora graphics drivers for user-installed Flatpaks
++ConditionUser=!@system
++Before=graphical-session-pre.target
++After=basic.target
++
++[Service]
++Type=oneshot
++RemainAfterExit=yes
++# Keep cleanup available until logout even if the package is removed.
++RuntimeDirectory=aurora-flatpak-gl
++ExecStartPre=/usr/bin/install -m600 /usr/lib/aurora-flatpak-gl/user-gl.py %t/aurora-flatpak-gl/user-gl.py
++ExecStart=/usr/bin/python3 %t/aurora-flatpak-gl/user-gl.py start
++ExecStop=/usr/bin/python3 %t/aurora-flatpak-gl/user-gl.py stop
+diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install
+new file mode 100644
+index 00000000..4fb572ea
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install
+@@ -0,0 +1,24 @@
++post_install() {
++  /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl enable || \
++    echo 'Aurora Flatpak GL setup failed; run /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl enable to retry.' >&2
++}
++
++post_upgrade() {
++  /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl enable --if-enabled || \
++    echo 'Aurora Flatpak GL setup failed; run /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl enable to retry.' >&2
++}
++
++pre_remove() {
++  /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl disable --remove || cat >&2 <<'EOF'
++Aurora Flatpak GL cleanup failed. To clean up manually after removal:
++  sudo flatpak pin --system --remove runtime/org.freedesktop.Platform.GL.aurora/aarch64/26.08
++  sudo flatpak uninstall --system --noninteractive -y runtime/org.freedesktop.Platform.GL.aurora/aarch64/26.08
++  sudo flatpak remote-delete --system --force aurora-gl
++  # Remove Aurora's LIBGL_DRIVERS_PATH and __EGL_VENDOR_LIBRARY_FILENAMES lines
++  # from /var/lib/flatpak/overrides/global (or run:
++  #   sudo flatpak override --system --unset-env=LIBGL_DRIVERS_PATH --unset-env=__EGL_VENDOR_LIBRARY_FILENAMES)
++  # Per user (for any user whose session was not active during removal):
++  flatpak override --user --unset-env=LIBGL_DRIVERS_PATH --unset-env=__EGL_VENDOR_LIBRARY_FILENAMES
++  rm -f "${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/flatpak}/.aurora-gl-defaults"
++EOF
++}
+diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.sh b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.sh
+new file mode 100644
+index 00000000..2ced277c
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.sh
+@@ -0,0 +1,5 @@
++# Enable Aurora's Mesa (org.freedesktop.Platform.GL.aurora) for Flatpak apps
++# started from a shell. Matches /usr/lib/environment.d/60-aurora-flatpak-gl.conf.
++if [ -z "${FLATPAK_GL_DRIVERS-}" ]; then
++    export FLATPAK_GL_DRIVERS=aurora:default:host
++fi
+diff --git a/pkgbuilds/aurora-flatpak-gl/build-extension.sh b/pkgbuilds/aurora-flatpak-gl/build-extension.sh
+new file mode 100755
+index 00000000..60298693
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/build-extension.sh
+@@ -0,0 +1,49 @@
++#!/bin/bash
++# build-extension.sh BRANCH REPO [WORKDIR]
++#
++# Builds org.freedesktop.Platform.GL.aurora//BRANCH for aarch64 from the Mesa
++# commit pinned in PKGBUILD (matching mesa-aurora) and exports it to the local
++# OSTree repository REPO. Needs flatpak and flatpak-builder, and the aarch64
++# org.freedesktop.Platform//BRANCH, org.freedesktop.Sdk//BRANCH and
++# org.freedesktop.Sdk.Extension.llvm22//BRANCH installed for the user.
++#
++# The extension is exported with ExtensionOf priority 10, above GL.default.
++# Flatpak lists GL drivers in priority order, and the first driver to provide a
++# merged file name (asahi_icd.aarch64.json shadow mask, 50_mesa.json,
++# aurora_dri.so, asahi_dri.so, ...) keeps it, so with both drivers enabled the
++# Aurora files are the ones apps see.
++set -euo pipefail
++branch=${1:?runtime branch, e.g. 26.08}
++repo=${2:?OSTree repository path}
++here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
++work=${3:-$PWD/gl-aurora-$branch}
++commit=${AURORA_MESA_COMMIT:?exact Mesa commit is required}
++[[ $branch == 26.08 ]]
++[[ $commit =~ ^[0-9a-f]{40}$ ]]
++mkdir -p "$work"
++manifest=$work/org.freedesktop.Platform.GL.aurora.yml
++sed -e "s/@BRANCH@/$branch/g" -e "s/@COMMIT@/$commit/g" \
++  "$here/org.freedesktop.Platform.GL.aurora.yml.in" > "$manifest"
++flatpak-builder --arch=aarch64 --disable-rofiles-fuse --force-clean \
++  --state-dir="$work/state" "$work/build" "$manifest"
++python3 - "$work/build/metadata" <<'PY'
++import sys
++path = sys.argv[1]
++text = open(path).read()
++if '[ExtensionOf]' not in text:
++    raise SystemExit('metadata has no [ExtensionOf] group')
++lines = [l for l in text.splitlines() if not l.startswith('priority=')]
++out = []
++for l in lines:
++    out.append(l)
++    if l == '[ExtensionOf]':
++        out.append('priority=10')
++open(path, 'w').write('\n'.join(out) + '\n')
++PY
++echo "$commit" > "$work/build/files/.aurora-mesa-commit"
++flatpak build-export --runtime --files=files --arch=aarch64 \
++  --subject="Aurora Mesa $commit for $branch" "$repo" "$work/build" "$branch"
++flatpak build-update-repo "$repo"
++# The PKGBUILD checks these against its Mesa commit.
++echo "$commit" > "$repo/aurora-mesa-commit.$branch"
++echo "exported org.freedesktop.Platform.GL.aurora/aarch64/$branch from $commit"
+diff --git a/pkgbuilds/aurora-flatpak-gl/org.freedesktop.Platform.GL.aurora.yml.in b/pkgbuilds/aurora-flatpak-gl/org.freedesktop.Platform.GL.aurora.yml.in
+new file mode 100644
+index 00000000..c60e1264
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/org.freedesktop.Platform.GL.aurora.yml.in
+@@ -0,0 +1,202 @@
++# Aurora Mesa as a Flatpak GL driver extension.
++#
++# Built from the same omacom/mesa commit as pkgbuilds/mesa-aurora against the
++# Freedesktop runtime @BRANCH@, providing Aurora Gallium, Zink, llvmpipe,
++# Borealis (Aurora Vulkan), lavapipe (swrast), and the Vulkan device-select
++# layer (without softpipe or video codecs). build-extension.sh fills in the
++# branch and commit, builds with flatpak-builder and exports to a local OSTree
++# repository.
++#
++# The CL compilers need LLVMSPIRVLib, libclc and SPIRV-Tools, which the SDK
++# does not ship. They are built here for the build only and cleaned out; the
++# extension itself carries Mesa and the libLLVM it links (for llvmpipe and
++# lavapipe), as Flathub's GL.default does.
++id: org.freedesktop.Platform.GL.aurora
++branch: '@BRANCH@'
++runtime: org.freedesktop.Platform
++runtime-version: '@BRANCH@'
++sdk: org.freedesktop.Sdk
++sdk-extensions:
++  - org.freedesktop.Sdk.Extension.llvm22
++build-extension: true
++separate-locales: false
++appstream-compose: false
++build-options:
++  prefix: /usr/lib/aarch64-linux-gnu/GL/aurora
++  libdir: /usr/lib/aarch64-linux-gnu/GL/aurora/lib
++  prepend-path: /usr/lib/aarch64-linux-gnu/GL/aurora/bin:/usr/lib/sdk/llvm22/bin
++  prepend-ld-library-path: /usr/lib/aarch64-linux-gnu/GL/aurora/lib:/usr/lib/sdk/llvm22/lib
++  prepend-pkg-config-path: /usr/lib/aarch64-linux-gnu/GL/aurora/lib/pkgconfig:/usr/lib/aarch64-linux-gnu/GL/aurora/share/pkgconfig
++  # flatpak-builder strips with the host's tools, which cannot read aarch64
++  # objects on an x86_64 builder. Build without -g and strip Mesa in the
++  # sandbox instead (post-install below).
++  cflags: -O2 -pipe
++  cflags-override: true
++  cxxflags: -O2 -pipe
++  cxxflags-override: true
++  no-debuginfo: true
++  strip: false
++cleanup:
++  - /bin
++  - /include
++  - /lib/cmake
++  - /lib/pkgconfig
++  - /share/pkgconfig
++  - /share/wayland-protocols
++  - /share/clc
++  - /share/build-python
++  - /share/doc
++  - /share/man
++  - '*.a'
++  - '*.la'
++  - /lib/libSPIRV-Tools-shared.so
++modules:
++  - name: spirv-headers
++    buildsystem: cmake-ninja
++    builddir: true
++    sources:
++      - type: git
++        url: https://github.com/KhronosGroup/SPIRV-Headers.git
++        tag: vulkan-sdk-1.4.341.0
++        commit: 04f10f650d514df88b76d25e83db360142c7b174
++
++  - name: spirv-tools
++    buildsystem: cmake-ninja
++    builddir: true
++    config-opts:
++      - -DCMAKE_BUILD_TYPE=Release
++      - -DSPIRV-Headers_SOURCE_DIR=/usr/lib/aarch64-linux-gnu/GL/aurora
++      - -DSPIRV_SKIP_TESTS=ON
++      - -DSPIRV_SKIP_EXECUTABLES=ON
++      - -DSPIRV_WERROR=OFF
++      - -DBUILD_SHARED_LIBS=OFF
++      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
++    sources:
++      - type: git
++        url: https://github.com/KhronosGroup/SPIRV-Tools.git
++        tag: vulkan-sdk-1.4.341.0
++        commit: fbe4f3ad913c44fe8700545f8ffe35d1382b7093
++
++  - name: spirv-llvm-translator
++    buildsystem: cmake-ninja
++    builddir: true
++    config-opts:
++      - -DCMAKE_BUILD_TYPE=Release
++      - -DLLVM_DIR=/usr/lib/sdk/llvm22/lib/cmake/llvm
++      # The translator needs the newer headers named in its
++      # spirv-headers-tag.conf.
++      - -DLLVM_EXTERNAL_SPIRV_HEADERS_SOURCE_DIR=/run/build/spirv-llvm-translator/spirv-headers
++      - -DLLVM_SPIRV_INCLUDE_TESTS=OFF
++      - -DBUILD_SHARED_LIBS=OFF
++      - -DCMAKE_POSITION_INDEPENDENT_CODE=ON
++    sources:
++      - type: git
++        url: https://github.com/KhronosGroup/SPIRV-LLVM-Translator.git
++        tag: v22.1.7
++        commit: b4c9189bcba7ed9a1189d6a2c27edc3d9a3d5277
++      - type: git
++        url: https://github.com/KhronosGroup/SPIRV-Headers.git
++        commit: 575b6512579ebde466ed3dfc04e413439d14d95d
++        dest: spirv-headers
++
++  - name: libclc
++    buildsystem: cmake-ninja
++    builddir: true
++    subdir: libclc
++    config-opts:
++      - -DCMAKE_BUILD_TYPE=Release
++      - -DLLVM_DIR=/usr/lib/sdk/llvm22/lib/cmake/llvm
++      - -DLIBCLC_TARGETS_TO_BUILD=spirv-mesa3d-;spirv64-mesa3d-
++      - -DLLVM_SPIRV=/usr/lib/aarch64-linux-gnu/GL/aurora/bin/llvm-spirv
++    sources:
++      - type: archive
++        url: https://github.com/llvm/llvm-project/releases/download/llvmorg-22.1.8/llvm-project-22.1.8.src.tar.xz
++        sha256: 922f1817a0df7b1489272d18134ee0087a8b068828f87ac63b9861b1a9965888
++
++  # Mesa's code generators need PyYAML, which the SDK does not ship. The pure
++  # Python package is enough; it is on PYTHONPATH for the Mesa build only.
++  - name: pyyaml
++    buildsystem: simple
++    build-commands:
++      - mkdir -p ${FLATPAK_DEST}/share/build-python
++      - cp -r lib/yaml ${FLATPAK_DEST}/share/build-python/
++    sources:
++      - type: archive
++        url: https://files.pythonhosted.org/packages/05/8e/961c0007c59b8dd7729d542c61a4d537767a59645b82a0b521206e1e25c2/pyyaml-6.0.3.tar.gz
++        sha256: d76623373421df22fb4cf8817020cbb7ef15c725b9d5e45f17e189bfc384190f
++
++  # Mesa needs wayland-protocols >= 1.50; build-only, cleaned out after Mesa.
++  - name: wayland-protocols
++    buildsystem: meson
++    builddir: true
++    config-opts:
++      - -Dtests=false
++    sources:
++      - type: git
++        url: https://gitlab.freedesktop.org/wayland/wayland-protocols.git
++        tag: '1.50'
++        commit: 3eab2dccf4bfdd85c16d312a6c8c8fbc2a6e73a8
++
++  - name: mesa
++    buildsystem: meson
++    builddir: true
++    build-options:
++      env:
++        MESA_GIT_SHA1_OVERRIDE: '@COMMIT@'
++        PYTHONPATH: /usr/lib/aarch64-linux-gnu/GL/aurora/share/build-python
++    config-opts:
++      - --buildtype=release
++      - -Db_ndebug=true
++      - -Dplatforms=x11,wayland
++      - -Dgallium-drivers=aurora,llvmpipe,zink
++      - -Dvulkan-drivers=aurora,swrast
++      - -Dvulkan-layers=device-select
++      - -Dgallium-va=disabled
++      - -Dgallium-rusticl=false
++      - -Dteflon=false
++      - -Dgles1=enabled
++      - -Dgles2=enabled
++      - -Dopengl=true
++      - -Dgbm=enabled
++      - -Dglx=dri
++      - -Degl=enabled
++      - -Dglvnd=enabled
++      - -Dllvm=enabled
++      - -Dshared-llvm=enabled
++      - -Dspirv-tools=enabled
++      - -Dmicrosoft-clc=disabled
++      - -Dintel-rt=disabled
++      - -Dvalgrind=disabled
++      - -Dlibunwind=disabled
++      - -Dlmsensors=disabled
++      - -Dandroid-libbacktrace=disabled
++      - -Dbuild-tests=false
++      # SPIRV-Tools writes libdir into its .pc files as ${prefix}/<absolute
++      # libdir>, so name the directory for the linker here.
++      - -Dc_link_args=-L/usr/lib/aarch64-linux-gnu/GL/aurora/lib
++      - -Dcpp_link_args=-L/usr/lib/aarch64-linux-gnu/GL/aurora/lib
++    sources:
++      - type: git
++        url: https://github.com/omacom/mesa.git
++        commit: '@COMMIT@'
++    post-install:
++      # The GL extension point merges vulkan/icd.d, glvnd/egl_vendor.d and
++      # lib/dri from every enabled driver, highest priority first. Ship
++      # aurora_icd.aarch64.json for Borealis and shadow GL.default's
++      # asahi_icd.aarch64.json with a non-ICD mask so the merged directory
++      # exposes Borealis without needing a global VK_DRIVER_FILES override.
++      - mkdir -p ${FLATPAK_DEST}/vulkan ${FLATPAK_DEST}/glvnd
++      - mv ${FLATPAK_DEST}/share/vulkan/icd.d ${FLATPAK_DEST}/vulkan/icd.d
++      - test -f "${FLATPAK_DEST}/vulkan/icd.d/aurora_icd.aarch64.json"
++      - test ! -e "${FLATPAK_DEST}/vulkan/icd.d/asahi_icd.aarch64.json"
++      - printf '{"comment":"Masked by org.freedesktop.Platform.GL.aurora; Borealis is loaded via aurora_icd.aarch64.json."}\n' > "${FLATPAK_DEST}/vulkan/icd.d/asahi_icd.aarch64.json"
++      - mv ${FLATPAK_DEST}/share/vulkan/implicit_layer.d ${FLATPAK_DEST}/vulkan/implicit_layer.d
++      - mv ${FLATPAK_DEST}/share/glvnd/egl_vendor.d ${FLATPAK_DEST}/glvnd/egl_vendor.d
++      - sed -i "s|\"libEGL_mesa.so.0\"|\"${FLATPAK_DEST}/lib/libEGL_mesa.so.0\"|" ${FLATPAK_DEST}/glvnd/egl_vendor.d/50_mesa.json
++      - install -m644 /usr/lib/sdk/llvm22/lib/libLLVM.so.22.1 ${FLATPAK_DEST}/lib/
++      # Give the loader a Mesa-only search directory. Never put the SDK's
++      # LLVM or the entire extension ahead of application libraries.
++      - (cd "${FLATPAK_DEST}/lib" && mkdir -p mesa && for so in libEGL_mesa.so.0 libGLX_mesa.so.0 libgbm.so.1 libgallium*.so*; do test -f "$so" && ln -s "../$so" "mesa/$so" || exit 1; done)
++      - find ${FLATPAK_DEST}/lib -name '*.so*' -type f -exec strip --strip-unneeded {} +
++      - install -Dm644 /usr/lib/sdk/llvm22/share/licenses/org.freedesktop.Sdk.Extension.llvm22/llvm/LICENSE.TXT ${FLATPAK_DEST}/share/licenses/llvm/LICENSE.TXT
++      - install -Dm644 ../docs/license.rst ${FLATPAK_DEST}/share/licenses/mesa/license.rst
+diff --git a/pkgbuilds/aurora-flatpak-gl/test.sh b/pkgbuilds/aurora-flatpak-gl/test.sh
+new file mode 100755
+index 00000000..c8fc0697
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/test.sh
+@@ -0,0 +1,438 @@
++#!/bin/bash
++set -euo pipefail
++
++PKG_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
++
++bash -n "$PKG_DIR/aurora-flatpak-gl"
++bash -n "$PKG_DIR/build-extension.sh"
++bash -n "$PKG_DIR/validate-repo.sh"
++bash -n "$PKG_DIR/aurora-flatpak-gl.install"
++bash -n "$PKG_DIR/aurora-flatpak-gl.sh"
++python3 -B -c 'import ast, pathlib, sys; [ast.parse(pathlib.Path(p).read_text()) for p in sys.argv[1:]]' \
++  "$PKG_DIR/user-gl.py" "$PKG_DIR/validate-repository.py"
++
++python3 -B - "$PKG_DIR" <<'PY'
++import importlib.util
++import json
++import os
++import stat
++import struct
++import sys
++import tempfile
++from pathlib import Path
++from unittest import mock
++
++pkg_dir = Path(sys.argv[1])
++
++def load_module(name, path):
++    spec = importlib.util.spec_from_file_location(name, path)
++    mod = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(mod)
++    return mod
++
++user_gl = load_module("user_gl", pkg_dir / "user-gl.py")
++validator = load_module("validate_repository", pkg_dir / "validate-repository.py")
++
++# 1. Verify user-gl.py mirrors only the two aarch64 GL keys, preserves file mode,
++#    cleans legacy VK_DRIVER_FILES, respects user overrides, and honors disabled marker.
++with tempfile.TemporaryDirectory(prefix="aurora-flatpak-gl-test-") as td:
++    tmp = Path(td)
++    system = tmp / "system-global"
++    target = tmp / "user-global"
++    state = tmp / ".aurora-gl-defaults"
++    disabled = tmp / "disabled"
++    system.write_text(
++        "[Environment]\n"
++        "LD_LIBRARY_PATH=/app/lib/should-not-copy\n"
++        "LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri\n"
++        "__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json\n"
++        "VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/aurora_icd.aarch64.json\n"
++        "UNRELATED=should-not-copy\n"
++    )
++    target.write_text("[Environment]\nCUSTOM_KEY=keep\n")
++    os.chmod(target, 0o644)
++
++    captured = []
++    def fake_run(cmd, check=False):
++        captured.append(cmd)
++        env_lines = [arg.removeprefix("--env=") for arg in cmd if arg.startswith("--env=")]
++        with target.open("a") as fh:
++            for line in env_lines:
++                fh.write(line + "\n")
++
++    with mock.patch.object(user_gl.subprocess, "run", side_effect=fake_run):
++        user_gl.sync(target, state, system, disabled_marker=disabled)
++
++    assert len(captured) == 1, f"expected one flatpak override call, got {captured}"
++    args = captured[0]
++    assert not any("VK_DRIVER_FILES=" in a for a in args), "mirrored VK_DRIVER_FILES"
++    assert not any("LD_LIBRARY_PATH=" in a for a in args), "mirrored LD_LIBRARY_PATH"
++    assert not any("UNRELATED=" in a for a in args), "copied unrelated env var"
++    assert any("LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri" in a for a in args)
++    assert any("__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json" in a for a in args)
++
++    # Also test legacy VK_DRIVER_FILES cleanup when present in an older state file,
++    # and verify target file permissions (0644) are preserved on rewrite.
++    legacy_vk = "VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json"
++    with target.open("a") as fh:
++        fh.write(legacy_vk + "\n")
++    with state.open("a") as fh:
++        fh.write(legacy_vk + "\n")
++
++    user_gl.sync(target, state, None, disabled_marker=disabled)
++    assert not state.exists(), "state file not cleaned up"
++    assert stat.S_IMODE(target.stat().st_mode) == 0o644, f"mode changed to {oct(stat.S_IMODE(target.stat().st_mode))}"
++    remaining = target.read_text()
++    assert "CUSTOM_KEY=keep" in remaining
++    assert "LIBGL_DRIVERS_PATH=" not in remaining
++    assert "__EGL_VENDOR_LIBRARY_FILENAMES=" not in remaining
++    assert "VK_DRIVER_FILES=" not in remaining
++
++    # Persisted disable marker blocks mirroring and cleans up existing owned state.
++    disabled.write_text("")
++    captured.clear()
++    with mock.patch.object(user_gl.subprocess, "run", side_effect=fake_run):
++        user_gl.sync(target, state, system, disabled_marker=disabled)
++    assert not captured, f"mirrored while disabled marker existed: {captured}"
++    disabled.unlink()
++
++    # Unsetting LIBGL_DRIVERS_PATH system-wide still mirrors __EGL_VENDOR_LIBRARY_FILENAMES.
++    system_custom = tmp / "system-global-custom"
++    target_custom = tmp / "user-global-custom"
++    state_custom = tmp / ".aurora-gl-defaults-custom"
++    system_custom.write_text(
++        "[Context]\n"
++        "unset-environment=LIBGL_DRIVERS_PATH;\n"
++        "[Environment]\n"
++        "__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json\n"
++    )
++    captured.clear()
++    with mock.patch.object(user_gl.subprocess, "run", side_effect=lambda cmd, check=False: captured.append(cmd)):
++        user_gl.sync(target_custom, state_custom, system_custom, disabled_marker=disabled)
++    assert len(captured) == 1, f"expected one flatpak override call, got {captured}"
++    custom_args = captured[0]
++    assert not any("LIBGL_DRIVERS_PATH=" in a for a in custom_args), "mirrored unset LIBGL_DRIVERS_PATH"
++    assert any("__EGL_VENDOR_LIBRARY_FILENAMES=" in a for a in custom_args), "failed to mirror EGL vendor"
++
++# 2. Verify validate-repository.py requires aurora_icd + asahi shadow mask +
++#    00-borealis-defaults.conf + LLVM/Mesa licenses, and rejects broken payloads.
++with tempfile.TemporaryDirectory(prefix="aurora-flatpak-gl-val-") as td:
++    tmp = Path(td)
++    repo = tmp / "repo"
++    repo.mkdir()
++    commit = "3373905f2dcbc2378a8e9ac0353d646be876d999"
++    (repo / "aurora-mesa-commit.26.08").write_text(commit + "\n")
++
++    elf_a64 = b"\x7fELF\x02\x01" + b"\x00" * 12 + struct.pack("<H", 183)
++
++    def make_checkout(drop_mask=False, drop_llvm_license=False):
++        def fake_checkout(ref, tree):
++            assert ref == "runtime/org.freedesktop.Platform.GL.aurora/aarch64/26.08"
++            tree = Path(tree)
++            files = tree / "files"
++            (files / "lib/dri").mkdir(parents=True)
++            (files / "lib/mesa").mkdir(parents=True)
++            (files / "vulkan/icd.d").mkdir(parents=True)
++            (files / "glvnd/egl_vendor.d").mkdir(parents=True)
++            (files / "share/drirc.d").mkdir(parents=True)
++            (files / "share/licenses/llvm").mkdir(parents=True)
++            (files / "share/licenses/mesa").mkdir(parents=True)
++            (tree / "metadata").write_text(
++                "[Runtime]\nname=org.freedesktop.Platform.GL.aurora\n\n"
++                "[ExtensionOf]\nref=runtime/org.freedesktop.Platform/aarch64/26.08\npriority=10\n"
++            )
++            (files / ".aurora-mesa-commit").write_text(commit + "\n")
++            (files / "lib/libvulkan_aurora.so").write_bytes(
++                elf_a64 + f"Mesa 27.0.0-devel (git-{commit[:10]}), Borealis".encode()
++            )
++            for rel in (
++                "lib/libvulkan_lvp.so",
++                "lib/libEGL_mesa.so.0",
++                "lib/libGLX_mesa.so.0",
++                "lib/libgbm.so.1",
++                "lib/libgallium-27.0.0-devel.so",
++                "lib/libLLVM.so.22.1",
++                "lib/dri/aurora_dri.so",
++                "lib/dri/asahi_dri.so",
++                "lib/dri/zink_dri.so",
++                "lib/dri/swrast_dri.so",
++            ):
++                (files / rel).write_bytes(elf_a64)
++            for so in ("libEGL_mesa.so.0", "libGLX_mesa.so.0", "libgbm.so.1", "libgallium-27.0.0-devel.so"):
++                (files / "lib/mesa" / so).symlink_to(f"../{so}")
++            (files / "vulkan/icd.d/aurora_icd.aarch64.json").write_text(
++                json.dumps({"ICD": {"library_path": "/usr/lib/aarch64-linux-gnu/GL/aurora/lib/libvulkan_aurora.so"}})
++            )
++            if not drop_mask:
++                (files / "vulkan/icd.d/asahi_icd.aarch64.json").write_text(
++                    json.dumps({"comment": "Masked by org.freedesktop.Platform.GL.aurora"})
++                )
++            (files / "vulkan/icd.d/lvp_icd.aarch64.json").write_text(
++                json.dumps({"ICD": {"library_path": "/usr/lib/aarch64-linux-gnu/GL/aurora/lib/libvulkan_lvp.so"}})
++            )
++            (files / "glvnd/egl_vendor.d/50_mesa.json").write_text(
++                json.dumps({"ICD": {"library_path": "/usr/lib/aarch64-linux-gnu/GL/aurora/lib/libEGL_mesa.so.0"}})
++            )
++            (files / "share/drirc.d/00-borealis-defaults.conf").write_text(
++                "<option name='hk_report_honeykrisp_driver_id' value='true'/>\n"
++            )
++            if not drop_llvm_license:
++                (files / "share/licenses/llvm/LICENSE.TXT").write_text("Apache-2.0 WITH LLVM-exception\n")
++            (files / "share/licenses/mesa/license.rst").write_text("MIT\n")
++        return fake_checkout
++
++    icd = validator.validate(repo, commit, checkout=make_checkout())
++    assert icd == "aurora_icd.aarch64.json", f"unexpected ICD {icd}"
++
++    for label, fn in (
++        ("wrong commit", lambda: validator.validate(repo, "0" * 40, checkout=make_checkout())),
++        ("missing shadow mask", lambda: validator.validate(repo, commit, checkout=make_checkout(drop_mask=True))),
++        ("missing LLVM license", lambda: validator.validate(repo, commit, checkout=make_checkout(drop_llvm_license=True))),
++    ):
++        try:
++            fn()
++        except ValueError:
++            pass
++        else:
++            raise AssertionError(f"validator accepted {label}")
++
++print("PASS: aurora-flatpak-gl unit tests")
++PY
++
++# 3. Verify aurora-flatpak-gl enable/disable/opt-out/symlink/retirement behavior
++#    with stub flatpak and systemctl binaries.
++tmp_gl=$(mktemp -d -t aurora-flatpak-gl-sh-XXXXXX)
++trap 'rm -rf "$tmp_gl"' EXIT
++mkdir -p "$tmp_gl/bin" "$tmp_gl/repo/objects" \
++  "$tmp_gl/repo/refs/heads/runtime/org.freedesktop.Platform.GL.aurora/aarch64" \
++  "$tmp_gl/systemd-run" "$tmp_gl/state/installed" "$tmp_gl/state/pinned"
++touch "$tmp_gl/repo/refs/heads/runtime/org.freedesktop.Platform.GL.aurora/aarch64/26.08"
++
++cat > "$tmp_gl/bin/flatpak" <<'STUB'
++#!/bin/bash
++set -euo pipefail
++log=${STUB_FLATPAK_LOG:?}
++state=${STUB_FLATPAK_STATE:?}
++overrides=${AURORA_FLATPAK_GL_OVERRIDES:?}
++printf '%s\n' "$*" >> "$log"
++case "${1-}" in
++  remotes)
++    show_disabled=0
++    for a in "$@"; do [ "$a" = "--show-disabled" ] && show_disabled=1; done
++    if [ -f "$state/remote-enabled" ]; then
++      echo "aurora-gl"
++    elif [ -f "$state/remote-disabled" ] && [ "$show_disabled" -eq 1 ]; then
++      echo "aurora-gl"
++    fi
++    ;;
++  remote-add)
++    [ ! -f "$state/remote-enabled" ] && [ ! -f "$state/remote-disabled" ] || {
++      echo "remote aurora-gl already exists" >&2; exit 1
++    }
++    touch "$state/remote-enabled"
++    ;;
++  remote-modify)
++    rm -f "$state/remote-disabled"
++    touch "$state/remote-enabled"
++    ;;
++  remote-delete)
++    rm -f "$state/remote-enabled" "$state/remote-disabled"
++    ;;
++  install)
++    ref=${*: -1}
++    branch=${ref##*/}
++    touch "$state/installed/$branch"
++    ;;
++  pin)
++    ref=${*: -1}
++    branch=${ref##*/}
++    if [[ " $* " == *" --remove "* ]]; then
++      rm -f "$state/pinned/$branch"
++    else
++      touch "$state/pinned/$branch"
++    fi
++    ;;
++  uninstall)
++    ref=${*: -1}
++    branch=${ref##*/}
++    rm -f "$state/installed/$branch"
++    ;;
++  list)
++    for f in "$state/installed"/*; do
++      [ -e "$f" ] || continue
++      echo "org.freedesktop.Platform.GL.aurora/aarch64/$(basename "$f")"
++    done
++    ;;
++  override)
++    for a in "$@"; do
++      case $a in
++        --env=*)
++          kv=${a#--env=}
++          k=${kv%%=*}
++          mkdir -p "$(dirname "$overrides")"
++          if [ ! -f "$overrides" ]; then
++            printf '[Environment]\n' > "$overrides"
++          elif ! grep -qxF '[Environment]' "$overrides"; then
++            printf '\n[Environment]\n' >> "$overrides"
++          fi
++          grep -v "^$k=" "$overrides" > "$overrides.tmp" || true
++          mv "$overrides.tmp" "$overrides"
++          printf '%s\n' "$kv" >> "$overrides"
++          ;;
++      esac
++    done
++    ;;
++  *)
++    echo "unexpected stub flatpak call: $*" >&2
++    exit 1
++    ;;
++esac
++STUB
++chmod +x "$tmp_gl/bin/flatpak"
++
++cat > "$tmp_gl/bin/systemctl" <<'STUB'
++#!/bin/bash
++set -euo pipefail
++log=${STUB_SYSTEMCTL_LOG:?}
++printf '%s\n' "$*" >> "$log"
++if [[ " $* " == *" list-units "* ]]; then
++  printf 'user@1000.service loaded active running User Manager for UID 1000\n'
++  printf 'user@bad.service loaded active running Ignored\n'
++fi
++STUB
++chmod +x "$tmp_gl/bin/systemctl"
++
++cat > "$tmp_gl/bin/systemd-detect-virt" <<'STUB'
++#!/bin/bash
++exit 1
++STUB
++chmod +x "$tmp_gl/bin/systemd-detect-virt"
++
++run_gl() {
++  PATH="$tmp_gl/bin:$PATH" \
++  STUB_FLATPAK_LOG="$tmp_gl/log" \
++  STUB_FLATPAK_STATE="$tmp_gl/state" \
++  STUB_SYSTEMCTL_LOG="$tmp_gl/systemctl.log" \
++  AURORA_FLATPAK_GL_REPO="$tmp_gl/repo" \
++  AURORA_FLATPAK_GL_OVERRIDES="$tmp_gl/overrides/global" \
++  AURORA_FLATPAK_GL_STATE_DIR="$tmp_gl/pkg-state" \
++  AURORA_FLATPAK_GL_SYSTEMD_RUN_DIR="$tmp_gl/systemd-run" \
++    "$PKG_DIR/aurora-flatpak-gl" "$@"
++}
++
++fail() { echo "FAIL: $*" >&2; exit 1; }
++
++# 3a. Fresh enable installs, pins, sets ONLY LIBGL_DRIVERS_PATH and
++#     __EGL_VENDOR_LIBRARY_FILENAMES (no VK_DRIVER_FILES, no LD_LIBRARY_PATH),
++#     and cleans any legacy package-managed VK_DRIVER_FILES line on upgrade.
++mkdir -p "$tmp_gl/overrides"
++cat > "$tmp_gl/overrides/global" <<'EOF'
++[Environment]
++VK_DRIVER_FILES=/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/asahi_icd.aarch64.json:/usr/lib/aarch64-linux-gnu/GL/vulkan/icd.d/lvp_icd.aarch64.json
++EOF
++run_gl enable
++[ -f "$tmp_gl/state/remote-enabled" ] || fail "3a: remote not enabled"
++[ -f "$tmp_gl/state/installed/26.08" ] || fail "3a: ref not installed"
++[ -f "$tmp_gl/state/pinned/26.08" ] || fail "3a: ref not pinned"
++grep -qxF 'LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri' "$tmp_gl/overrides/global" || fail "3a: missing LIBGL_DRIVERS_PATH"
++grep -qxF '__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json' "$tmp_gl/overrides/global" || fail "3a: missing __EGL_VENDOR_LIBRARY_FILENAMES"
++if grep -q '^VK_DRIVER_FILES=' "$tmp_gl/overrides/global"; then
++  fail "3a: unexpected global VK_DRIVER_FILES override"
++fi
++if grep -q '^LD_LIBRARY_PATH=' "$tmp_gl/overrides/global"; then
++  fail "3a: unexpected global LD_LIBRARY_PATH override"
++fi
++
++# 3b. Re-enable with disabled remote re-enables via remote-modify --enable, and preserves
++#     admin custom env values (including custom VK_DRIVER_FILES) and [Context] unset-environment=.
++rm -f "$tmp_gl/state/remote-enabled"
++touch "$tmp_gl/state/remote-disabled"
++cat > "$tmp_gl/overrides/global" <<'EOF'
++[Context]
++unset-environment=__EGL_VENDOR_LIBRARY_FILENAMES;OTHER_VAR;
++
++[Environment]
++LIBGL_DRIVERS_PATH=/custom/dri
++VK_DRIVER_FILES=/custom/icd.json
++EOF
++: > "$tmp_gl/log"
++run_gl enable
++[ -f "$tmp_gl/state/remote-enabled" ] || fail "3b: remote not re-enabled"
++[ ! -f "$tmp_gl/state/remote-disabled" ] || fail "3b: remote still disabled"
++grep -q 'remote-modify --system --enable' "$tmp_gl/log" || fail "3b: missing remote-modify --enable"
++if grep -q '^__EGL_VENDOR_LIBRARY_FILENAMES=' "$tmp_gl/overrides/global"; then
++  fail "3b: admin unset-environment=__EGL_VENDOR_LIBRARY_FILENAMES was overwritten"
++fi
++grep -qxF 'LIBGL_DRIVERS_PATH=/custom/dri' "$tmp_gl/overrides/global" || fail "3b: admin custom LIBGL_DRIVERS_PATH lost"
++grep -qxF 'VK_DRIVER_FILES=/custom/icd.json' "$tmp_gl/overrides/global" || fail "3b: admin custom VK_DRIVER_FILES lost"
++
++# 3c. CLI disable stops active user units, persists disabled marker, removes only managed
++#     lines, preserves custom/unset-environment, and deletes even a disabled remote.
++rm -f "$tmp_gl/state/remote-enabled"
++touch "$tmp_gl/state/remote-disabled"
++cat > "$tmp_gl/overrides/global" <<'EOF'
++[Context]
++unset-environment=OTHER_VAR;
++
++[Environment]
++LIBGL_DRIVERS_PATH=/custom/dri
++__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json
++EOF
++: > "$tmp_gl/systemctl.log"
++run_gl disable
++[ -f "$tmp_gl/pkg-state/disabled" ] || fail "3c: disable marker not persisted"
++grep -q -- '--user -M 1000@.host stop aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log" || fail "3c: active user unit not stopped"
++if grep -q 'bad@.host' "$tmp_gl/systemctl.log"; then
++  fail "3c: invalid uid unit was not ignored"
++fi
++[ ! -f "$tmp_gl/state/remote-disabled" ] || fail "3c: disabled remote not deleted"
++[ ! -f "$tmp_gl/state/installed/26.08" ] || fail "3c: ref still installed"
++[ ! -f "$tmp_gl/state/pinned/26.08" ] || fail "3c: ref still pinned"
++grep -qxF 'LIBGL_DRIVERS_PATH=/custom/dri' "$tmp_gl/overrides/global" || fail "3c: admin custom LIBGL_DRIVERS_PATH removed"
++grep -qxF 'unset-environment=OTHER_VAR;' "$tmp_gl/overrides/global" || fail "3c: unset-environment removed"
++if grep -q '^__EGL_VENDOR_LIBRARY_FILENAMES=' "$tmp_gl/overrides/global"; then
++  fail "3c: managed EGL override not removed"
++fi
++
++# 3d. post_upgrade path (enable --if-enabled) honors persisted disable marker; explicit
++#     enable clears it; disable --remove cleans up overrides, marker, and state dir.
++: > "$tmp_gl/log"
++run_gl enable --if-enabled
++[ ! -s "$tmp_gl/log" ] || fail "3d: enable --if-enabled ran while disabled"
++[ -f "$tmp_gl/pkg-state/disabled" ] || fail "3d: disable marker cleared by enable --if-enabled"
++
++rm -f "$tmp_gl/overrides/global"
++run_gl enable
++[ ! -e "$tmp_gl/pkg-state/disabled" ] || fail "3d: explicit enable did not clear disable marker"
++[ -f "$tmp_gl/overrides/global" ] || fail "3d: overrides not created"
++run_gl disable --remove
++[ ! -e "$tmp_gl/overrides/global" ] || fail "3d: empty overrides file not removed"
++[ ! -e "$tmp_gl/pkg-state/disabled" ] || fail "3d: disable --remove left disable marker"
++[ ! -d "$tmp_gl/pkg-state" ] || fail "3d: disable --remove left empty state dir"
++
++# 3e. Admin symlink at overrides/global is preserved untouched by both enable and disable.
++printf '[Environment]\n__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json\n' \
++  > "$tmp_gl/admin-target"
++ln -s "$tmp_gl/admin-target" "$tmp_gl/overrides/global"
++run_gl enable
++[ -L "$tmp_gl/overrides/global" ] || fail "3e: enable replaced overrides symlink"
++run_gl disable --remove
++[ -L "$tmp_gl/overrides/global" ] || fail "3e: disable replaced or removed overrides symlink"
++grep -qxF '__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json' "$tmp_gl/admin-target" || fail "3e: disable modified symlink target"
++rm -f "$tmp_gl/overrides/global" "$tmp_gl/admin-target"
++
++# 3f. Branch retirement: when repo advances to a newer branch (27.08), enable unpins
++#     the retired branch (26.08) without uninstalling it, and installs+pins 27.08.
++touch "$tmp_gl/state/installed/26.08" "$tmp_gl/state/pinned/26.08"
++rm -f "$tmp_gl/repo/refs/heads/runtime/org.freedesktop.Platform.GL.aurora/aarch64/26.08"
++touch "$tmp_gl/repo/refs/heads/runtime/org.freedesktop.Platform.GL.aurora/aarch64/27.08"
++run_gl enable
++[ -f "$tmp_gl/state/installed/27.08" ] || fail "3f: new branch 27.08 not installed"
++[ -f "$tmp_gl/state/pinned/27.08" ] || fail "3f: new branch 27.08 not pinned"
++[ -f "$tmp_gl/state/installed/26.08" ] || fail "3f: retired branch 26.08 was uninstalled"
++[ ! -f "$tmp_gl/state/pinned/26.08" ] || fail "3f: retired branch 26.08 was not unpinned"
++run_gl disable --remove
++[ ! -f "$tmp_gl/state/installed/26.08" ] || fail "3f: disable --remove left retired branch 26.08"
++[ ! -f "$tmp_gl/state/installed/27.08" ] || fail "3f: disable --remove left active branch 27.08"
++
++echo "PASS: aurora-flatpak-gl shell lifecycle tests"
+diff --git a/pkgbuilds/aurora-flatpak-gl/user-gl.py b/pkgbuilds/aurora-flatpak-gl/user-gl.py
+new file mode 100644
+index 00000000..de864dbe
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/user-gl.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/python3
++# SPDX-License-Identifier: MIT
++"""Apply the host's Aurora driver defaults to user-installed Flatpaks at login."""
++
++import os
++from pathlib import Path
++import stat
++import subprocess
++import sys
++import tempfile
++
++GL = '/usr/lib/aarch64-linux-gnu/GL'
++KEYS = ('LIBGL_DRIVERS_PATH', '__EGL_VENDOR_LIBRARY_FILENAMES')
++# Also clean up legacy VK_DRIVER_FILES lines written by pre-release builds.
++REMOVABLE_KEYS = (*KEYS, 'VK_DRIVER_FILES')
++
++
++def environment(text):
++    values = {}
++    section = ''
++    for line in text.splitlines():
++        line = line.strip()
++        if line.startswith('['):
++            section = line.strip()
++        key, sep, value = line.partition('=')
++        key = key.strip()
++        if sep and section == '[Environment]' and key in KEYS:
++            values[key] = value
++        if sep and section == '[Context]' and key == 'unset-environment':
++            for unset in value.split(';'):
++                values[unset] = None
++    return values
++
++
++def remove_owned(target, state):
++    if state.is_symlink() or not state.is_file():
++        return
++    if target.is_file() and not target.is_symlink():
++        owned = set(state.read_text().splitlines())
++        text = target.read_text()
++        lines = []
++        section = ''
++        for line in text.splitlines(keepends=True):
++            if line.lstrip().startswith('['):
++                section = line.strip()
++            if (section == '[Environment]'
++                    and line.rstrip('\n') in owned
++                    and line.partition('=')[0] in REMOVABLE_KEYS):
++                continue
++            lines.append(line)
++        if ''.join(lines) != text:
++            if not any(line.strip() and not line.startswith('[') for line in lines):
++                target.unlink()
++            else:
++                mode = stat.S_IMODE(target.stat().st_mode)
++                new_path = None
++                try:
++                    with tempfile.NamedTemporaryFile(mode='w', dir=target.parent, delete=False) as new:
++                        new_path = new.name
++                        new.writelines(lines)
++                    os.chmod(new_path, mode)
++                    os.replace(new_path, target)
++                except BaseException:
++                    if new_path is not None:
++                        try:
++                            os.unlink(new_path)
++                        except OSError:
++                            pass
++                    raise
++    state.unlink()
++
++
++def is_aurora_sentinel(defaults):
++    dri = defaults.get('LIBGL_DRIVERS_PATH')
++    if dri and any(p.startswith(GL + '/aurora/') for p in dri.split(':')):
++        return True
++    egl = defaults.get('__EGL_VENDOR_LIBRARY_FILENAMES')
++    if egl == GL + '/glvnd/egl_vendor.d/50_mesa.json':
++        return True
++    return False
++
++
++def sync(target, state, system, disabled_marker=None):
++    if state.is_symlink() or target.is_symlink() or target.parent.is_symlink():
++        return
++    remove_owned(target, state)
++    if disabled_marker is not None and disabled_marker.exists():
++        return
++    if system is None or not system.is_file():
++        return
++    # Mirror only the two driver settings, never app permissions or unrelated
++    # environment variables. Leave explicit user choices (including unsets) alone.
++    defaults = environment(system.read_text())
++    if not is_aurora_sentinel(defaults):
++        return
++    current = environment(target.read_text()) if target.exists() else {}
++    lines = [f'{key}={defaults[key]}' for key in KEYS
++             if key not in current and defaults.get(key) and
++             all(path.startswith(GL + '/')
++                 for path in defaults[key].split(':'))]
++    if not lines:
++        return
++    state.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
++    state.write_text(''.join(line + '\n' for line in lines))
++    subprocess.run(['flatpak', 'override', '--user', *('--env=' + line for line in lines)], check=True)
++
++
++if __name__ == '__main__':
++    if os.geteuid() == 0 or sys.argv[1:] not in (['start'], ['stop']):
++        sys.exit('run as the desktop user with start or stop')
++    os.umask(0o077)
++    data = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share')
++    directory = Path(os.environ.get('FLATPAK_USER_DIR') or data / 'flatpak')
++    state_dir = Path(os.environ.get('AURORA_FLATPAK_GL_STATE_DIR') or '/var/lib/aurora-flatpak-gl')
++    enabled = 'aurora' in os.environ.get('FLATPAK_GL_DRIVERS', 'aurora').split(':')
++    sync(directory / 'overrides/global', directory / '.aurora-gl-defaults',
++         Path('/var/lib/flatpak/overrides/global') if enabled and sys.argv[1] == 'start' else None,
++         disabled_marker=state_dir / 'disabled')
+diff --git a/pkgbuilds/aurora-flatpak-gl/validate-repo.sh b/pkgbuilds/aurora-flatpak-gl/validate-repo.sh
+new file mode 100755
+index 00000000..17b4f5c6
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/validate-repo.sh
+@@ -0,0 +1,6 @@
++#!/bin/bash
++# Validate the committed OSTree payload for the supported runtime branch.
++set -euo pipefail
++here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
++python3 "$here/validate-repository.py" --repo "${1:?repository path required}" \
++  --commit "${2:?exact Mesa commit required}"
+diff --git a/pkgbuilds/aurora-flatpak-gl/validate-repository.py b/pkgbuilds/aurora-flatpak-gl/validate-repository.py
+new file mode 100644
+index 00000000..2574edd5
+--- /dev/null
++++ b/pkgbuilds/aurora-flatpak-gl/validate-repository.py
+@@ -0,0 +1,123 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: MIT
++"""Validate complete committed GL extensions before packaging or installation."""
++import argparse
++import configparser
++import json
++from pathlib import Path
++import re
++import struct
++import subprocess
++import tempfile
++
++BRANCHES = ('26.08',)
++ID = 'org.freedesktop.Platform.GL.aurora'
++# omacom/mesa builds libvulkan_aurora.so and aurora_icd.aarch64.json (matching
++# mesa-aurora and mesa-aurora-fex-guest); post-install adds a non-ICD shadow
++# mask at asahi_icd.aarch64.json so priority 10 eclipses GL.default's Asahi ICD.
++VULKAN_LIBRARY = 'libvulkan_aurora.so'
++VULKAN_ICD = 'aurora_icd.aarch64.json'
++DEFAULTS_NAME = '00-borealis-defaults.conf'
++
++
++def validate_payload(root, commit):
++    root = Path(root).resolve()
++    if (root / '.aurora-mesa-commit').read_text().strip() != commit:
++        raise ValueError('GL payload has the wrong Mesa commit')
++    vulkan = f'lib/{VULKAN_LIBRARY}'
++    for name in (vulkan, 'lib/libvulkan_lvp.so',
++                 'lib/libEGL_mesa.so.0', 'lib/libGLX_mesa.so.0',
++                 'lib/libLLVM.so.22.1', 'lib/dri/aurora_dri.so', 'lib/dri/asahi_dri.so',
++                 'lib/dri/zink_dri.so', 'lib/dri/swrast_dri.so'):
++        path = (root / name).resolve(strict=True)
++        if not path.is_relative_to(root):
++            raise ValueError(f'{name}: symlink escapes the payload')
++        with path.open('rb') as stream:
++            header = stream.read(20)
++        if len(header) != 20 or header[:6] != b'\x7fELF\x02\x01' or struct.unpack('<H', header[18:20])[0] != 183:
++            raise ValueError(f'{name}: not an AArch64 ELF library')
++    # Only Mesa's own libraries may precede /app/lib. Check the aliases
++    # after OSTree export too, so a stale prebuilt repo cannot pass.
++    lib = root / 'lib'
++    priority = lib / 'mesa'
++    gallium = {p.name for p in lib.glob('libgallium*.so*')}
++    expected = {'libEGL_mesa.so.0', 'libGLX_mesa.so.0', 'libgbm.so.1'} | gallium
++    if not gallium or not priority.is_dir() or priority.is_symlink() or {
++        p.name for p in priority.iterdir()
++    } != expected:
++        raise ValueError('missing or unexpected Mesa priority libraries')
++    for name in expected:
++        alias = priority / name
++        if (not alias.is_symlink() or alias.readlink() != Path('..') / name
++                or not alias.is_file() or not alias.resolve().is_relative_to(root)):
++            raise ValueError(f'invalid Mesa priority link: {name}')
++    for name, expected_library in (
++            (f'vulkan/icd.d/{VULKAN_ICD}', VULKAN_LIBRARY),
++            ('vulkan/icd.d/lvp_icd.aarch64.json', 'libvulkan_lvp.so'),
++            ('glvnd/egl_vendor.d/50_mesa.json', 'libEGL_mesa.so.0')):
++        data = json.loads((root / name).read_text())['ICD']
++        library = data['library_path'].removeprefix('/usr/lib/aarch64-linux-gnu/GL/aurora/')
++        # The loader can also use the basename with the extension's library path.
++        path = root / (library if '/' in library else 'lib/' + library)
++        if not path.is_file() or not path.resolve().is_relative_to(root):
++            raise ValueError(f'{name}: library_path is absent from the payload')
++        if path.resolve() != (root / 'lib' / expected_library).resolve(strict=True):
++            raise ValueError(f'{name}: library_path selects the wrong driver')
++    mask_path = root / 'vulkan/icd.d/asahi_icd.aarch64.json'
++    if mask_path.is_symlink() or not mask_path.is_file():
++        raise ValueError('vulkan/icd.d/asahi_icd.aarch64.json: missing shadow mask for GL.default')
++    try:
++        mask_data = json.loads(mask_path.read_text())
++    except (OSError, ValueError) as exc:
++        raise ValueError('vulkan/icd.d/asahi_icd.aarch64.json: invalid shadow mask JSON') from exc
++    if not isinstance(mask_data, dict) or 'ICD' in mask_data or 'file_format_version' in mask_data:
++        raise ValueError('vulkan/icd.d/asahi_icd.aarch64.json: must shadow GL.default without defining an ICD')
++    defaults_path = root / 'share/drirc.d' / DEFAULTS_NAME
++    if not defaults_path.is_file() or 'hk_report_honeykrisp_driver_id' not in defaults_path.read_text():
++        raise ValueError('GL payload lacks the DXVK/vkd3d driver-ID defaults')
++    for lic in ('share/licenses/llvm/LICENSE.TXT', 'share/licenses/mesa/license.rst'):
++        lic_path = root / lic
++        if lic_path.is_symlink() or not lic_path.is_file() or lic_path.stat().st_size == 0:
++            raise ValueError(f'{lic}: missing or empty license file')
++    blob = (root / vulkan).read_bytes()
++    expected = f'(git-{commit[:10]}), Borealis'.encode()
++    if expected not in blob:
++        raise ValueError('GL driverInfo lacks the pinned commit and Borealis name')
++    return VULKAN_ICD
++
++
++def validate(repo, commit, checkout=None):
++    repo = Path(repo).resolve()
++    if not re.fullmatch('[0-9a-f]{40}', commit):
++        raise ValueError('expected a full Mesa commit')
++    if checkout is None:
++        def checkout(ref, tree):
++            subprocess.run(['ostree', f'--repo={repo}', 'checkout', '--user-mode',
++                            ref, str(tree)], check=True)
++    manifests = set()
++    for branch in BRANCHES:
++        if (repo / f'aurora-mesa-commit.{branch}').read_text().strip() != commit:
++            raise ValueError(f'{branch}: stale repository Mesa stamp')
++        ref = f'runtime/{ID}/aarch64/{branch}'
++        with tempfile.TemporaryDirectory(prefix='aurora-gl-check-') as tmp:
++            tree = Path(tmp) / 'tree'
++            checkout(ref, tree)
++            metadata = configparser.ConfigParser(interpolation=None)
++            metadata.read_string((tree / 'metadata').read_text())
++            if (metadata.get('Runtime', 'name') != ID
++                    or metadata.get('ExtensionOf', 'ref') != f'runtime/org.freedesktop.Platform/aarch64/{branch}'
++                    or metadata.getint('ExtensionOf', 'priority') != 10):
++                raise ValueError(f'{branch}: wrong GL extension identity or priority')
++            manifests.add(validate_payload(tree / 'files', commit))
++        print(f'{ref}: complete AArch64 GL payload, Mesa {commit}')
++    if len(manifests) != 1:
++        raise ValueError(f'GL branches disagree on the Vulkan ICD name: {sorted(manifests)}')
++    return manifests.pop()
++
++
++if __name__ == '__main__':
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument('--repo', required=True)
++    parser.add_argument('--commit', required=True)
++    args = parser.parse_args()
++    validate(args.repo, args.commit)
+diff --git a/release/owners.json b/release/owners.json
+index 6457026b..c950b214 100644
+--- a/release/owners.json
++++ b/release/owners.json
+@@ -119,6 +119,7 @@
+  {"dir":"aura","pkgbase":"aura","arches":["aarch64"],"names":["aura"],"provides":["m1n1","m1n1-aurora","m1n1-neo"],"replaces":["m1n1","m1n1-aurora","m1n1-neo"]},
+  {"dir":"aurora-audio","pkgbase":"aurora-audio","arches":["aarch64"],"names":["aurora-audio"],"provides":["asahi-audio","asahi-audio-aurora"],"replaces":["asahi-audio","asahi-audio-aurora"]},
+  {"dir":"aurora-bless","pkgbase":"aurora-bless","arches":["aarch64"],"names":["aurora-bless"],"provides":["asahi-bless"],"replaces":["asahi-bless"]},
++ {"dir":"aurora-flatpak-gl","pkgbase":"aurora-flatpak-gl","arches":["aarch64"],"names":["aurora-flatpak-gl"],"provides":[],"replaces":[]},
+  {"dir":"aurora-fwextract","pkgbase":"aurora-fwextract","arches":["aarch64"],"names":["aurora-fwextract"],"provides":["asahi-fwextract"],"replaces":["asahi-fwextract"]},
+  {"dir":"aurora-scripts","pkgbase":"aurora-scripts","arches":["aarch64"],"names":["aurora-scripts"],"provides":["asahi-scripts"],"replaces":["asahi-scripts"]},
+  {"dir":"aurora-touchid-rearm","pkgbase":"aurora-touchid-rearm","arches":["aarch64"],"names":["aurora-touchid-rearm"],"provides":[],"replaces":[]},
+diff --git a/tests/aurora-edge/metadata.py b/tests/aurora-edge/metadata.py
+index e6fb2968..0681846e 100644
+--- a/tests/aurora-edge/metadata.py
++++ b/tests/aurora-edge/metadata.py
+@@ -12,7 +12,8 @@ import unittest
+ from pathlib import Path
+ 
+ ROOT = Path(__file__).resolve().parents[2]
+-NAMES = ['linux-aurora', 'aurora-userpages', 'mesa-aurora', 'mesa-aurora-fex-guest', 'aura', 'm1n1-aurora', 'uboot-aurora', 'aurora-bless',
++NAMES = ['linux-aurora', 'aurora-userpages', 'mesa-aurora', 'mesa-aurora-fex-guest', 'aurora-flatpak-gl',
++         'aura', 'm1n1-aurora', 'uboot-aurora', 'aurora-bless',
+          'speakerguardd', 'aurora-audio', 'alsa-ucm-conf-aurora', 'omarchy-aurora-firmware',
+          'speakersafetyd', 'bankstown', 'triforce-lv2', 'lzfse', 'aurora-scripts', 'aurora-fwextract',
+          'muvm', 'fex-emu', 'fex-emu-rootfs-arch', 'widevine']
+@@ -117,7 +118,7 @@ class EdgeMetadataTests(unittest.TestCase):
+                 self.assertEqual(build_dependencies.strip(), '')
+ 
+     def test_local_kernel_and_firmware_inputs_match_recipe_checksums(self):
+-        for name in ('linux-aurora', 'mesa-aurora', 'mesa-aurora-fex-guest', 'fex-emu', 'omarchy-aurora-firmware'):
++        for name in ('linux-aurora', 'mesa-aurora', 'mesa-aurora-fex-guest', 'aurora-flatpak-gl', 'fex-emu', 'omarchy-aurora-firmware'):
+             package = next(iter(srcinfo(name).values()))
+             sources, digests = package['source'], package['sha256sums']
+             self.assertEqual(len(sources), len(digests))
+@@ -555,6 +556,30 @@ class EdgeMetadataTests(unittest.TestCase):
+         self.assertIn('ConditionPathIsDirectory=/usr/share/guestos/fex-mesa/usr/lib32', service)
+         self.assertNotIn('ConditionPathExists=/usr/share/guestos/fex-mesa/graphics_provider.json', service)
+ 
++    def test_aurora_flatpak_gl_matches_mesa_aurora_lockstep(self):
++        mesa = srcinfo('mesa-aurora')['mesa-aurora']
++        gl = srcinfo('aurora-flatpak-gl')['aurora-flatpak-gl']
++        self.assertEqual(gl['epoch'], mesa['epoch'])
++        self.assertEqual(gl['pkgver'], mesa['pkgver'])
++        self.assertEqual(gl['url'], mesa['url'])
++        self.assertEqual(gl['arch'], ['aarch64'])
++        self.assertEqual(gl['groups'], ['omarchy-platform-apple-silicon'])
++        mesa_commit = next(s for s in mesa['source'] if '#commit=' in s).split('#commit=', 1)[1]
++        recipe = (ROOT / 'pkgbuilds' / 'aurora-flatpak-gl' / 'PKGBUILD').read_text()
++        gl_commit = next(line.split('=', 1)[1] for line in recipe.splitlines()
++                         if line.startswith('_commit='))
++        self.assertEqual(gl_commit, mesa_commit)
++        for var in ('_flathub_platform_2608_commit', '_flathub_sdk_2608_commit', '_flathub_llvm22_2608_commit'):
++            pin = next(line.split('=', 1)[1] for line in recipe.splitlines()
++                       if line.startswith(f'{var}='))
++            self.assertRegex(pin, r'^[0-9a-f]{64}$')
++        manifest = (ROOT / 'pkgbuilds' / 'aurora-flatpak-gl' / 'org.freedesktop.Platform.GL.aurora.yml.in').read_text()
++        self.assertIn('- -Dgallium-drivers=aurora,llvmpipe,zink', manifest)
++        self.assertIn('- -Dvulkan-drivers=aurora,swrast', manifest)
++        self.assertIn('url: https://github.com/omacom/mesa.git', manifest)
++        self.assertIn("commit: '@COMMIT@'", manifest)
++        self.assertNotIn('|| true', manifest)
++
+ 
+ if __name__ == '__main__':
+     unittest.main()
