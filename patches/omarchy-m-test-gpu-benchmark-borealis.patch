@@ -1,5 +1,5 @@
 diff --git a/cli/omarchy_m_test/gpu_benchmark.py b/cli/omarchy_m_test/gpu_benchmark.py
-index ae140ba..bee3cbf 100644
+index dfcd2bb4..23840474 100644
 --- a/cli/omarchy_m_test/gpu_benchmark.py
 +++ b/cli/omarchy_m_test/gpu_benchmark.py
 @@ -17,6 +17,7 @@ from .machine import NotAppleSilicon, identify
@@ -20,7 +20,7 @@ index ae140ba..bee3cbf 100644
          if metrics['operations']!=(OPERATIONS[workload]//QUERIES[workload] if negative else OPERATIONS[workload]):return failure
          dimensions=(1920,1080) if workload in ('raster','texture') else (0,0)
 diff --git a/cli/omarchy_m_test/gpu_native/benchmark.c b/cli/omarchy_m_test/gpu_native/benchmark.c
-index 74ac86a..351a149 100644
+index 74ac86a9..351a149f 100644
 --- a/cli/omarchy_m_test/gpu_native/benchmark.c
 +++ b/cli/omarchy_m_test/gpu_native/benchmark.c
 @@ -21,9 +21,10 @@
@@ -69,18 +69,18 @@ index 74ac86a..351a149 100644
    properties.deviceType = VK_PHYSICAL_DEVICE_TYPE_CPU;
    CHECK(!native_identity(&properties, &driver));
 diff --git a/cli/omarchy_m_test/gpu_native/launcher.py b/cli/omarchy_m_test/gpu_native/launcher.py
-index 84f34a6..3ea4fc8 100644
+index ecfeecf9..694b2253 100644
 --- a/cli/omarchy_m_test/gpu_native/launcher.py
 +++ b/cli/omarchy_m_test/gpu_native/launcher.py
-@@ -20,6 +20,7 @@ import tempfile
- import time
+@@ -21,6 +21,7 @@ import time
  
  WORKLOADS = ("raster", "texture", "compute", "copy", "submit-single", "submit-batched", "bo-lifetime")
+ DESKTOP_MODELS = ("Apple Mac mini", "Apple Mac Studio", "Apple iMac", "Apple Mac Pro")
 +NATIVE_DRIVER_IDS = (26, 35)  # VK_DRIVER_ID_MESA_HONEYKRISP, VK_DRIVER_ID_AURORA_BOREALIS
  ROOT = Path(__file__).resolve().parent
  LIMIT = 262144
  NAME = re.compile(r"Apple (?:M[0-9]+(?: Pro| Max| Ultra)?|A[0-9]+(?: Pro)?) \([A-Z][A-Z0-9]+ [A-Z][0-9]+\)\Z")
-@@ -156,7 +157,7 @@ def run(workload,negative=False):
+@@ -181,7 +182,7 @@ def run(workload,negative=False):
      try:
          records=[json.loads(line) for line in output.decode().splitlines()]
          identity=next(x for x in records if x.get('kind')=='identity');result=next(x for x in records if x.get('kind')=='result')
@@ -90,23 +90,24 @@ index 84f34a6..3ea4fc8 100644
          if not any(x['role']=='implementation' for x in drivers) or any(not x['system_provider'] for x in drivers):raise ValueError('provider')
          expected=1 if negative else 0
 diff --git a/cli/tests/test_gpu_benchmark.py b/cli/tests/test_gpu_benchmark.py
-index 93b5b45..d4b5d20 100644
+index 50185df0..a6586e37 100644
 --- a/cli/tests/test_gpu_benchmark.py
 +++ b/cli/tests/test_gpu_benchmark.py
-@@ -1,9 +1,12 @@
+@@ -1,11 +1,13 @@
  """Synthetic host/protocol fixtures only; none is a GPU runtime measurement."""
  import copy
  import gzip
 +import hashlib
  import json
-+import os
+ import os
  from pathlib import Path
+ import sys
  import unittest
 +from unittest import mock
  import tempfile
  import subprocess
  import importlib.util
-@@ -20,11 +23,11 @@ GPU='Apple M3 Pro (G15S C1)'
+@@ -23,11 +25,11 @@ GPU='Apple M3 Pro (G15S C1)'
  HEALTH={'temperatures_mc':[45000],'cpu_frequency_khz':[1800000],'devfreq_hz':[618000000],
          'ac':'online','memory_total_bytes':16*1024**3,'memory_available_bytes':12*1024**3}
  
@@ -120,7 +121,7 @@ index 93b5b45..d4b5d20 100644
          'timestamp_period_ps':1000,'source_sha256':HASH},
        'result':{'mismatches':1 if negative else 0,'width':1920 if work in ('raster','texture') else 0,
          'height':1080 if work in ('raster','texture') else 0,
-@@ -80,14 +83,19 @@ class ProtocolTests(unittest.TestCase):
+@@ -86,14 +88,19 @@ class ProtocolTests(unittest.TestCase):
                     lambda p:p['driver_libraries'][0].update(system_provider=False)]
          for mutate in mutations:
              p=probe();mutate(p);self.assertEqual(gpu.parse_run(json.dumps(p),'compute')['status'],'fail')
@@ -143,7 +144,7 @@ index 93b5b45..d4b5d20 100644
  
      def test_unequal_dispatch_work_is_rejected(self):
          p=probe('submit-batched');p['result']['operations']=4096
-@@ -213,4 +221,65 @@ class LauncherGuards(unittest.TestCase):
+@@ -444,4 +451,65 @@ class LauncherGuards(unittest.TestCase):
      def test_source_tree_without_native_binary_never_starts_a_probe(self):
          self.assertEqual(self.operation.run('compute'), {'status':'unsupported','reason':'helper-not-built'})
  
@@ -210,7 +211,7 @@ index 93b5b45..d4b5d20 100644
 +
  if __name__=='__main__':unittest.main()
 diff --git a/docs/benchmarks/gpu-v1.md b/docs/benchmarks/gpu-v1.md
-index fe55d41..6eea558 100644
+index d86b84b1..d67342db 100644
 --- a/docs/benchmarks/gpu-v1.md
 +++ b/docs/benchmarks/gpu-v1.md
 @@ -39,7 +39,7 @@ Each metric reports median, R7 quartiles, IQR, MAD, min/max and raw samples in n
