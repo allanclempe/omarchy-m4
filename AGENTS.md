@@ -112,6 +112,15 @@ row below. A task whose fix lives only on the Mac isn't done.
   `wlan*` health checks), `apple,mesa-fingerprint` + `apple,sep` `disabled` status (`#90` overlap),
   full unexpected-unclaimed DT scan, and AST-verified `omarchy-m-test` `inventory.py` readiness
   (`--require-patched-inventory`). Offline tests: `tools/tests/j714s-drivers-check-test.sh` (74 checks).
+- `tools/j714s-notch-check.sh` is a read-only `display.notch-strip` audit for M5 Pro (`J714s`,
+  `T6050`) and Apple Silicon Macs: checks board identity and DCP `apple,notch-height`, legacy
+  `appledrm` `show_notch` param vs Linux 7.3+ runtime interface, stale `modprobe.d` `show_notch`
+  options across kmod's search path (`omacom/omarchy-mac-pkgs#283`),
+  `/chosen/{aurora,asahi},show-notch` string handoff, live DRM `card*-eDP-*` `notch` sysfs
+  (`shown`/`hidden`) and preferred mode across two-card DCP, `display-cutouts.json` + Hyprland
+  `eDP-*` alignment, kernel boot log, and AST inspection of `omarchy-m-test` `scripts.py` +
+  sibling `checks.py` (`--require-patched-test`). Offline tests:
+  `tools/tests/j714s-notch-check-test.sh`.
 - `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
   derivation and verification scripts (matching `tools/derive-j616c-image` and
   `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and
