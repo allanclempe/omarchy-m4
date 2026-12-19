@@ -546,6 +546,28 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
   - `dEQP-VK.memory_model.*` (`17,300` mustpass cases): `4,020` Pass / `13,280` NotSupported / `0` Fail / `0` Crash / `0` Timeout on both base `24ab9e0c9f` and head `720ae3b4530` (**`0` diffs**).
   - Post-run `dmesg` audit: `0` new GPU faults/timeouts/warnings. Posted exact-head verification and updated PR body on [aurora-silicon/mesa#2285](https://github.com/aurora-silicon/mesa/pull/2285).
 
+### M5.17 Diagnosed `sleep.lid-suspend` failure on `m5pro14`: Omarchy `HandleLidSwitchExternalPower=ignore` vs `omarchy-m-test` (2026-12-11)
+
+- **Symptom (`omarchy-m-test-report.json`, `lab 0.2.16`, `2026-12-10`–`2026-12-11`):**
+  - `sleep.lid-suspend` failed (`"before: eDP-1 on"`, `"logind: Docked=no, HandleLidSwitch=suspend, HandleLidSwitchDocked=ignore"`, `"lid closed: the Mac didn't go to sleep in the 5.6 s it was closed"`), causing `sleep.wifi-after-resume` and `sleep.thunderbolt-after-resume` to be skipped.
+  - Meanwhile, in the same boot, `sleep.clamshell` (`HDMI-A-1` connected, `Docked=yes`), `sensors.lid-angle` (`98.0° → 0.0°`), and `power.sleep-drain` (`606.9 min` overnight in `s2idle` on battery, `2.06 W`, `2.8%/h`) all **passed**.
+- **Root cause (proven from `m5pro14` boot journal `0e493951-317b-4041-9a28-e058cc596c79`):**
+  1. **M5 Pro lid-close suspend works cleanly on battery — there is no kernel, `macsmc-input`, or `logind` failure on `J714s`.**
+     - `macsmc-input` (`/dev/input/event6`, `Apple SMC power/lid events`, `SW_LID`) reliably delivered `SMC HID Event: 03 01 00` / `03 00 01` on every lid close and open (`20:16:01`, `20:24:16`, `20:30:23`, `06:37:19`).
+     - At `20:30:23.743` (after `power.py` asked to unplug AC power, so `OnExternalPower=false`), `systemd-logind` logged `Lid closed.` and started `Suspending...` **10 ms** later (`20:30:23.753`); `omarchy-shell` locked (`secure=true`) in **0.54 s** (`20:30:24.285`); the kernel entered `PM: suspend entry (s2idle)` **4.23 s** later (`20:30:27.974`), slept `606.9 min`, and woke cleanly on lid open (`06:37:19.294`, `macsmc-input: lid open 72030001 ... MSLD=0: wakeup`), with `apple_centauri_t6050` Wi-Fi obtaining an IPv4 lease `3.46 s` after suspend exit (`06:37:22.763`) and `speakerguardd-v2` restoring in `0.86 s` (`06:37:20.162`).
+     - Secondary observation: `~4.0 s` of the `4.23 s` suspend entry delay was `lab-agent`'s own `sleep` delay inhibitor timing out on its pre-sleep report (`20:30:27.754`, `could not tell labd before sleeping: context deadline exceeded`) after `NetworkManager` had already taken `wlan0` down (`20:30:23.835`) — non-blocking and well inside `CLOSED_SECONDS = 20 s`.
+  2. **Why `sleep.lid-suspend` stayed awake at `20:16:01`:**
+     - `omarchy-settings 4.6.1-1` (installed `2026-12-10 18:55:04`, carrying merged `omacom/omarchy#20325`, *"Don't suspend a closed laptop on external power"*) ships `/etc/systemd/logind.conf.d/30-lid-external-power.conf` setting `HandleLidSwitchExternalPower=ignore`.
+     - Live `busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager` confirms `HandleLidSwitch=suspend`, `HandleLidSwitchDocked=ignore`, **`HandleLidSwitchExternalPower=ignore`**, and **`OnExternalPower=true`** while plugged in.
+     - During `sleep.lid-suspend` (`20:16:01`), `m5pro14` was plugged into AC power (`power.py` does not ask to unplug the charger until the later `power` section). When the lid closed at `20:16:01.918`, `systemd-logind` intentionally ignored lid close because `OnExternalPower=true` and `HandleLidSwitchExternalPower=ignore`. `omarchy-system-lid-close` locked the session (`secure=true` at `20:16:02.484`, `0.57 s`), and `apple-dcp` powered off `eDP-1` `5.85 s` later (`20:16:07.770`, lock-screen idle blanking).
+  3. **Two bugs in `omacom/omarchy-maclab` (`cli/omarchy_m_test/sleep.py`, `v0.2.16` @ `37c284576dc7`):**
+     - `sleep.py` only queried `("Docked", "HandleLidSwitch", "HandleLidSwitchDocked")`, ignoring `HandleLidSwitchExternalPower` and `OnExternalPower`. It neither asked the tester to unplug the charger before closing the lid nor skipped when `OnExternalPower=true` with `HandleLidSwitchExternalPower=ignore|lock`, turning Omarchy 4.6.1+'s intentional AC lid policy into a false `asahi` `suspend-sleep` failure (and skipping `sleep.wifi-after-resume` and `sleep.thunderbolt-after-resume`).
+     - `parse_lid()` discarded the timestamp `t` on `timeout <t>` lines (`lid.end = word` without saving `t`). When `LID_WATCH_SCRIPT` timed out after `CLOSED_SECONDS = 20 s` while the lid remained closed (`lid.opened is None`), `judge_suspend()` fell back to `lid.monitors[-1][0]` (`eDP-1=off` at `+5.6 s`), misreporting `"in the 5.6 s it was closed"` instead of `20.0 s`.
+- **Fix & diagnostics added to this repo (`OMS-87`):**
+  - [`patches/omarchy-m-test-sleep-external-power.patch`](patches/omarchy-m-test-sleep-external-power.patch) against `omacom/omarchy-maclab@37c284576dc7`: queries `HandleLidSwitchExternalPower` and `OnExternalPower` in `LOGIND_PROPERTIES`, adds an `UNPLUG_POWER_SCRIPT` countdown polling `logind`'s `OnExternalPower` before `watch_lid` when `OnExternalPower=true` and `HandleLidSwitchExternalPower` is `ignore`/`lock` (skipping cleanly if the charger stays plugged in, and printing `You can plug the charger back in.` once done), skips in `judge_suspend()` if still on external power with `ignore`/`lock`, records `Lid.ended` so timed-out lid watches report the real watch duration (`20.0 s` instead of `5.6 s`), and adds regression tests in `cli/tests/test_sleep.py` and `cli/tests/live_mac.py`. Verified: `cli/scripts/check_boundary.py` (`56` files), full standalone `cli` suite (`989` tests run, `0` failures, `5` skipped; `38/38` in `test_sleep.py`), forward/reverse `git apply --check`, and clean stacking with `omarchy-m-test-m5-gpu-opengl-ane.patch` and `omarchy-m-test-gpu-benchmark-borealis.patch`. Kept local awaiting Allan's go-ahead before opening an upstream PR on `omacom/omarchy-maclab`.
+  - [`tools/lid-suspend-check.sh`](tools/lid-suspend-check.sh) (offline tests [`tools/tests/lid-suspend-check-test.sh`](tools/tests/lid-suspend-check-test.sh), `67` checks passing): read-only audit of `SW_LID` input device, `logind` effective lid policy (flagging AC + `HandleLidSwitchExternalPower=ignore` and `--require-battery-ready`), Hyprland Apple SMC bindings, `mem_sleep`, blocking inhibitors, installed `omarchy-m-test` `sleep.py` status, and boot journal suspend/resume events. Verified read-only against live `m5pro14` (`PASS: 0 fail, 2 warn` — AC external-power warning + unpatched `sleep.py`).
+  - **Interactive verification for Allan:** unplug AC power (or test with the patched `omarchy-m-test`) and re-run `omarchy-m-test --dry-run` Sleep section at the `m5pro14` seat to confirm `sleep.lid-suspend` and `sleep.wifi-after-resume` both pass end-to-end.
+
 ---
 
 ## 4. Open work for owning the M5 Pro build
@@ -565,6 +587,8 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
    (`#3854`, `#4411`, `#5327`) and `omacom/omarchy-mac-pkgs` merges `#300`/`#301`, drop the
    corresponding `IgnorePkg` holds and temporary `/etc/profile.d/60-aurora-m5-display.sh` +
    `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf` drop-ins on `m5pro14`.
-3. **Interactive follow-ups (`M5.12`):** re-run `camera.image` on `m5pro14` with the new `vo=gpu-next` +
-   `gpu-api=opengl` `/etc/mpv/mpv.conf`, and track `speakerguardd-v2` recognition in `omarchy-maclab`
-   plus `j714s` Touch ID eligibility once `aurora-sep` adds `T6050`.
+3. **Interactive follow-ups (`M5.12`, `M5.17`):** re-run `camera.image` on `m5pro14` with the new `vo=gpu-next` +
+   `gpu-api=opengl` `/etc/mpv/mpv.conf`, re-run the `sleep` section on battery (or once
+   `patches/omarchy-m-test-sleep-external-power.patch` lands upstream in `omacom/omarchy-maclab`) to
+   confirm `sleep.lid-suspend` and `sleep.wifi-after-resume` pass, and track `speakerguardd-v2`
+   recognition in `omarchy-maclab` plus `j714s` Touch ID eligibility once `aurora-sep` adds `T6050`.
