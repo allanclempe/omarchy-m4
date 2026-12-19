@@ -35,7 +35,8 @@ printf '#!/bin/sh\necho 0\n' >"$tmp/bin/fincore"
 printf '#!/bin/sh\nexit 0\n' >"$tmp/bin/dmsetup"
 chmod +x "$tmp/bin/"*
 
-PATH=$tmp/bin:$PATH MACLAB_IN=$tmp/in FIO_LOG=$tmp/fio.log CHATTR_LOG=$tmp/chattr.log PASSES=2 \
+mkdir "$tmp/work"
+PATH=$tmp/bin:$PATH MACLAB_IN=$tmp/in WORK_BASE=$tmp/work FIO_LOG=$tmp/fio.log CHATTR_LOG=$tmp/chattr.log PASSES=2 \
     bash "$script" >"$tmp/out" 2>"$tmp/err" || { cat "$tmp/err"; exit 1; }
 
 calls() { grep -c -- "$1" "$tmp/fio.log" || true; }
@@ -61,7 +62,7 @@ check "reports sequential figures in MB/s" grep -q 'fio-seq-read       pass 1: 2
 check "reports random figures in kIOPS" grep -q 'fio-rand-write-4k  pass 2: 45.00 kIOPS' "$tmp/out"
 check "measures the fragmented read after the random writes" \
     test "$(grep -c '^seq-read-fragmented pass' "$tmp/out")" -eq 2
-check "removes its scratch folder" bash -c "! ls -d /var/tmp/oms108-fio.* 2>/dev/null | grep -q ."
+check "removes its scratch folder" test -z "$(ls -A "$tmp/work")"
 
 echo
 ((fails == 0)) && echo "all passed" || { echo "$fails failed"; exit 1; }

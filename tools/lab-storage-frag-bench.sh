@@ -11,15 +11,16 @@
 #   cow         the default: CoW, chattr +m as bench-3 sets it
 #   nocow       chattr +C (no data CoW, no checksums), as for VM images
 #   autodefrag  CoW with the root remounted autodefrag for this test only
-# The remount is undone before exit, and only this one-shot boot sees it.
+# The remount is undone before exit (unless the root already had autodefrag),
+# and only this one-shot boot sees it.
 set -euo pipefail
 
 in=${MACLAB_IN:?run this through lab run --script with --payload fio.tar.gz=...}
 work=$(mktemp -d /var/tmp/oms108-frag.XXXXXX)
 remounted=0
 cleanup() {
-    rm -rf "$work"
-    if ((remounted)); then mount -o remount,noautodefrag /; fi
+    if ((remounted)); then mount -o remount,noautodefrag / || true; fi
+    rm -rf "$work" || true
 }
 trap cleanup EXIT
 
@@ -97,9 +98,14 @@ nocow_trace native
 nocow_trace none
 case_run cow +m
 case_run nocow +C
-mount -o remount,autodefrag /
-remounted=1
-case_run autodefrag +m
-mount -o remount,noautodefrag /
-remounted=0
+# A root already mounted autodefrag is left as it is.
+if findmnt -no OPTIONS / | tr ',' '\n' | grep -qx autodefrag; then
+    case_run autodefrag +m
+else
+    remounted=1
+    mount -o remount,autodefrag /
+    case_run autodefrag +m
+    mount -o remount,noautodefrag /
+    remounted=0
+fi
 rm -f "$path"

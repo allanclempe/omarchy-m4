@@ -4,11 +4,13 @@
 # nothing: pacman downloads opencl-aurora and what it needs into a
 # temporary root, and the OpenCL loader is pointed at it.
 #
-#   lab run <mac> --script tools/lab-opencl-probe.sh --script-timeout 30m \
+#   lab run <mac> --script tools/lab-opencl-probe.sh --script-timeout 40m \
 #       --payload clpeak.tar.gz=bench-clpeak-linux-arm64.tar.gz
 #
 # clpeak is the Lab's pinned build (bench-3: clpeak 3.0.5, sha256 d029b352...).
-# The Lab's benchmark runs it with RUSTICL_ENABLE=asahi.
+# The Lab's benchmark runs it with RUSTICL_ENABLE=asahi; a desktop program has
+# it unset. Each clpeak run is capped (3 x 5 + 10 min), and the script exits
+# non-zero when one fails.
 set -euo pipefail
 
 in=${MACLAB_IN:?run this through lab run --script with --payload clpeak.tar.gz=...}
@@ -25,8 +27,12 @@ pacman -Si opencl-aurora 2>&1 | grep -E '^(Repository|Version|Depends On)' || tr
 
 mkdir -p "$work/cache" "$work/root"
 # pacman 7 downloads as its DownloadUser (alpm), which must reach the cache.
-chmod 755 "$work"
-chown alpm: "$work/cache" 2>/dev/null || chmod 777 "$work/cache"
+# Without one, pacman downloads as root, which owns the cache already.
+dl_user=$(pacman-conf DownloadUser 2>/dev/null || true)
+if [[ -n $dl_user ]] && id "$dl_user" >/dev/null 2>&1; then
+    chmod 755 "$work"
+    chown "$dl_user:" "$work/cache"
+fi
 pacman -Sw --noconfirm --cachedir "$work/cache" opencl-aurora ocl-icd >/dev/null
 for p in "$work"/cache/*.pkg.tar.*; do
     [[ $p == *.sig ]] && continue
@@ -36,9 +42,17 @@ ls "$work/cache" | grep -v '\.sig$'
 
 export LD_LIBRARY_PATH=$work/root/usr/lib
 export OCL_ICD_VENDORS=$work/root/etc/OpenCL/vendors
-for name in asahi aurora; do
+failed=0
+run() { # enable-name|unset seconds clpeak-args...
+    local rc=0 env=(env -u RUSTICL_ENABLE)
+    [[ $1 == unset ]] || env=(env "RUSTICL_ENABLE=$1")
+    "${env[@]}" timeout "$2" "$clpeak" --opencl "${@:3}" 2>&1 || rc=$?
+    ((rc == 0)) || { echo "clpeak exit $rc"; failed=1; }
+}
+for name in unset asahi aurora; do
     echo "== RUSTICL_ENABLE=$name"
-    RUSTICL_ENABLE=$name timeout 600 "$clpeak" --opencl --global-memory-bandwidth 2>&1 | head -25 || true
+    run "$name" 300 --global-memory-bandwidth
 done
 echo "== RUSTICL_ENABLE=aurora single-precision compute"
-RUSTICL_ENABLE=aurora timeout 900 "$clpeak" --opencl --single-precision-compute 2>&1 | head -25 || true
+run aurora 600 --single-precision-compute
+exit "$failed"

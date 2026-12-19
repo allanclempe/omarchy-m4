@@ -11,11 +11,13 @@
 # fio-rand-read-4k, fio-rand-write-4k (4K, 32 jobs of 256M each, QD1, 30 s).
 # Use the Lab's pinned fio (bench-3: fio 3.43, sha256 19dd37b3...) so the
 # figures line up with `lab compare`. The scratch file is removed on exit.
+# It lives under WORK_BASE (default /var/tmp, the btrfs root); not TMPDIR,
+# which may point at a tmpfs too small for 8 GiB.
 set -euo pipefail
 
 PASSES=${PASSES:-3}
 in=${MACLAB_IN:?run this through lab run --script with --payload fio.tar.gz=...}
-work=$(mktemp -d /var/tmp/oms108-fio.XXXXXX)
+work=$(mktemp -d "${WORK_BASE:-/var/tmp}/oms108-fio.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 
 tar -xzf "$in/fio.tar.gz" -C "$work"
@@ -28,7 +30,9 @@ for c in /sys/devices/system/cpu/cpu[0-9]*; do
         "$(cat "$c/cpufreq/scaling_governor" 2>/dev/null || echo -)"
 done
 echo "scheduler: $(cat /sys/block/nvme0n1/queue/scheduler)"
-dmsetup table --showkeys 2>/dev/null | sed -E 's/ [0-9a-f]{32,}| :[0-9]+:logon:[^ ]+/ <key>/g' || true
+# No --showkeys: the kernel then prints no key. A keyring reference still
+# names the volume, so it is masked too.
+dmsetup table 2>/dev/null | sed -E 's/ [0-9a-fA-F]{32,}| :[0-9]+:[a-z]+:[^ ]+/ <key>/g' || true
 for p in /sys/module/dm_crypt/parameters/* /sys/module/nvme_apple/parameters/*; do
     [[ -r $p ]] && echo "${p#/sys/module/}=$(cat "$p")"
 done

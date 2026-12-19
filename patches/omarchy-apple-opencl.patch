@@ -7,19 +7,16 @@ diff --git a/install/omarchy-aarch64-apple.packages b/install/omarchy-aarch64-ap
  wf-recorder
 +
 +# OpenCL on the Mac's GPU: Mesa's Rusticl from the same build as mesa-aurora.
-+# It needs only Clang and LLVM, which Mesa already brings.
++# It adds spirv-llvm-translator; Clang and LLVM already come with Mesa.
 +opencl-aurora
 diff --git a/migrations/1797673201.sh b/migrations/1797673201.sh
 new file mode 100644
 --- /dev/null
 +++ b/migrations/1797673201.sh
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,6 @@
 +echo "Install OpenCL for the Apple Silicon GPU"
 +
-+# See install/omarchy-aarch64-apple.packages. Migrations run once per user, so
-+# a later user finds the package installed and leaves the machine as it is.
-+if ! omarchy-hw-aarch64-apple || omarchy-pkg-present opencl-aurora; then
-+  exit 0
-+fi
++# See install/omarchy-aarch64-apple.packages.
++omarchy-hw-aarch64-apple || exit 0
 +
 +omarchy-pkg-add opencl-aurora
