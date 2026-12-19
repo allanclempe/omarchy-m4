@@ -1,0 +1,469 @@
+diff --git a/installer/recipes/hyprland-m5/PKGBUILD b/installer/recipes/hyprland-m5/PKGBUILD
+index 2f023a7..20ac82b 100644
+--- a/installer/recipes/hyprland-m5/PKGBUILD
++++ b/installer/recipes/hyprland-m5/PKGBUILD
+@@ -1,7 +1,7 @@
+-# hyprland-m5: Omarchy's Hyprland 0.57.2-7 for the M5 Pro MacBook's DCP display.
++# hyprland-m5: Omarchy's Hyprland 0.57.2-17 for the M5 Pro MacBook's DCP display.
+ #
+-# Gathered. The recipe is omacom/omarchy-pkgs pkgbuilds/hyprland 0.57.2-7 (167f408d, its four patches kept;
+-# pkgrel 5 here = their rebuild against hyprgraphics 0.7.0 and the held-pointer patch, #3604)
++# Gathered. The recipe is omacom/omarchy-pkgs pkgbuilds/hyprland 0.57.2-17 (f77e2af5, its eight patches kept;
++# pkgrel 6 here = rebuild against hyprgraphics 0.8.0 / libhyprgraphics.so=7 and titlebars 0.7.4-6, #43)
+ # built as hyprland-m5 with three more patches:
+ #  0001 rolotrealanis98's direct-scanout failed-candidate latch (m5pro-linux contrib/validated/
+ #       desktop/hyprland, 46d3b2e): a fullscreen client the DCP cannot scan out was re-tested every
+@@ -21,14 +21,14 @@
+ pkgname=hyprland-m5
+ pkgver=0.57.2
+ # Above Arch's 0.57.2-1, so an x86_64 machine that took Arch's build moves to this one
+-pkgrel=5
+-pkgdesc='Hyprland for the M5 Pro MacBook DCP (Omarchy 0.57.2-7 + direct-scanout latch + alpha-only primary planes + EDID primaries guard)'
++pkgrel=6
++pkgdesc='Hyprland for the M5 Pro MacBook DCP (Omarchy 0.57.2-17 + direct-scanout latch + alpha-only primary planes + EDID primaries guard)'
+ # Built for x86_64 too, so PCs get the patches below and move with the titlebars plugin: see README.md
+ arch=(x86_64 aarch64)
+ url="https://github.com/hyprwm/Hyprland"
+ license=(BSD-3-Clause)
+ depends=(cairo # libcairo.so
+-         aquamarine
++         'aquamarine>=0.16.0-1.2' # IOutput::showsAdoptedPicture, for the startup hold
+          libgcc # libgcc_s.so
+          'libstdc++' # libstdc++.so
+          glibc # libc.so libm.so
+@@ -91,6 +91,10 @@ source=("$_archive.tar.gz::$url/releases/download/v$pkgver/source-v$pkgver.tar.g
+         wl-output-global-grace.patch
+         monitor-rule-vrr.patch
+         held-pointer-without-keyboard-focus.patch
++        hypr-monitor-added-zoom.patch
++        hypr-startup-hold.patch
++        hypr-startup-cursor.patch
++        modeless-monitor-blur-refresh.patch
+         0001-direct-scanout-latch-failed-candidate.patch
+         0002-output-support-alpha-only-scanout.patch
+         0003-output-treat-degenerate-edid-primaries-as-missing.patch)
+@@ -99,6 +103,10 @@ sha256sums=('34dbec0738ab88c8228caf89385662688ab1601ea58fbe5c60a6b6ab383db46d'
+             '8fa0f57dc1b3246ab4e30ae81419150f4af7767fb31e739e36c824c6d99fab73'
+             'c14fb0ec02d97100bcfa4e5c8daaf524972fa5c665e04960619744ba01c73c39'
+             '87b9af2452d79ff23c88864dabab962ac361dda8c8e18a2c3bf5289e19cbe9b0'
++            '8dde72284cdddfc7937f1eda9e3fd1c6e1b1392f953ae65ccacee4e3ad43646c'
++            'f1fc3883d8e59acb64439a31c08349915373a6ec890584f872a48bcb6a975e9d'
++            '753ff50093b7f67e28791d38fdc288d9def18c5db33af3b9a5b0eb5bd768ebd0'
++            '7ebff4c4e62f37af181d4bf6397e28b2eeca77ab1cc620af3a466a969f859621'
+             'a919446a8fe92d4c251c5310ee2f1a6c567136e8b4d450d1fac08526e552b849'
+             '5fcd37fc0193223d10d309441f87acd82552fb497d5d9fc7f34f874a40bfdd42'
+             '2b04efbf7957c45cb23cc3df56e2228e26465eddf99f07b01db0d133686bb850')
+@@ -116,6 +124,16 @@ prepare() {
+ 	# A pressed surface lost the pointer once it left the surface whenever nothing
+ 	# held keyboard focus, so a drag from a layer over an empty workspace died
+ 	patch -Np1 --fuzz=0 -i "$srcdir/held-pointer-without-keyboard-focus.patch"
++	# With the monitorAdded zoom-in disabled, a new monitor still drew 5 frames magnified
++	patch -Np1 --fuzz=0 -i "$srcdir/hypr-monitor-added-zoom.patch"
++	# With misc:startup_hold_layer, a monitor keeps the picture aquamarine adopted (the boot splash's
++	# last frame) until that layer is up and opaque on it
++	patch -Np1 --fuzz=0 -i "$srcdir/hypr-startup-hold.patch"
++	# With cursor:hide_at_startup, no cursor shows from startup until the client under the pointer
++	# sets one or the pointer moves, so none appears over that held picture
++	patch -Np1 --fuzz=0 -i "$srcdir/hypr-startup-cursor.patch"
++	# A blur refresh aborted on a monitor with no mode yet, such as one reconnecting on wake
++	patch -Np1 --fuzz=0 -i "$srcdir/modeless-monitor-blur-refresh.patch"
+ 	# M5 DCP: rolotrealanis98's direct-scanout latch, then pick an alpha format first
+ 	patch -Np1 --fuzz=0 -i "$srcdir/0001-direct-scanout-latch-failed-candidate.patch"
+ 	patch -Np1 -i "$srcdir/0002-output-support-alpha-only-scanout.patch"
+diff --git a/installer/recipes/hyprland-m5/hypr-monitor-added-zoom.patch b/installer/recipes/hyprland-m5/hypr-monitor-added-zoom.patch
+new file mode 100644
+index 0000000..0daf3e9
+--- /dev/null
++++ b/installer/recipes/hyprland-m5/hypr-monitor-added-zoom.patch
+@@ -0,0 +1,29 @@
++Start a new monitor at normal size when its zoom-in is disabled
++
++onConnect warps the monitorAdded zoom to 0, and onPresented keeps it there
++for 5 frames before animating it to 1, so that the zoom-in is not lost to a
++modeset. With the animation disabled, by its leaf or by
++animations:enabled = false, those 5 frames are still drawn magnified 2x,
++then the monitor jumps to normal size.
++
++Start at 1, past the 5-frame buffer, when the zoom-in would not animate.
++
++Not yet upstream.
++
++--- a/src/output/Monitor.cpp
+++++ b/src/output/Monitor.cpp
++@@ -117,8 +117,12 @@ void CMonitor::onConnect(bool noRule) {
++     Event::bus()->m_events.monitor.preAdded.emit(m_self.lock());
++     CScopeGuard x = {[]() { State::monitorLayoutController()->arrange(); }};
++ 
++-    m_zoomAnimProgress->setValueAndWarp(0.F);
++-    m_zoomAnimFrameCounter = 0;
+++    // With monitorAdded or all animations disabled, start at normal size: the 5-frame buffer
+++    // in onPresented only delays the zoom-in, and would otherwise draw 5 frames magnified.
+++    static auto PANIMENABLED = CConfigValue<Config::INTEGER>("animations:enabled");
+++    const bool  ZOOMIN       = *PANIMENABLED && m_zoomAnimProgress->enabled();
+++    m_zoomAnimProgress->setValueAndWarp(ZOOMIN ? 0.F : 1.F);
+++    m_zoomAnimFrameCounter = ZOOMIN ? 0 : 5;
++ 
++     g_pEventLoopManager->doLater([] {
++         State::Workspace::placementController()->ensurePersistentWorkspacesPresent(
+diff --git a/installer/recipes/hyprland-m5/hypr-startup-cursor.patch b/installer/recipes/hyprland-m5/hypr-startup-cursor.patch
+new file mode 100644
+index 0000000..f9f17a4
+--- /dev/null
++++ b/installer/recipes/hyprland-m5/hypr-startup-cursor.patch
+@@ -0,0 +1,141 @@
++Show no cursor at startup until a client sets one or the pointer moves
++
++Hyprland shows its own cursor as soon as it starts. Where a monitor still
++shows the boot splash's last frame (misc:startup_hold_layer), that cursor
++appears over it before the session's cover has set the pointer's, on
++Snapdragon X2 laptops as a black square.
++
++cursor:hide_at_startup (false by default): from startup, no cursor is shown
++until the client under the pointer sets one or the pointer moves. Once
++shown, it is never hidden this way again.
++
++Not yet upstream.
++
++--- a/src/config/values/ConfigValues.cpp
+++++ b/src/config/values/ConfigValues.cpp
++@@ -721,6 +721,7 @@
++         MS<Bool>("cursor:zoom_detached_camera", "Detaches the camera from the mouse when zoomed in", true),
++         MS<Bool>("cursor:enable_hyprcursor", "whether to enable hyprcursor support", true),
++         MS<Bool>("cursor:hide_on_key_press", "Hides the cursor when you press any key until the mouse is moved.", false),
+++        MS<Bool>("cursor:hide_at_startup", "Shows no cursor from startup until the client under it sets one or the mouse is moved.", false),
++         MS<Bool>("cursor:hide_on_touch", "Hides the cursor when the last input was a touch input until a mouse input is done.", true),
++         MS<Bool>("cursor:hide_on_tablet", "Hides the cursor when the last input was a tablet input until a mouse input is done.", false),
++         MS<Int>("cursor:use_cpu_buffer", "Makes HW cursors use a CPU buffer.", 2, {.min = 0, .max = 2, .map = OptionMap{{"disable", 0}, {"enable", 1}, {"auto", 2}}}),
++--- /dev/null
+++++ b/src/helpers/StartupCursor.cpp
++@@ -0,0 +1,31 @@
+++#include "StartupCursor.hpp"
+++
+++#include "../config/ConfigValue.hpp"
+++#include "../render/Renderer.hpp"
+++
+++namespace {
+++    enum class eState {
+++        UNREAD,
+++        HIDDEN,
+++        SHOWN,
+++    };
+++
+++    eState state = eState::UNREAD;
+++}
+++
+++bool StartupCursor::hidden() {
+++    if (state == eState::UNREAD) {
+++        static auto PHIDE = CConfigValue<Config::INTEGER>("cursor:hide_at_startup");
+++        state             = *PHIDE ? eState::HIDDEN : eState::SHOWN;
+++    }
+++
+++    return state == eState::HIDDEN;
+++}
+++
+++void StartupCursor::reveal() {
+++    if (!hidden())
+++        return;
+++
+++    state = eState::SHOWN;
+++    g_pHyprRenderer->ensureCursorRenderingMode();
+++}
++--- /dev/null
+++++ b/src/helpers/StartupCursor.hpp
++@@ -0,0 +1,12 @@
+++#pragma once
+++
+++// Off unless cursor:hide_at_startup is set: from Hyprland's start, no cursor is
+++// shown until the client under the pointer sets one or the pointer is moved,
+++// so a client that covers the screen at startup decides the cursor from its
+++// first frame. Startup only: once shown, it is never hidden this way again.
+++namespace StartupCursor {
+++    // whether the cursor is still hidden; the first call reads the config
+++    bool hidden();
+++    // the client under the pointer set a cursor, or the pointer moved
+++    void reveal();
+++}
++--- a/src/managers/input/InputManager.cpp
+++++ b/src/managers/input/InputManager.cpp
++@@ -1,4 +1,5 @@
++ #include "InputManager.hpp"
+++#include "../../helpers/StartupCursor.hpp"
++ #include "../../desktop/view/window/WindowPresentation.hpp"
++ #include "../../Compositor.hpp"
++ #include <aquamarine/output/Output.hpp>
++@@ -84,6 +85,7 @@
++             return;
++ 
++         g_pHyprRenderer->setCursorFromName(m_cursorSurfaceInfo.name);
+++        StartupCursor::reveal();
++     });
++ 
++     m_listeners.newIdleInhibitor = PROTO::idleInhibit->m_events.newIdleInhibitor.listen([this](const auto& data) { newIdleInhibitor(data); });
++@@ -163,6 +165,7 @@
++     mouseMoveUnified(e.timeMs, false, e.mouse);
++ 
++     m_lastCursorMovement.reset();
+++    StartupCursor::reveal();
++ 
++     m_lastInputTouch  = false;
++     m_lastInputTablet = false;
++@@ -182,6 +185,7 @@
++     mouseMoveUnified(e.timeMs, false, e.mouse);
++ 
++     m_lastCursorMovement.reset();
+++    StartupCursor::reveal();
++ 
++     m_lastInputTouch  = false;
++     m_lastInputTablet = false;
++@@ -798,6 +802,7 @@
++         return;
++ 
++     g_pHyprRenderer->setCursorSurface(m_cursorSurfaceInfo.wlSurface, event.hotspot.x, event.hotspot.y);
+++    StartupCursor::reveal();
++ }
++ 
++ void CInputManager::restoreCursorIconToApp() {
++--- a/src/render/Renderer.cpp
+++++ b/src/render/Renderer.cpp
++@@ -39,6 +39,7 @@
++ #include "../desktop/DesktopTypes.hpp"
++ #include "../event/EventBus.hpp"
++ #include "../helpers/CursorShapes.hpp"
+++#include "../helpers/StartupCursor.hpp"
++ #include "../helpers/MainLoopExecutor.hpp"
++ #include "../output/Monitor.hpp"
++ #include "../output/OutputCommitCoordinator.hpp"
++@@ -99,6 +100,9 @@
++ IHyprRenderer::IHyprRenderer() {
++     m_globalTimer.reset();
++ 
+++    // before the compositor sets its first cursor, so that one is never shown
+++    m_cursorHidden = StartupCursor::hidden();
+++
++     if (g_pCompositor->m_aqBackend->hasSession()) {
++         size_t drmDevices = 0;
++         for (auto const& dev : g_pCompositor->m_aqBackend->session->sessionDevices) {
++@@ -3221,7 +3225,7 @@
++     m_cursorHiddenByCondition =
++         m_cursorHiddenConditions.hiddenOnTimeout || m_cursorHiddenConditions.hiddenOnTouch || m_cursorHiddenConditions.hiddenOnTablet || m_cursorHiddenConditions.hiddenOnKeyboard;
++ 
++-    const bool HIDE = m_cursorHiddenByCondition || (*PINVISIBLE != 0) || PROTO::inputCapture->isCaptured();
+++    const bool HIDE = m_cursorHiddenByCondition || (*PINVISIBLE != 0) || PROTO::inputCapture->isCaptured() || StartupCursor::hidden();
++ 
++     if (HIDE == m_cursorHidden)
++         return;
+diff --git a/installer/recipes/hyprland-m5/hypr-startup-hold.patch b/installer/recipes/hyprland-m5/hypr-startup-hold.patch
+new file mode 100644
+index 0000000..92501f0
+--- /dev/null
++++ b/installer/recipes/hyprland-m5/hypr-startup-hold.patch
+@@ -0,0 +1,177 @@
++Hold frames at startup while a monitor keeps the picture from before us
++
++When something else had the screen before Hyprland, e.g. a boot splash
++whose last frame the backend kept (aquamarine's AQ_SPLASH_ADOPT), the first
++frames Hyprland presents show its own startup state, such as an empty
++workspace or a half-faded layer, before the session's cover appears.
++
++misc:startup_hold_layer (level:namespace, empty by default) names a layer
++surface. From the first frame until one with that namespace is mapped on
++that layer level of the monitor and opaque, a monitor whose output still
++shows the picture from before us presents nothing, so the picture stays.
++Each monitor is released on its own. misc:startup_hold_timeout (ms, 5000)
++releases every monitor still held, for a layer that never comes. A
++released monitor never holds again. A monitor the backend kept no picture
++on (no adoption, another mode, a later disable or mode change) renders as
++before, so the hold never keeps an unrendered frame of ours on screen.
++
++Needs IOutput::showsAdoptedPicture() from aquamarine's AQ_SPLASH_ADOPT
++patch.
++
++Not yet upstream.
++
++--- a/src/config/values/ConfigValues.cpp
+++++ b/src/config/values/ConfigValues.cpp
++@@ -601,6 +601,11 @@ std::vector<SP<IValue>> Values::getConfigValues() {
++         MS<Bool>("misc:disable_hyprland_guiutils_check", "disable the warning if hyprland-guiutils is missing", false),
++         MS<Bool>("misc:disable_watchdog_warning", "whether to disable the warning about not using start-hyprland.", false),
++         MS<Int>("misc:lockdead_screen_delay", "the delay in ms after the lockdead screen appears.", 1000, {.min = 0, .max = 5000}),
+++        MS<String>("misc:startup_hold_layer",
+++                   "at startup, a monitor still showing a picture from before Hyprland (e.g. a boot splash's, which the backend kept) keeps it until this layer is mapped "
+++                   "and opaque. As level:namespace, e.g. overlay:my-splash. Empty disables.",
+++                   ""),
+++        MS<Int>("misc:startup_hold_timeout", "the most ms misc:startup_hold_layer holds frames back.", 5000, {.min = 0, .max = 60000}),
++         MS<Bool>("misc:enable_anr_dialog", "whether to enable the ANR (app not responding) dialog when your apps hang", true),
++         MS<Int>("misc:anr_missed_pings", "number of missed pings before showing the ANR dialog", 5, {.min = 1, .max = 20}),
++         MS<Bool>("misc:screencopy_force_8b", "forces 8 bit screencopy", true),
++--- a/src/render/Renderer.cpp
+++++ b/src/render/Renderer.cpp
++@@ -54,6 +54,7 @@
++ #include "scene/MonitorScene.hpp"
++ #include "scene/SceneSelection.hpp"
++ #include "SceneResources.hpp"
+++#include "StartupHold.hpp"
++ #include "../debug/log/Logger.hpp"
++ #include "../protocols/ColorManagement.hpp"
++ #include "../protocols/types/ContentType.hpp"
++@@ -2296,9 +2297,14 @@ void IHyprRenderer::renderMonitor(PHLMONITOR pMonitor, bool commit) {
++         if (once) {
++             Event::bus()->m_events.start.emit();
++             once = false;
+++            startupHold()->start();
++         }
++     }
++ 
+++    // after this frame's animation tick, so a layer that just turned opaque is drawn as such
+++    if (startupHold()->holds(pMonitor))
+++        return;
+++
++     if (pMonitor->m_scheduledRecalc) {
++         pMonitor->m_scheduledRecalc = false;
++         if (pMonitor->m_activeWorkspace) // might be missing (mirror)
++--- /dev/null
+++++ b/src/render/StartupHold.cpp
++@@ -0,0 +1,79 @@
+++#include "StartupHold.hpp"
+++#include "Renderer.hpp"
+++#include "../config/ConfigValue.hpp"
+++#include "../debug/log/Logger.hpp"
+++#include "../desktop/view/LayerSurface.hpp"
+++#include "../managers/eventLoop/EventLoopManager.hpp"
+++#include "../output/Monitor.hpp"
+++#include "../state/MonitorState.hpp"
+++
+++#include <algorithm>
+++#include <array>
+++#include <aquamarine/output/Output.hpp>
+++
+++using namespace Render;
+++
+++void CStartupHold::start() {
+++    static auto       PLAYER   = CConfigValue<Config::STRING>("misc:startup_hold_layer");
+++    static auto       PTIMEOUT = CConfigValue<Config::INTEGER>("misc:startup_hold_timeout");
+++    const std::string SPEC     = *PLAYER;
+++
+++    if (SPEC.empty())
+++        return;
+++
+++    static constexpr std::array<std::string_view, 4> LEVELS = {"background", "bottom", "top", "overlay"};
+++    const auto                                       COLON  = SPEC.find(':');
+++    const auto                                       LEVEL  = std::ranges::find(LEVELS, std::string_view{SPEC}.substr(0, COLON));
+++    if (COLON == std::string::npos || COLON + 1 == SPEC.size() || LEVEL == LEVELS.end()) {
+++        LOG(Log::ERR, "misc:startup_hold_layer \"{}\" is not level:namespace with level one of background, bottom, top, overlay; not holding", SPEC);
+++        return;
+++    }
+++
+++    m_level     = LEVEL - LEVELS.begin();
+++    m_namespace = SPEC.substr(COLON + 1);
+++    m_timeout   = makeShared<CEventLoopTimer>(std::chrono::milliseconds(*PTIMEOUT), [this](auto, auto) { timeOut(); }, nullptr);
+++    g_pEventLoopManager->addTimer(m_timeout);
+++
+++    LOG(Log::DEBUG, "Startup hold: monitors keep the picture from before us until the {} layer {} is mapped and opaque, {} ms at most", *LEVEL, m_namespace, *PTIMEOUT);
+++}
+++
+++bool CStartupHold::holds(PHLMONITOR monitor) {
+++    // only a picture the backend kept is worth holding: elsewhere, our unrendered first frame is on screen
+++    if (!m_timeout || !monitor->m_output->showsAdoptedPicture() || std::ranges::any_of(m_released, [&](const auto& m) { return m == monitor; }))
+++        return false;
+++
+++    for (auto const& ref : monitor->m_layerSurfaceLayers[m_level]) {
+++        const auto LS = ref.lock();
+++        if (!LS || !LS->mapped() || LS->m_namespace != m_namespace)
+++            continue;
+++
+++        // a layer maps at alpha 0 and fades in; even a no_anim one is only opaque after the next animation tick
+++        if (LS->alpha().getTotal() < 1.F)
+++            return true;
+++
+++        LOG(Log::DEBUG, "Startup hold released on {}: {} is opaque", monitor->m_name, m_namespace);
+++        m_released.emplace_back(monitor);
+++        return false;
+++    }
+++
+++    return true;
+++}
+++
+++void CStartupHold::timeOut() {
+++    for (auto const& m : State::monitorState()->monitors()) {
+++        if (!holds(m))
+++            continue;
+++
+++        LOG(Log::DEBUG, "Startup hold timed out on {}", m->m_name);
+++        g_pHyprRenderer->damageMonitor(m);
+++        m->scheduleFrame();
+++    }
+++
+++    m_timeout.reset();
+++    m_released.clear();
+++}
+++
+++UP<CStartupHold>& Render::startupHold() {
+++    static UP<CStartupHold> hold = makeUnique<CStartupHold>();
+++    return hold;
+++}
++--- /dev/null
+++++ b/src/render/StartupHold.hpp
++@@ -0,0 +1,31 @@
+++#pragma once
+++
+++#include "../desktop/DesktopTypes.hpp"
+++#include "../helpers/memory/Memory.hpp"
+++
+++#include <string>
+++#include <vector>
+++
+++class CEventLoopTimer;
+++
+++namespace Render {
+++    // misc:startup_hold_layer: from the first frame on, a monitor that still shows a picture from before us,
+++    // e.g. a boot splash's that the backend adopted, presents nothing until that layer is mapped on it and
+++    // opaque. misc:startup_hold_timeout after the first frame, every monitor is released. A released
+++    // monitor never holds again.
+++    class CStartupHold {
+++      public:
+++        void start();
+++        bool holds(PHLMONITOR monitor);
+++
+++      private:
+++        void                       timeOut();
+++
+++        SP<CEventLoopTimer>        m_timeout;
+++        std::vector<PHLMONITORREF> m_released;
+++        size_t                     m_level = 0;
+++        std::string                m_namespace;
+++    };
+++
+++    UP<CStartupHold>& startupHold();
+++}
+diff --git a/installer/recipes/hyprland-m5/modeless-monitor-blur-refresh.patch b/installer/recipes/hyprland-m5/modeless-monitor-blur-refresh.patch
+new file mode 100644
+index 0000000..efcfa71
+--- /dev/null
++++ b/installer/recipes/hyprland-m5/modeless-monitor-blur-refresh.patch
+@@ -0,0 +1,26 @@
++Skip a monitor with no mode when refreshing blur framebuffers
++
++A blur refresh built the blur framebuffer of every monitor, including one
++still connecting or left without a mode, whose transformed size is 0x0.
++Allocating a 0x0 framebuffer trips the size assert in IFramebuffer::alloc
++and aborts Hyprland. It happens when a monitor connects late at startup, and
++when a monitor that dropped its link on wake reconnects and something, such
++as a Lua config call, runs a refresh before the monitor has its mode.
++
++Skip such a monitor. CMonitor::resources() rebuilds its resources once the
++size changes, so it gets a blur framebuffer as soon as it has a mode.
++
++Upstream: https://github.com/hyprwm/Hyprland/pull/16927 (1aa477bed3), merged
++after 0.57.2. Drop it once the packaged release carries the fix.
++
++--- a/src/config/supplementary/propRefresher/PropRefresher.cpp
+++++ b/src/config/supplementary/propRefresher/PropRefresher.cpp
++@@ -80,7 +80,7 @@ void CPropRefresher::refreshProp(const bool execdAsScheduled) {
++         g_pHyprRenderer->refreshBlurProvider();
++ 
++         for (auto const& m : State::monitorState()->monitors()) {
++-            if (!m)
+++            if (!m || m->m_transformedSize.x <= 0 || m->m_transformedSize.y <= 0)
++                 continue;
++ 
++             m->resources()->refreshBlurFB();
