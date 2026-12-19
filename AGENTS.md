@@ -275,14 +275,17 @@ macOS 27.2 stub) and upgraded via the signed `[omarchy-m5]` repo (`JOURNEY-M5.md
   retired `[asahi-alarm]` has been dropped by `omarchy-mac-drop-asahi-alarm`). Run
   `bash tools/j714s-upgrade-check.sh` before `omarchy update`; all five `hypr*` holds have been
   dropped after installing `hyprland-m5 0.57.2-6` (`JOURNEY-M5.md` M5.9).
-- **Status (`JOURNEY-M5.md` M5.6–M5.11):** `omarchy 4.6.0-2`, `omarchy-settings 4.6.0-3`,
+- **Status (`JOURNEY-M5.md` M5.6–M5.26):** `omarchy 4.6.1-1`, `omarchy-settings 4.6.1-1`,
   `omarchy-mac 0.2.13-4` (`aurora-touchid-rearm 20261128-1`), `omarchy-mac-boot 20261206-1`
   (OMS-68 `growfs` fix, `97-omarchy-mac-boot-ctxr.hook`), `hyprland-m5 0.57.2-6`, `hyprgraphics
   0.8.0-1`, and `omarchy-hyprland-titlebars 0.7.4-6` are installed and verified live; both
-  `apple-avd` VA-API H.264 decode (`454 fps`) and `apple-ave` H.264 encode (`102 fps`) work live;
-  sleep stays `s2idle` (`aurora-silicon/linux#3419`); `vulkan-aurora 20261208`'s non-fatal
-  `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning is the `DRM_ASAHI_BIND_CACHED` probe from its
-  port of open PR `aurora-silicon/mesa#1631` against pre-`75ba30cbbf` `v272-28`
+  `apple-avd` VA-API H.264 decode (`454 fps`) and `apple-ave` H.264 encode (`102–103 fps`) work
+  live; **Touch ID (`apple_sep` `T6050/J714s`, `xart_guard=1`, `aurora-sep`, `libfprint-aurora`,
+  `omarchy-apply-lock`) is enabled and verified end-to-end across enroll, lock-screen unlock,
+  reboot Catacomb restore (`aurora-sep status` `23/23 PASS`), and post-reboot match (`OMS-96`,
+  `M5.26`)**; sleep stays `s2idle` (`aurora-silicon/linux#3419`); `vulkan-aurora 20261208`'s
+  non-fatal `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning is the `DRM_ASAHI_BIND_CACHED` probe
+  from its port of open PR `aurora-silicon/mesa#1631` against pre-`75ba30cbbf` `v272-28`
   (`patches/mesa-hk-quiet-cached-bind-probe.patch`).
 
 ## Working rules

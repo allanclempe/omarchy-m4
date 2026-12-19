@@ -818,6 +818,30 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
   - `patches/omarchy-m5-j714s-camera-ispane.patch` (`betizzel/omarchy-m5` is not an official Omarchy channel).
   - `patches/linux-t6050-j714s-camera-ane-mlvnr.patch` (`aurora-silicon/linux` requires exact-head live hardware verification on `m5pro14`, awaiting approval to update Stage 2 `boot-ctxr.bin` and extract `ispane-j714s.afpp`).
 
+### M5.26 Enabled and verified Touch ID end-to-end on M5 Pro (J714s) (2026-12-11)
+
+- **Read-only preflight on `m5pro14` (`7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `aurora-sep 1.17.g8679514f4dff-3`, `libfprint-aurora 1.94.100-1`, `fprintd 1.94.5-2`, `omarchy 4.6.1-1`, `omarchy-mac 0.2.13-4`):**
+  - DT & manifests: `/proc/device-tree/soc/spi@505108000/fingerprint@0` (`apple,mesa-fingerprint`, `firmware-name: apple/mesacal-j714s.bin apple/msrk-j714s.bin`), `sep@502600000` (`iboot-manifest` `8,066 B`, `local-policy-manifest` `2,917 B`), `/chosen/apfs-preboot-uuid`, and `/dev/disk/by-partlabel/iBootSystemContainer` all present.
+  - ESP factory records (`/boot/efi/asahi/all_firmware.tar.gz`): `1 FSC2`, `1 MSRk`, `1 seal for chip 00006050`, `2 trustobject`.
+  - xART metadata audit (`apfs-xart-inspect.py`, read-only): single unsnapshotted, uncloned `.gl` extent (`snapshot_count=0`, `links=1`, `refcount=1`, `shift_blocks=0`, `12/12` live records CRC-valid, `0` malformed).
+  - Backed up `/dev/disk/by-partlabel/iBootSystemContainer` to root-only `/var/lib/aurora-rollback/iboot-system-container-2026-12-11.img.zst` (`8.3 MiB`, `0600`) with verified `sha256sum` match before opting in.
+- **Opt-in & first SEP bring-up (`OMS-96`):**
+  - Created `/etc/modprobe.d/aurora-sep-xart.conf` (comment-only override clearing `/usr/lib/modprobe.d/aurora-sep-xart.conf`'s `install apple_sep /bin/false` and legacy `xart_writes`/`provision_keybag` options, which `v272-28` removed in `aurora-silicon/linux#2591`; keeps `xart_guard` at `T6050`'s kernel default `1`).
+  - Ran `aurora-touchid-setup`: built `/usr/lib/firmware/apple/mesacal-j714s.bin` (`133,820 B`, `0600`) and `/usr/lib/firmware/apple/msrk-j714s.bin` (`14,241 B`, `0600`).
+  - Enabled `aurora-sep.service` (pulling in `aurora-sep-ready.service`) and rebooted `m5pro14`.
+  - First boot with SEP: `502600000.sep` (`T6050/J714s, K116s, J716c`, `warm`, `variant5`) attached in `617 ms`, ready in `1479 ms`, all `12/12` endpoints (`cntl sbio scrd sse hdcp xars sks xarm hibe pnon skdl stac`), trusted keys sealed & unsealed in `1 s`, HWRNG live (`32 B`), `xart_guard=1` protecting all 10 pre-existing macOS session records (`0` refusals), `apple-mesa spi0.0` bound (`8 MHz`, mode 2, IRQ 184 interrupt-driven capture), `/dev/sep-bio` present, `fprintd-list dev` showing `Apple secure enclave fingerprint sensor`.
+- **Enroll → Lock-screen unlock → Reboot → Restore → Match proof (all live on `m5pro14`):**
+  - **Enroll:** `fprintd-enroll -f right-index-finger dev` completed in `36 s` (`enroll-completed`; `user 1000 now has 1 enrolled identity in the enclave`, `catacomb state Some(7)`).
+  - **Pre-reboot match:** `fprintd-verify dev` returned `Verify result: verify-match (done)` in `0.98 s` (`SAVE_LOCKOUT` + `TemplatesUpdated` persisted in `561 ms`, `0` `xart_guard` refusals).
+  - **Lock screen:** `OMARCHY_INSTALL_USER=dev OMARCHY_PATH=/usr/share/omarchy omarchy-apply-lock` installed `/etc/pam.d/omarchy-lock-fingerprint`, `/usr/lib/systemd/system-sleep/fprintd-resume`, and `/etc/systemd/system/fprintd.service.d/10-stop-timeout.conf` (`omarchy-shell`'s lock screen gates Touch ID on `/etc/pam.d/omarchy-lock-fingerprint`); live lock-screen unlock with Touch ID succeeded.
+  - **Post-reboot Catacomb restore & match:** after a clean reboot (no re-enrollment):
+    - `aurora-sep status` returned **`PASS` (`23 pass, 0 warn, 0 fail`)**: `attach_ms=615`, `ready_ms=1444`, `restore=restored` (`Touch ID: restored 1 enrolled identity/identities; enrolment survived reboot`, `unlock preflight gate passed for user 1000`), `xart-guard-refusals=0`, `xarm-failures=0`, `log-errors=0`, `log-warnings=0`.
+    - `fprintd-verify dev` returned **`Verify result: verify-match (done)`** in `2.15 s` (`SAVE_LOCKOUT` + `TemplatesUpdated` persisted in `561 ms`, `0` `xart_guard` refusals, `aurora-sep status` still `23 pass, 0 warn, 0 fail`).
+    - `lab test --dry-run --unattended` Touch ID checks: **`sep.attach: PASS`**, **`touch-id.ready: PASS`**.
+- **Official upstream `omacom/omarchy-mac-pkgs#255` cross-check:**
+  - Running `omarchy-mac`'s `touchid-root-key` with `#255`'s `"00006050"` chip entry (`--chip 00006050 --record MSRk` and `--record FSC2` against `/boot/efi/asahi/all_firmware.tar.gz`) matched `/usr/lib/firmware/apple/msrk-j714s.bin` (`14,241 B`) and `/usr/lib/firmware/apple/mesacal-j714s.bin` (`133,820 B`) **byte-for-byte** (`--check` exit `0` on both).
+  - Note for `#255`: on `v272-28`+ (post-`aurora-silicon/linux#2591`), `xart_writes=1 provision_keybag=1` is ignored as unknown parameters; `#283` gates stale `apple_sep` modprobe options. Posted the second J714s hardware verification receipt on [omacom/omarchy-mac-pkgs#255](https://github.com/omacom/omarchy-mac-pkgs/pull/255#issuecomment-7608899455).
+
 ---
 
 ## 4. Open work for owning the M5 Pro build
