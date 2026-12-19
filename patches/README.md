@@ -29,6 +29,8 @@ Changes to other projects' repositories, kept here as plain `git diff` output so
 | `omarchy-pkgs-limine-uki-hook-targets.patch` | omacom/omarchy-pkgs | `07d329e520d98325fa05cd6eecc4c15ebd479c7b` (master, 2026-12-16, "Merge pull request #5849 from omacom/auto/track-branches-openai-codex-desktop") | Dynamically syncs the first-block `Path` triggers from `mkinitcpio-install.hook` (`usr/lib/systemd/systemd-udevd`, `usr/bin/mdadm`, `usr/bin/pdata_tools`, `usr/lib/libcryptsetup.so`, `usr/lib/libp11-kit.so`, `usr/lib/libpcsclite.so`, `usr/lib/modprobe.d/`) into `90-mkinitcpio-install.hook` on `aarch64` in `pkgbuilds/limine-mkinitcpio-hook/PKGBUILD` (keeping `boot/dtbs/*` and `usr/lib/systemd/boot/hwids/*`, keeping `modules.builtin` instead of `vmlinuz`, failing loudly on missing/duplicate targets, bumping `pkgrel` `2 -> 3`, and leaving `x86_64` unchanged), and updates `tests/limine-mkinitcpio-hook.sh` (10/10 passing in both fixture mode and with `LIMINE_ENTRY_TOOL_SRC` at tag `1.41.0`). Hardware-verified red/green on Limine-booted `apple,j314s` (`m1-pro`, `7.3.0-14-1-ARCH`) with a full `aarch64` `makepkg` build of `1.41.0-3` and a comment-only `modprobe.d` probe package. Fixes [omacom/omarchy-pkgs#2196](https://github.com/omacom/omarchy-pkgs/issues/2196); not yet sent upstream (OMS-102, JOURNEY 9.124) |
 | `omarchy-mac-pkgs-speakersafetyd-visense-check.patch` | omacom/omarchy-mac-pkgs | `15d39e346bbdcaee07451f2d30286c1899afb2e3` (main, 2026-12-16, "omarchy-mac: default M1 Pro MacBooks to s2idle so deep sleep can't reset them (#329)") | Updates `omarchy-mac/lib/speaker-safety-profile` so `speakersafetyd.service`'s `ExecCondition=` requires `$profiles/$maker/$model.conf` to be readable and define a valid non-negative integer `[Globals]/visense_pcm` (case-sensitive to match `speakersafetyd`'s `Ini::new_cs()` and `parse_int::<usize>`, stripping `#`/`;` full-line and inline comments, last-key-wins, handling `=`/`:`, optional whitespace, CRLF, and missing trailing newline), exiting `1` with one stderr line noting speakers remain locked by the kernel when unreadable or missing so M1 iMacs (`j456`/`j457`, [omacom/omarchy#22520](https://github.com/omacom/omarchy/issues/22520), `omarchy-mac-pkgs#86`) skip cleanly instead of crash-looping and auto-recover once upstream completes the profile; updates `50-omarchy-mac-profile.conf`, `omarchy-mac/README.md`, and `omarchy-mac/test/speaker-safety-test.sh` (real `j456`/`j457` fixtures, INI parser edge cases, unreadable-profile check, and section-aware live `/usr/share/speakersafetyd/apple/` corpus check). Passes `.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`, `omarchy-mac/test/all`, 5-Mac read-only live verification (`apple,j313`, `apple,j314s`, `apple,j604`, `apple,j700`, `apple,j616c`), and the 26-profile shipped corpus check (`24` pass, only `j456`/`j457` rejected); not yet sent upstream (OMS-103, JOURNEY 9.125) |
 | `omarchy-m5-hyprland-0.57.2-6.patch` | betizzel/omarchy-m5 | `65165e1075c856b89a97b761979b459b1263f75a` (main, 2026-12-06, "update-check: mount the image's /run 0755 like a booted system; keep the hook trace step running past errors") | Rebases `installer/recipes/hyprland-m5` onto `omacom/omarchy-pkgs` `hyprland 0.57.2-17` (`f77e2af5`, adding `hypr-monitor-added-zoom.patch`, `hypr-startup-hold.patch`, `hypr-startup-cursor.patch`, and `modeless-monitor-blur-refresh.patch`) while keeping all three M5 DCP patches (`0001` direct-scanout latch with stock `CMonitor` offsets, `0002` alpha-only scanout, `0003` degenerate EDID primaries guard), and bumps `pkgrel` to `6` for `hyprgraphics 0.8.0-1` (`libhyprgraphics.so=7-64`) and `omarchy-hyprland-titlebars 0.7.4-6` (unblocking [betizzel/omarchy-m5#43](https://github.com/betizzel/omarchy-m5/issues/43)). Built natively on `m5pro14` and live-verified with `greetd` greeter, `dev` desktop (`eDP-1 3024x1964@120`), `hyprbars` (`omarchy-hyprland-titlebars 0.7.4-6`), and zero `hypr*` `IgnorePkg` holds; not yet sent upstream (OMS-79, JOURNEY-M5 M5.9) |
+| `omarchy-m5-greetd-display-env.patch` | betizzel/omarchy-m5 | `65165e1075c856b89a97b761979b459b1263f75a` (main, 2026-12-06, "update-check: mount the image's /run 0755 like a booted system; keep the hook trace step running past errors") | Packages `60-aurora-m5-display.sh` (`etc/profile.d/60-aurora-m5-display.sh`, added to `backup=()`) in `installer/recipes/omarchy-aurora-firmware` (`pkgrel=6`) so `greetd`'s Hyprland login screen (`source_profile = true` by default) exports `/usr/lib/omarchy-aurora/aurora-m5-display-env` dynamically without touching `/etc/greetd/config.toml` and while preserving the `simpledrm` fallback; verified forward/reverse `git apply --check`, `shellcheck -s sh`, and `sh -n` (the earlier `for` loop was live-verified on `m5pro14` in M5.8; the hardened `while IFS= read -r` loop is statically checked); not yet sent upstream (OMS-80, JOURNEY-M5 M5.8, M5.10) |
+| `omarchy-mac-pkgs-m5-wait-for-display.patch` | omacom/omarchy-mac-pkgs | `a9934031fb0854be2f2081a9b18911760e3af7be` (main, 2026-12-06, "Wait only for the replayed input events before the passphrase prompt (#133)") | Extends `omarchy-mac/lib/wait-for-display` to wait for `/dev/dri/by-path/platform-display-subsystem-card` when `/proc/device-tree/display-subsystem` exists at the device-tree root (M5 / T6050 / J714s), alongside the existing `/proc/device-tree/soc/display-subsystem` → `platform-soc:display-subsystem-card` path, and adds regression tests in `omarchy-mac/test/display-test.sh`. Passes `.github/scripts/check-scope`, `.github/scripts/check-architecture-gates`, `omarchy-mac/test/display-test.sh`, and `omarchy-mac/test/native-display-test.sh`; not yet sent upstream (OMS-80, JOURNEY-M5 M5.8, M5.10) |
 
 ## omarchy-mac-boot-aurora.patch
 
@@ -423,3 +425,37 @@ makepkg -s
 ```
 
 To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 65165e1075c856b89a97b761979b459b1263f75a HEAD > patches/omarchy-m5-hyprland-0.57.2-6.patch`.
+
+## omarchy-m5-greetd-display-env.patch
+
+`omarchy-aurora-firmware` (`betizzel/omarchy-m5`) ships `/usr/lib/omarchy-aurora/aurora-m5-display-env` as a systemd user-environment-generator and an SDDM drop-in (`60-aurora-m5-display.conf`), but `omarchy 4.6.0-2` migrated login from SDDM to `greetd`, whose `greeter` user does not run systemd user-environment-generators. Because `/etc/greetd/config.toml` runs with `source_profile = true`, installing `60-aurora-m5-display.sh` into `/etc/profile.d/60-aurora-m5-display.sh` (`backup=()`) exports the two-card DCP environment dynamically for `greetd`'s Hyprland greeter and login shells (matching the systemd user-environment-generator's scope), survives `omarchy-system-login` rewrites of `/etc/greetd/config.toml`, and keeps the `simpledrm` fallback when DCP is absent.
+
+Apply and verify against `betizzel/omarchy-m5` (`main`):
+
+```
+git clone https://github.com/betizzel/omarchy-m5 && cd omarchy-m5
+git checkout 65165e1075c856b89a97b761979b459b1263f75a
+git apply /path/to/omarchy-m4/patches/omarchy-m5-greetd-display-env.patch
+shellcheck -s sh installer/recipes/omarchy-aurora-firmware/60-aurora-m5-display.sh
+cd installer/recipes/omarchy-aurora-firmware && makepkg --verifysource
+```
+
+To change it, apply it to a branch at the base commit, update the `sha256sums` entry in `PKGBUILD`, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 65165e1075c856b89a97b761979b459b1263f75a HEAD > patches/omarchy-m5-greetd-display-env.patch`.
+
+## omarchy-mac-pkgs-m5-wait-for-display.patch
+
+On M1–M4 Macs, the display subsystem lives at `/proc/device-tree/soc/display-subsystem` and udev creates `/dev/dri/by-path/platform-soc:display-subsystem-card`. On M5 (`T6050` / `J714s`), `display-subsystem` sits at the device-tree root (`/proc/device-tree/display-subsystem`) and its by-path symlink is `/dev/dri/by-path/platform-display-subsystem-card`, so `omarchy-mac/lib/wait-for-display` previously returned immediately before DCP came up. The patch adds an `elif [[ -e $proc/device-tree/display-subsystem ]]` branch to `omarchy-mac/lib/wait-for-display` waiting up to 10 s for `platform-display-subsystem-card` without changing M1–M4 behavior, and adds regression tests to `omarchy-mac/test/display-test.sh`.
+
+Apply and test against `omacom/omarchy-mac-pkgs` (`main`):
+
+```
+git clone https://github.com/omacom/omarchy-mac-pkgs && cd omarchy-mac-pkgs
+git checkout a9934031fb0854be2f2081a9b18911760e3af7be
+git apply /path/to/omarchy-m4/patches/omarchy-mac-pkgs-m5-wait-for-display.patch
+bash .github/scripts/check-scope
+bash .github/scripts/check-architecture-gates
+bash omarchy-mac/test/display-test.sh
+bash omarchy-mac/test/native-display-test.sh
+```
+
+To change it, apply it to a branch at the base commit, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff a9934031fb0854be2f2081a9b18911760e3af7be HEAD > patches/omarchy-mac-pkgs-m5-wait-for-display.patch`.
