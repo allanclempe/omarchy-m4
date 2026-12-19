@@ -7,7 +7,9 @@
 #
 # Each case fills a fresh 8 GiB file, reads it sequentially (bench-3's
 # fio-seq-read), runs bench-3's fio-rand-write-4k for 30 s, counts the
-# extents and reads it sequentially again. Cases:
+# extents and reads it sequentially again. The fio arguments are copied from
+# tools/lab-storage-bench.sh, whose test pins them to bench-3: change both
+# together. Cases:
 #   cow         the default: CoW, chattr +m as bench-3 sets it
 #   nocow       chattr +C (no data CoW, no checksums), as for VM images
 #   autodefrag  CoW with the root remounted autodefrag for this test only
