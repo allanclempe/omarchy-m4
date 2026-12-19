@@ -65,7 +65,7 @@ index 00000000..68403a9c
 +SOFTWARE.
 diff --git a/pkgbuilds/aurora-flatpak-gl/PKGBUILD b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 new file mode 100644
-index 00000000..81be2322
+index 00000000..97d1b1ef
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 @@ -0,0 +1,101 @@
@@ -74,7 +74,7 @@ index 00000000..81be2322
 +# Keep epoch, pkgver, and _commit in exact lockstep with
 +# pkgbuilds/mesa-aurora/PKGBUILD (enforced by tests/aurora-edge/metadata.py)
 +# while allowing independent host-only pkgrel rebuilds.
-+pkgver=27.0.0_devel.20261216.243640.bd50f401232
++pkgver=27.0.0_devel.20261218.243651.72990c0f68f
 +pkgrel=1
 +pkgdesc='Aurora Mesa Flatpak GL extension for Freedesktop 26.08 (aarch64)'
 +arch=('aarch64')
@@ -85,7 +85,7 @@ index 00000000..81be2322
 +options=('!strip' '!debug')
 +install=aurora-flatpak-gl.install
 +backup=('etc/profile.d/aurora-flatpak-gl.sh')
-+_commit=bd50f4012328f937e44be2ec4b7ce6de94690091
++_commit=72990c0f68f2adebd98cd7fbf2adb1342a69c92b
 +# Pin the Flathub aarch64 26.08 runtime, SDK, and LLVM 22 extension commits
 +# so builds are reproducible (libLLVM.so.22.1 is bundled from llvm22).
 +_flathub_platform_2608_commit=c7ee145b703a5972c86cc493e7d6a43a39408feeb5e12751e64e5ecd4a00fcd2
