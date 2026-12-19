@@ -9,6 +9,8 @@ aurora-silicon.
 
 Last updated: 2026-11-15.
 
+> For the **MacBook Pro 14" M5 Pro (`J714s`, `T6050`)**, see [`JOURNEY-M5.md`](JOURNEY-M5.md).
+
 ---
 
 ## 1. Starting point

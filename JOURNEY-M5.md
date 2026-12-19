@@ -1,0 +1,366 @@
+# Journey: Omarchy on the MacBook Pro 14" M5 Pro (J714s)
+
+Running log for bringing up, maintaining, and owning the Omarchy build on the **MacBook Pro 14-inch
+with M5 Pro** (board `J714s`, SoC `T6050`). This is the M5 Pro companion to [`JOURNEY.md`](JOURNEY.md),
+which stays the chronological log for the MacBook Pro 16" M4 Max (`J616c`, `T6041`).
+
+Add new findings as the next numbered section (`### M5.N Title (date)`). Record corrections in a
+later section rather than rewriting history. Keep private details out of this file (no Wi-Fi SSIDs,
+home IPs, device serial numbers, LUKS UUIDs, credentials, or private team discussion).
+
+---
+
+## 1. Baseline install and hardware inventory (2026-12-08)
+
+### M5.1 Ownership handover and initial system audit (2026-12-08)
+
+- **Machine:** MacBook Pro 14" M5 Pro (`J714s`, chip `T6050`, macOS 27.2 stub).
+  - **CPU:** 15 cores online (`0–14`), Apple M5 Pro (`10` cores up to `4380 MHz` + `5` cores up to
+    `4608 MHz`), arm64 features include `mte`, `sme`, `sme2`, `sme2p1`, `bf16`, `i8mm`.
+  - **Memory:** 24 GB unified memory (`21 GiB` visible to Linux, plus `21.9 GiB` zram swap).
+  - **Storage:** 1 TB NVMe (`nvme0n1`, `931.8G`):
+    - `nvme0n1p1` (550M, iSCPreboot / Apple)
+    - `nvme0n1p2` (798.3G, macOS APFS)
+    - `nvme0n1p3` (5.6G, macOS 27.2 stub)
+    - `nvme0n1p4` (500M, Omarchy FAT ESP, serial `4F4D-5801`, mounted at `/boot/efi`, `umask=0077`)
+    - `nvme0n1p5` (2G, ext4 `/boot`, `UUID=4f4d5801-424f-4f54-8000-000000000001`)
+    - `nvme0n1p6` (119.9G, LUKS2 `/dev/mapper/root`, btrfs subvolumes `@`, `@home`, `@log`, `@pkg`)
+    - `nvme0n1p7` (5G, Apple Recovery)
+- **Starting image:** `betizzel/omarchy-m5` candidate test image built `2026-11-28`, installed on
+  `2026-12-08`, configured for `[omarchy]` edge (`https://pkgs.omarchy.org/edge/$arch`).
+- **Key installed candidate packages (all 15 pinned in `/etc/pacman.conf` `IgnorePkg`):**
+
+  | Package | Installed version | `[omarchy]` edge version | Notes |
+  | --- | --- | --- | --- |
+  | `linux-aurora` | `7.3.0.aurora17.v272-23` | `7.3.0.aurora11-1` | M5 kernel (`t6050-j714s.dtb`, `7.3.0-17.v272-23-ARCH`) |
+  | `m1n1-aurora` | `1.6.1.aurora24.v272-4` | `1.6.1.aurora23-5` | Aura J714s Stage 2 (`m1n1.bin`) + Mach-O Stage 1 |
+  | `uboot-aurora` | `2026.07.aurora6.j714s3-1` | `2026.07.aurora12-1` | J714s normal-chain U-Boot with live ANS adoption |
+  | `omarchy-aurora-firmware` | `20261014.j714s16-4` | `20261014-8` | M5 boot guard, two-card display env, J714s audio/camera/sleep/Wi-Fi |
+  | `hyprland-m5` | `0.57.2-5` | none (`hyprland 0.57.2-16`) | Omarchy `0.57.2-7` + direct-scanout latch + alpha-only primary planes + EDID primaries guard |
+  | `aurora-sep` | `1.17.g8679514f4dff-1` | none | SEP loader & Touch ID integration |
+  | `libfprint-aurora` | `1.94.100-1` | none | Aurora `sep-bio` v4/v5 fingerprint driver |
+  | `aurora-speaker-upgrade` | `0.1-16` | none | Automatic migration gate to `speakerguardd-v2` |
+  | `speakerguardd-v2` | `1.0.0alpha.1-41.1` | none | In-graph speaker protection preview |
+  | `omarchy-brightness-auto` | `0.1.20261118-1` | none | ALS auto-brightness helper |
+  | `wluma` | `5.0.4-1` | none | Wayland ALS brightness daemon |
+  | `omarchy` | `4.5.0-3.7141` | `4.6.0-2` | Pinned in test image; `4.6.0-2` migrates SDDM → `greetd`/`sway` |
+  | `omarchy-settings` | `4.5.0-3.7141` | `4.6.0-3` | Pinned with `omarchy` |
+  | `omarchy-mac` | `0.2.3-2` | `0.2.13-4` | Predates `aurora-touchid-rearm` (`0.2.12-1`) |
+  | `omarchy-mac-boot` | `20261104-1` | `20261206-1` | Predates `aurora-scripts` and OMS-68 `growfs` fix |
+
+- **Other notable installed packages:** `mesa-aurora` and `vulkan-aurora`
+  `1:26.3.0_devel.20261122.232644.e705eca833f-1`, `aquamarine 0.16.0-1.2`,
+  `omarchy-hyprland-titlebars 0.4.0-6`, `limine 12.11.1-1`, `asahi-scripts 20261023-1`,
+  `aurora-audio 4.1.aurora3-3`, `alsa-ucm-conf-aurora 10.aurora3-1`, `speakerguardd 0.1.0.aurora3-1`,
+  `speakersafetyd 2.0.1-1`.
+- **Kernel command line flags specific to M5 bring-up:**
+  `macsmc.m5_pcio_budget=2 macsmc.m5_n1_budget=3 pd_ignore_unused clk_ignore_unused m5_pmgr_ro m5_pmgr_allow=ans,gpx,afr,gfx,apcie_gp,fab6_soc,apcie_sys_gp,apcie_phy_sw,aphy_gp_aus5_a,aphy_gp_aus5,fpwm0 nvme_apple.flush_interval=0 idle=nop arm64.nowfxt user4k=on`.
+
+### M5.2 Hardware subsystem status on baseline (2026-12-08)
+
+Read-only probes run directly on the live J714s (`7.3.0-17.v272-23-ARCH`):
+
+- **Display & GPU (two-card DCP + Zink/Vulkan):**
+  - DRM splits into two nodes: `/dev/dri/by-path/platform-2300000000.gpu-card` (`card1`,
+    `renderD128`) and `/dev/dri/by-path/platform-display-subsystem-card` (`card2`, `appledrm` DCP).
+  - Live Vulkan `libvulkan.so.1` probe with `ASAHI_M5_BRINGUP=1` reports:
+    `Apple M5 Pro (G17S B1) | Vulkan 1.4.363 | vendor=0x10005 device=0x6050`.
+  - Because `appledrm` takes linear buffers only on the two-card M5 DCP hand-off,
+    `/usr/lib/omarchy-aurora/aurora-m5-display-env` exports:
+    `AQ_DRM_DEVICES=/dev/dri/by-path/platform-display-subsystem-card`, `AQ_NO_MODIFIERS=1`,
+    `MESA_LOADER_DRIVER_OVERRIDE=zink`, `ASAHI_M5_BRINGUP=1`.
+  - The user Hyprland session receives these via
+    `/usr/lib/systemd/user-environment-generators/60-aurora-m5-display`, and SDDM receives them
+    via `/etc/sddm.conf.d/60-aurora-m5-display.conf` → `/usr/lib/omarchy-aurora/start-hyprland-m5`.
+- **Hardware video decode (`apple-avd`) — PASS:**
+  - `/usr/lib/dri/aurora_drv_video.so` → `v4l2_request_drv_video.so` is present.
+  - Live `LIBVA_DRIVER_NAME=aurora ffmpeg -hwaccel vaapi -hwaccel_device /dev/dri/renderD128`
+    decoded a 1280×720 H.264 clip via `/dev/video14 [avd]` (`/dev/media1`), `NV12` capture:
+    `30/30` frames in `0.02 s` (`46.5x` realtime, 0 errors).
+- **Hardware video encode (`apple-ave`) — GAP:**
+  - `/dev/video11` opens as `driver 'apple-ave' on card 'Apple AVE video encoder' in mplane mode`
+    and negotiates `output=NV12/nv12 capture=H264/none` (and `HEVC/none`), then fails both H.264
+    and HEVC at `VIDIOC_STREAMON failed on capture context` with `Operation not supported`
+    (`EOPNOTSUPP`, `0` frames encoded). Needs kernel/firmware investigation on `T6050` (analogous
+    to OMS-48 on `T6041`).
+- **Camera, JPEG, ProRes, and Neural Engine:**
+  - `apple_isp` (`/dev/video0`, `/dev/media0`) is loaded, and `aurora-j714s-camera-setfile`
+    extracted both `isp_2224_01XX.dat` and `isp_2226_02XX.dat` (`28,672 B` each) into
+    `/usr/lib/firmware/updates/apple/` from the macOS System volume (`apfs_ro`, read-only).
+  - `apple_jpeg` (`/dev/video12`, `/dev/video13`), `apple_prores` (`/dev/video10`), and Neural
+    Engine (`ane_t6021` + `ane_h16_{hwx,load,preload,program}`) modules are loaded. Live capture and
+    ANE inference benchmarks are pending.
+- **Audio:**
+  - ALSA exposes card 0 `AppleJ714HPAI` (`snd_soc_t8152_aop_audio`), card 1 `AppleJ714`
+    (`snd_soc_macaudio`, 6× `snd_soc_tas2764`, `snd_soc_cs42l84`), and cards 8–10 USB-C DisplayPort
+    audio (`apple_dcp`).
+  - `aurora-speaker-upgrade.service` is configured to auto-migrate to `speakerguardd-v2` at boot
+    once `AppleJ714` registers and the parity/self-check gate passes.
+- **Wireless, USB-C/Thunderbolt, SD, ALS:**
+  - Apple N1 wireless (`apple_centauri`, `apple_centauri_t6050`, `btcentauri_t6050`), with Wi-Fi
+    power save enabled (`wifi.powersave = 3` in `/etc/NetworkManager/conf.d/zz-j714s-wifi-powersave.conf`).
+  - `thunderbolt_apple`, `atc_t6050_dp`, `phy_apple_atc`, `dwc3_apple`, `sdhci_pci`/`sdhci_uhs2`,
+    and `aop_als` are loaded.
+- **Sleep:**
+  - Pinned to `s2idle` by `/usr/lib/tmpfiles.d/j714s-mem-sleep-s2idle.conf`. Deep sleep probes on
+    `v272-23`, but on the 15-core M5 Pro the PMP fails to come back after a deep wake and CPUs stay
+    capped around `1.3 GHz` until reboot (`aurora-silicon/linux#3419`).
+- **Touch ID & PAM re-arm:**
+  - `aurora-sep 1.17.g8679514f4dff-1` and `libfprint-aurora 1.94.100-1` are installed.
+  - Running `bash tools/touchid-rearm-check.sh` reports `FAIL (5 issues)`: `omarchy-mac 0.2.3-2`
+    predates `aurora-touchid-rearm` (`pam_aurora_touchid.so` absent; PAM stacks unwired).
+- **Root `systemd-growfs` on LUKS2 (OMS-68 overlap):**
+  - Running `bash tools/growfs-luks-check.sh --log /dev/null --skip-systemctl` confirms `/etc/fstab`
+    still carries `x-systemd.growfs` on the encrypted btrfs root and `omarchy-mac-boot 20261104-1`
+    ships unpatched `omarchy-mac-encrypt`, `factory-reset.sh`, and `omarchy-mac-snapshot-check`.
+
+---
+
+## 2. Boot chain, Stage 2 confinement, and update guards (2026-12-08)
+
+### M5.3 How the J714s boots and protects its boot chain (2026-12-08)
+
+```
+aura Stage 1 (padded Mach-O, enrolled in 1TR)
+  → aura Stage 2 (/boot/efi/m1n1/boot-ctxr.bin)
+    → U-Boot (uboot-aurora 2026.07.aurora6.j714s3-1, live ANS adoption)
+      → Limine (12.11.1-1)
+        → linux-aurora 7.3.0.aurora17.v272-23 (UKI)
+```
+
+- **Stage 2 confinement hook:** `/etc/pacman.d/hooks/96-omarchy-j714s-boot-ctxr.hook` runs
+  `/usr/local/lib/omarchy-j714s/update-boot-ctxr` after `95-m1n1-install.hook` (`update-m1n1`),
+  keeping `/boot/efi/m1n1/boot-ctxr.bin` in step with `/boot/efi/m1n1/boot.bin` (handling either
+  unified `ESP_STAGE2=1` `m1n1.bin` or split `m1n1-ctxr.bin`).
+- **ESP / `/boot` mount generator:** `/usr/lib/systemd/system-generators/aurora-boot-mounts-generator`
+  (from `omarchy-aurora-firmware`) reads `/proc/device-tree/chosen/asahi,efi-system-partition` and
+  writes early `boot-efi.mount` and `boot.mount` units for the booted install's ESP and the
+  immediately following `OMARCHY_BOOT` ext4 partition (same design goal as `tools/image/omarchy-esp-generator`
+  on J616c).
+- **M5 boot package guard:** `/usr/share/libalpm/hooks/00-omarchy-m5-boot-guard.hook` runs
+  `/usr/lib/omarchy-aurora/m5-boot-guard packages` `PreTransaction` (`AbortOnFail`). It rejects
+  removing or replacing `linux-aurora`, `m1n1-aurora`, `uboot-aurora`, or `omarchy-aurora-firmware`
+  with any version that does not match `[.](v272|up273|j714s)`. It also rescues `/etc/pacman.conf.bak`
+  to `/etc/pacman.conf.j714s-pinned` if `omarchy refresh pacman`, a channel switch, or
+  `omarchy reinstall` overwrites `/etc/pacman.conf`.
+
+---
+
+## 3. First `omarchy update` audit and upgrade tooling (2026-12-08)
+
+### M5.4 Why `omarchy update` fails on `hyprgraphics 0.8.0-1` and how to unblock it (2026-12-08)
+
+- **Observed failure (`2026-12-08 22:59:48`, `/var/log/pacman.log`):**
+  Keyring sync upgraded `archlinux-keyring` (`20260909-1 -> 20261204-1`) and `omarchy-keyring`
+  (`20251027-1 -> 20261203-1`), then `pacman -Syu` aborted before starting any transaction:
+  ```
+  error: failed to prepare transaction (could not satisfy dependencies)
+  :: installing hyprgraphics (0.8.0-1) breaks dependency 'libhyprgraphics.so=6-64' required by hyprland-m5
+  ```
+- **Root cause:** `hyprland-m5 0.57.2-5` is pinned in `IgnorePkg` and linked against
+  `libhyprgraphics.so=6-64` (`hyprgraphics 0.7.0-1`). Arch Linux ARM `extra` bumped `hyprgraphics`
+  to `0.8.0-1` (`libhyprgraphics.so=7-64`) along with `hyprtoolkit 0.8.0-1` (`libhyprtoolkit.so=8-64`),
+  `hyprland-guiutils 0.2.2-8`, and `xdg-desktop-portal-hyprland 1.5.0-3`. In addition,
+  `omarchy/omarchy-hyprland-titlebars` bumped `0.4.0-6 -> 0.7.4-5` against `omarchy/hyprland 0.57.2-16`
+  (C++ plugin ABI risk against `hyprland-m5 0.57.2-5`, which is based on `0.57.2-7`).
+- **Simulation check:** Adding those 5 Hyprland-ABI companion packages to `IgnorePkg`
+  (`hyprgraphics hyprtoolkit hyprland-guiutils xdg-desktop-portal-hyprland omarchy-hyprland-titlebars`)
+  on a temporary copy of `/etc/pacman.conf` makes `pacman --config <tmp> -Sup` resolve cleanly
+  (`exit 0`, `109` pending packages, including `mesa-aurora`/`vulkan-aurora` `20261207`,
+  `aquamarine 0.16.0-1.5`, `aurora-scripts 20261023-8`, `aurora-audio 4.1.aurora4-1`,
+  `speakersafetyd 3.0.0-1`, `speakerguardd 0.1.12.aurora1-1`, `qemu-user-static 1:11.1.3-2`,
+  `limine 12.11.3-1`, `chromium 158.0.8127.107-3`).
+- **`avd-fw` advisory:** `avd-fw 0.2.aurora4-1` is in that pending set while
+  `omarchy-aurora-firmware 20261014.j714s16-4` owns `/usr/lib/firmware/apple/avd-fw-v5-t2.bin`. If
+  `avd-fw 0.2.aurora4-1` also ships `avd-fw-v5-t2.bin`, pacman will report a file conflict; holding
+  `avd-fw` in `IgnorePkg` avoids it until `omarchy-aurora-firmware` drops the file.
+- **Why `omarchy 4.6.0-2` needs care before unholding:**
+  `omarchy 4.6.0-2` migrates from SDDM to `greetd` + `sway` (`wlroots0.20`). On this J714s image,
+  only SDDM (`/etc/sddm.conf.d/60-aurora-m5-display.conf` → `start-hyprland-m5`) and the user's
+  `uwsm` session (`60-aurora-m5-display`) carry the M5 two-card DCP display environment. There is
+  no `greetd` / `wlroots` wrapper in `/etc/greetd` yet, so unholding `omarchy` without verifying or
+  wrapping `greetd` risks a black greeter screen after logout (autologin `initial_session` enters
+  the user session, which does run `60-aurora-m5-display`, while the greeter itself does not).
+- **Read-only checker added to this repo:**
+  - [`tools/j714s-upgrade-check.sh`](tools/j714s-upgrade-check.sh) audits the M5 boot guard,
+    `boot-ctxr` hook, installed M5 boot package tags, `IgnorePkg` coverage, `hyprland-m5` SONAME
+    compatibility (`libhyprgraphics.so` / `libaquamarine.so`) and plugin ABI holds, `omarchy` core
+    hold state and `greetd` M5 display readiness, `pacman -Sup` dry-run resolution, and
+    `omarchy-aurora-firmware` file-overlap checks (`avd-fw`, `alsa-ucm-conf-aurora`/`aurora-audio`);
+    `--print-fix` prints exact remediation commands with backup and undo path.
+  - Offline test suite [`tools/tests/j714s-upgrade-check-test.sh`](tools/tests/j714s-upgrade-check-test.sh):
+    `37 passed, 0 failed`.
+
+### M5.5 First `omarchy update` passes end-to-end with `omarchy-aurora-firmware` overlap holds (2026-12-09)
+
+- **First commit attempt stopped on 3 upstreamed files already owned by `omarchy-aurora-firmware 20261014.j714s16-4`:**
+  - `alsa-ucm-conf-aurora 10.aurora4-1`: `/usr/share/alsa/ucm2/conf.d/macaudio/MacBook Pro J714.conf`
+    and `/usr/share/alsa/ucm2/conf.d/t8140-aop-audio/MacBook Pro J714 AOP Audio.conf`
+  - `avd-fw 0.2.aurora4-1`: `/usr/lib/firmware/apple/avd-fw-v5-t2.bin`
+  - Because `aurora-audio 4.1.aurora4-1` depends on `alsa-ucm-conf-aurora>=10.aurora4`, holding
+    `alsa-ucm-conf-aurora` requires holding `aurora-audio` too. Scanning all cached pending
+    packages in `/var/cache/pacman/pkg/` confirmed zero other overlaps with
+    `omarchy-aurora-firmware`.
+  - Upstream `[omarchy]` edge also offered replacing `m1n1-aurora 1.6.1.aurora24.v272-4` with
+    `aura 1.0.0b18.r20261203-2`, which `IgnorePkg` cleanly ignored.
+- **Second run with the 3 additional holds (`alsa-ucm-conf-aurora aurora-audio avd-fw`):**
+  `omarchy update` completed cleanly through all 24 post-transaction hooks, shell restart, mise,
+  AUR, and `omarchy-update-boot`:
+  `Apple Silicon boot check: running linux-aurora 7.3.0-17.v272-23-ARCH; installed boot files match`.
+- **Follow-up in tooling:** upgraded `tools/j714s-upgrade-check.sh` to flag both `avd-fw` and
+  `alsa-ucm-conf-aurora`/`aurora-audio` file overlaps as `firmware_file_overlap: FAIL` (and emit
+  them in `--print-fix`) instead of only warning on `avd-fw`. Once a newer `omarchy-aurora-firmware`
+  drops those 3 upstreamed files, all 3 holds can be removed.
+
+### M5.6 Enabled signed `[omarchy-m5]` repo: kernel `v272-28`, Aura `aurora25` (SLC + GPU OPPs), `j714s16-5`, and `apple-ave` H.264 encode works (2026-12-09)
+
+- **Enabled `[omarchy-m5]`** via `betizzel/omarchy-m5`'s `tools/update-source/enable`
+  (`/etc/pacman.d/omarchy-m5.conf`, signed with `E86FAF980FDC450871B7EA99FCA533429F69AE22`,
+  included above `[omarchy]` in `/etc/pacman.conf`, with a `pre-refresh-pacman.d/omarchy-m5` hook).
+- **Dropped the 3 temporary firmware-overlap holds** (`alsa-ucm-conf-aurora`, `aurora-audio`,
+  `avd-fw`) and ran `omarchy update` + reboot. Booted cleanly into:
+  - `linux-aurora 7.3.0.aurora17.v272-28` (`7.3.0-17.v272-28-ARCH`)
+  - `m1n1-aurora 1.6.1.aurora25.v272-1` (System Level Cache enabled via Aura `#549`; GPU operating
+    points populated from ADT via Aura `#534`)
+  - `omarchy-aurora-firmware 20261014.j714s16-5` (drops the 3 upstreamed files)
+  - `aurora-sep 1.17.g8679514f4dff-3`
+  - `alsa-ucm-conf-aurora 10.aurora4-1`, `aurora-audio 4.1.aurora4-1`, `avd-fw 0.2.aurora4-1`
+  - `mesa-aurora` / `vulkan-aurora 1:26.3.0_devel.20261208.236031.78d870ebcc3-1` (kept newer than
+    `[omarchy-m5]`'s `20261127.a6853addcd0-1`; still emits non-fatal
+    `DRM_IOCTL_ASAHI_VM_BIND failed: Invalid argument (vm=1, ops=1): {addr=0x5bfffcc000 range=0x4000 offset=0 handle=5 flags=0x22}`
+    on Vulkan init while enumerating `Apple M5 Pro (G17S B1) | 1.4.363`)
+- **Hardware H.264 encode (`apple-ave`, `/dev/video11`) now PASSES on `v272-28`:**
+  `ffmpeg -f lavfi -i testsrc2=size=1920x1080:rate=30 -t 1 -pix_fmt nv12 -c:v h264_v4l2m2m -f null -`
+  encoded `30/30` frames (`116 KiB`) in `0.15 s` (`6.44x` realtime, 0 errors) — resolving the
+  `VIDIOC_STREAMON` `EOPNOTSUPP` gap seen on `v272-23` in `M5.2`.
+- **Installed Omarchy Mac Lab (`lab v0.2.16` and `omarchy-m-test 0.2.16`)** under `~/.local/bin`
+  for the baseline hardware test run.
+- **Updated [`tools/j714s-upgrade-check.sh`](tools/j714s-upgrade-check.sh)** (and
+  `tools/tests/j714s-upgrade-check-test.sh`, `43 passed, 0 failed`) to recognize `[omarchy-m5]`
+  included above `[omarchy]` in `/etc/pacman.conf` and verify repo-served packages are not shadowed
+  by `[omarchy]`.
+
+### M5.7 First `lab test` baseline scorecard on `v272-28` + `Aura aurora25` (2026-12-09)
+
+Run at the desktop seat: `lab test --dry-run --skip network,power,sleep` (`lab 0.2.16`, catalogue
+v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-aurora` /
+`vulkan-aurora 1:26.3.0_devel.20261208.236031.78d870ebcc3-1`, `omarchy-aurora-firmware
+20261014.j714s16-5`).
+
+- **Scorecard:** **46 pass, 11 fail, 32 skip** (89 checks total; 0 failed systemd units, 0 firmware
+  load failures, 0 driver probe errors).
+- **Headline benchmarks (with SLC on via `Aura aurora25`):**
+  - `benchmark.vulkan` (`vkmark`): **15,353** (`vertex` 16,710 fps, `texture` 18,210 fps, `desktop` 17,212 fps, `cube` 16,829 fps)
+  - `benchmark.opengl` (`glmark2`, Zink over Vulkan): **4,989** (up from ~3,003 before SLC / Mesa `78d870ebcc`)
+  - `benchmark.storage` (`fio`, LUKS2 + btrfs): **11,303 MB/s** seq read, **7,615 MB/s** seq write, **270,474 IOPS** 4K QD32 (`APPLE SSD AP1024Z`)
+  - `benchmark.h264-decode` (VA-API `apple-avd`): **454 fps** (`video.h264-on-screen` PASS, zero-copy `gpu-next`/`waylandvk`, all 6 colour bars exact)
+  - `benchmark.hevc-decode` (VA-API `apple-avd`): **432 fps** (`video.hevc-on-screen` PASS, all 6 colour bars exact)
+  - `benchmark.h264-encode` (`apple-ave` V4L2 M2M): **102 fps** (150 frames 1080p in `1.47 s`)
+  - `graphics.vulkan-spec`: Vulkan `1.4.363`, 53/53 mandatory features; `graphics.gl-spec`: OpenGL 4.6 core/compat + ES 3.2, 0 under minimum.
+  - `display`: `eDP-1 3024x1964@120`, backlight `apple-panel-bl`, notch bar clear, cursor clean; `thermal`: 277 channels (hottest `51.4 °C`), 2 fans (`2317` / `2502 rpm`); `sensors`: lid-angle `112.0°`, ALS `52.2 lux` (`5496.7 K`); `cpu`: 3 clusters (`0–4` & `5–9` `300–4380 MHz`, `10–14` `300–4608 MHz`); `camera.frames`: `30/30` 1080p `nv12` frames from `apple-isp`; `audio.microphone-signal`: `omarchy_asahi_mic` peak `228`, rms `55.7`.
+- **The 11 failures sorted into test-tool gaps vs real hardware/software gaps:**
+  - **Test-tool (`lab 0.2.16`) false negatives (6 of 11):**
+    - `gpu.opengl`: reports `no Apple GPU renderer` because `lab` does not match `zink Vulkan 1.4(Apple M5 Pro (G17S B1) (AURORA_BOREALIS))` even though hardware GL 4.6 passes (`glmark2 = 4,989`).
+    - `audio.speaker-dsp`, `audio.speaker-protection`, `audio.speaker-amps-unlocked` (plus `audio.speaker-tone` skipped): speakers migrated to **`speakerguardd-v2`** (`sgv2.voicing.j714`, which `audio.default-sink` passed), so legacy `speakersafetyd`/`speakerguardd` v1 are inactive by design and `lab` does not recognize `speakerguardd-v2` yet.
+    - `ane.enabled`: `ane_t6021` bound `508000000.neural-processor`, initialized `[drm] Initialized ane 3.2.0`, created `/dev/accel/accel0`, and `engines.ane` passed; `ane.enabled` flagged it because H17 ANE loads firmware lazily on first request.
+    - `display.notch-strip`: flags `appledrm` exposing the notch strip (`3024x1964`), though `display.notch-bar` passed visually.
+  - **Real hardware / feature gaps (5 of 11):**
+    - `camera.image` (human: `no`): live `mpv /dev/video0` picture failed visual quality/orientation check despite `isp_2224_01XX.dat`/`isp_2226_02XX.dat` extraction and `30/30` frames captured.
+    - `input.auto-keyboard-light` & `input.keyboard-light-follows-room`: `omarchy-brightness-keyboard-auto` is not shipped yet (same gap as J616c OMS-66).
+    - `hardware.drivers`: 13 unclaimed DT nodes (`apple,atc-handoff`, `apple,mesa-fingerprint` [Touch ID not opted in yet], `apple,t6050-cluster-pwrgate`, `cache` ×9, `pci106b,1902`).
+    - `sensors.motion`: no accelerometer among the 4 IIO devices.
+- **Note from `packages.repositories`:** warned `[asahi-alarm]` is still in `/etc/pacman.conf` (retired repository; same cleanup as J616c OMS-67).
+
+### M5.8 Unheld `omarchy 4.6.0-2` (`greetd`), `omarchy-mac`, and `omarchy-mac-boot` on two-card DCP (2026-12-09)
+
+- **Audit of `omarchy 4.6.0-2` / `omarchy-settings 4.6.0-3` / `greetd 0.10.3-2.1` against J714s:**
+  - `omarchy-system-login` writes `/etc/greetd/config.toml` with `[default_session]` running
+    `/usr/share/omarchy/default/splash/greeter <user>` (`Hyprland --config
+    /usr/share/omarchy/default/splash/greeter.lua` as user `greeter`) and `[initial_session]`
+    running `/usr/share/omarchy/default/splash/login-session` (`uwsm`). `sway` is only used by
+    `omarchy-splash` on busybox initramfs; Apple Silicon keeps systemd + Plymouth
+    (`00-omarchy-hooks.conf`).
+  - `hyprland-m5 0.57.2-5` carries every Lua API used by `greeter.lua` and `omarchy-settings
+    4.6.0-3` (`hl.get_config`, `hl.on("hyprland.start", ...)`, `hl.exec_cmd`, `hl.dsp.exit()`,
+    `hyprctl eval`, `misc:disable_watchdog_warning`, `cursor:invisible`), and newer options
+    (`startup_hold_layer`, `hide_at_startup`, `bell_sound`) are guarded with `hl.get_config(...) ~= nil`.
+  - **Two M5 gaps closed before upgrading:**
+    1. `greetd` does not run systemd user-environment-generators for user `greeter`, and
+       `omarchy-system-login` overwrites `/etc/greetd/config.toml` wholesale. With its default
+       `source_profile = true`, `greetd` runs commands via `/bin/sh -c "[ -f /etc/profile ] && .
+       /etc/profile; ...; exec <cmd>"`. Installed `/etc/profile.d/60-aurora-m5-display.sh`
+       ([`tools/image/60-aurora-m5-display.sh`](tools/image/60-aurora-m5-display.sh)) to export
+       `/usr/lib/omarchy-aurora/aurora-m5-display-env` dynamically, giving `greeter` the two-card
+       DCP environment while keeping the `simpledrm` fallback and surviving `omarchy-system-login`
+       rewrites (`greeter` is in `video` + `seat0`; `/dev/dri/renderD128` is `0666`).
+    2. `omarchy-mac`'s `wait-for-display` checks `/proc/device-tree/soc/display-subsystem` →
+       `platform-soc:display-subsystem-card`, while J714s exposes
+       `/proc/device-tree/display-subsystem` → `platform-display-subsystem-card`. Installed
+       `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf`
+       ([`tools/image/20-aurora-m5-wait-for-display.conf`](tools/image/20-aurora-m5-wait-for-display.conf))
+       to wait up to 10 s for `platform-display-subsystem-card` before starting `greetd`.
+- **Upgrade & migration (managed via `omarchy-mac-lab` MCP on `m5pro14`):**
+  - Removed `omarchy`, `omarchy-settings`, `omarchy-mac`, and `omarchy-mac-boot` from `IgnorePkg`
+    (keeping `uboot-aurora`, the 5 `hypr*` ABI holds, and the remaining M5 runtime holds) and
+    upgraded all 11 packages with zero file conflicts:
+    `omarchy 4.6.0-2`, `omarchy-settings 4.6.0-3`, `omarchy-mac 0.2.13-4`,
+    `omarchy-mac-boot 20261206-1`, `aurora-touchid-rearm 20261128-1`, `greetd 0.10.3-2.1`,
+    `greetd-agreety 0.10.3-2.1`, `wlroots0.20 0.20.2-1.3`, `sway 1:1.12-4`, `libliftoff 0.5.0-1`,
+    and `omarchy-themes-backgrounds 2026.12.01-1`.
+  - `97-omarchy-mac-boot-ctxr.hook` rebuilt `/boot/efi/m1n1/boot-ctxr.bin` byte-for-byte identical
+    to the backup (`10,427,638` bytes); `99-lab-only-autounlock.conf` remained in every rebuilt UKI;
+    `omarchy-apple-silicon-boot-check --boot-chain` passed cleanly.
+  - `omarchy-mac-drop-asahi-alarm.service` removed the retired `[asahi-alarm]` repo,
+    `asahi-alarm-keyring`, and its signing key while keeping `Include = /etc/pacman.d/omarchy-m5.conf`
+    above `[omarchy]`.
+  - Switched display manager with `omarchy-system-login --from-sddm`, enabled `greetd.service`,
+    disabled `sddm.service`, and generated `/var/lib/omarchy/login/{colors,shutdown.png}` via
+    `omarchy-theme-set-splash`.
+- **Live reboot & greeter verification:**
+  - **Autologin desktop (`[initial_session]`):** rebooted cleanly (`0` failed systemd units,
+    `greetd.service` active, `sddm.service` inactive, `speakerguardd-v2.service` active), `Hyprland`
+    running as `dev` on `eDP-1 3024x1964@120` (`scale: 2`, `backend: drm`, `hardwareCursorsInUse:
+    true`) with all 4 M5 display env vars.
+  - **Login screen (`[default_session]`):** restarting `greetd.service` with `/run/greetd.run`
+    present launched `greeter`'s `Hyprland --config /usr/share/omarchy/default/splash/greeter.lua`
+    with `AQ_DRM_DEVICES`, `AQ_NO_MODIFIERS=1`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, and
+    `ASAHI_M5_BRINGUP=1` from `/etc/profile.d/60-aurora-m5-display.sh`, drove `eDP-1
+    3024x1964@120` via `drm`, and mounted `quickshell`'s `omarchy-splash` (`greeter.qml`) full-screen
+    overlay (`1512x982`, `a: 1`). Removing `/run/greetd.run` and restarting `greetd.service`
+    restored `dev`'s autologin Hyprland + Quickshell session cleanly.
+  - **Touch ID re-arm & OMS-68 `growfs` check:** `aurora-touchid-rearm 20261128-1`
+    (`/usr/lib/security/pam_aurora_touchid.so`) and `/usr/lib/omarchy-mac/touchid-pam` (exits `0`,
+    idle until Touch ID is opted in) are installed; `omarchy-mac-boot 20261206-1` carries the OMS-68
+    `x-systemd.growfs` fixes in `factory-reset.sh` and `omarchy-mac-snapshot-check` (this
+    pre-existing install's `/etc/fstab` still carries `x-systemd.growfs`, which logs the expected
+    non-fatal `crypt_resize() ... Operation not permitted` message in `systemd-growfs-root.service`).
+- **Updated [`tools/j714s-upgrade-check.sh`](tools/j714s-upgrade-check.sh)** (and
+  `tools/tests/j714s-upgrade-check-test.sh`, `47 passed, 0 failed`) to recognize
+  `/etc/profile.d/*.sh` exporting `aurora-m5-display-env` / `AQ_DRM_DEVICES` for `greetd` (unless
+  `/etc/greetd/config.toml` sets `source_profile = false`).
+
+---
+
+## 4. Open work for owning the M5 Pro build
+
+1. **Completed (`2026-12-09`):** enabled `[omarchy-m5]`, upgraded to `linux-aurora v272-28`,
+   `m1n1-aurora aurora25` (SLC + GPU OPPs), `omarchy-aurora-firmware j714s16-5`, dropped the 3
+   firmware-overlap holds, verified `apple-ave` H.264 encode works live, completed the first
+   `lab test` desktop baseline (`46 pass, 11 fail, 32 skip`), and unheld `omarchy 4.6.0-2`
+   (`greetd`), `omarchy-settings 4.6.0-3`, `omarchy-mac 0.2.13-4` (`aurora-touchid-rearm`,
+   `[asahi-alarm]` retired), and `omarchy-mac-boot 20261206-1` (OMS-68 `growfs` fix) with verified
+   two-card DCP `greeter` and autologin sessions (`M5.6`–`M5.8`).
+2. **Resolve `hyprland-m5` vs `hyprgraphics 0.8.0-1` (`betizzel/omarchy-m5#43`):** rebuild
+   `hyprland-m5` against `libhyprgraphics.so=7-64` (upstream `omacom/omarchy-pkgs` `hyprland 0.57.2-17`
+   still lacks the 3 M5 DCP patches) so all 5 `hypr*` holds can be removed.
+3. **Upstream the two M5 `greetd` drop-ins:** propose `60-aurora-m5-display.sh` for
+   `betizzel/omarchy-m5`'s `omarchy-aurora-firmware` and `/proc/device-tree/display-subsystem` /
+   `platform-display-subsystem-card` support in `omacom/omarchy-mac-pkgs`'s `wait-for-display`.
+4. **Check the `vulkan-aurora 20261208` `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning** against
+   `v272-28` (and whether `v272-29` / `mesa-aurora` resolves it or affects Vulkan benchmarks).
+5. **Investigate the real hardware/feature gaps from `M5.7`:** `camera.image` visual failure on
+   `/dev/video0`, `omarchy-brightness-keyboard-auto`, and optional Touch ID opt-in + PAM re-arm
+   verification (`tools/touchid-rearm-check.sh`).
+6. **Bring the J714s image derivation / packaging recipes into this repo** (matching
+   `tools/derive-j616c-image` and `patches/` so a clean reinstall reproduces the M5 Pro with zero
+   hand steps).
