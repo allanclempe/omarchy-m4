@@ -127,10 +127,10 @@ row below. A task whose fix lives only on the Mac isn't done.
   `VM_TMR_FIQ_ENA_EL2` writes on every core (refuses to stay loaded) and a tracefs script for a
   hanging 2-vCPU guest. Both run at the Mac with sudo.
 - `.agents/skills/sync-upstream-prs/` (linked from `.claude/skills/sync-upstream-prs`) is the
-  repo skill for auditing Allan's Omarchy/Aurora upstream PRs, handling CI/review feedback,
-  keeping PRs mergeable, syncing matching `patches/*.patch` files, and mirroring merged/closed
-  upstream PRs in this repo; its offline tests are in `tools/tests/sync-upstream-prs-test.sh`
-  (OMS-76).
+  repo skill for auditing Allan's Omarchy/Aurora upstream PRs, debating review suggestions and fix
+  paths with a cross-provider peer (Claude Opus / Gemini Neon) before pushing or replying, keeping
+  PRs mergeable, syncing matching `patches/*.patch` files, and mirroring merged/closed upstream
+  PRs in this repo; its offline tests are in `tools/tests/sync-upstream-prs-test.sh` (OMS-76).
 - After a reinstall, Allan's own setup of the Mac (remote access, git, the development tools) comes
   from a script kept on dev-machine-01 at
   `~/.local/share/omarchy-mac-setup/`, outside git: it carries credentials, so it is never
