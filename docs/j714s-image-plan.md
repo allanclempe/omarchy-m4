@@ -44,6 +44,7 @@ with zero hand steps (`JOURNEY-M5.md`).
 | Mac integration | `omarchy-mac 0.2.13-4`, `omarchy-mac-boot 20261206-1`, `aurora-touchid-rearm 20261128-1` | Unheld (`[omarchy]`); `97-omarchy-mac-boot-ctxr.hook`, OMS-68 `growfs` fix, `mpv` `gpu-api=opengl` |
 | Graphics | `mesa-aurora` / `vulkan-aurora 1:26.3.0_devel.20261208.236031.78d870ebcc3-1` | `[omarchy]` (`Apple M5 Pro (G17S B1)`, Vulkan 1.4.363, Zink GL 4.6) |
 | Audio | `speakerguardd-v2`, `aurora-speaker-upgrade`, `alsa-ucm-conf-aurora 10.aurora4-1`, `aurora-audio 4.1.aurora4-1` | In-graph speaker protection (`sgv2.voicing.j714`) |
+| USB-C dock Ethernet firmware (recommended) | `core/linux-firmware-realtek` | Ships `rtl_nic/rtl8153b-2.fw` for Realtek RTL8153B (`r8152`, `0bda:8153`) Ethernet inside USB-C docks such as the Dell WD19 (matching J616c `OMS-7`; not yet preinstalled on `m5pro14`, `JOURNEY-M5 M5.24`) |
 
 ## 3. Repo Overlay Applied by `tools/derive-j714s-image`
 
@@ -85,6 +86,8 @@ forward/reverse `git apply --check`:
 ```bash
 bash tools/tests/derive-j714s-image-test.sh
 bash tools/tests/j714s-upgrade-check-test.sh
+bash tools/tests/j714s-usbc-dock-check-test.sh
 bash tools/j714s-upgrade-check.sh --require-greetd-ready
+bash tools/j714s-usbc-dock-check.sh
 omarchy-apple-silicon-boot-check --boot-chain
 ```
