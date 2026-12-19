@@ -434,6 +434,47 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
     `T6050` will also accept `DRM_ASAHI_BIND_CACHED` and expose the pure `DEVICE_LOCAL` cached
     memory type for GPU-populated weights.
 
+### M5.12 Audited `camera.image`, Touch ID eligibility, and `lab test` M5 false negatives (2026-12-10)
+
+- **Camera (`/dev/video0`, `apple-isp 580000000.isp`):**
+  - `apple-isp` loads `apple/isp_2224_01XX.dat` (`sensor 0x958, 13 configs, platform 0x74`), and
+    `/usr/lib/firmware/updates/apple/isp_{2224_01XX,2226_02XX}.dat` match `/usr/lib/firmware/apple/`
+    byte-for-byte (`28,672 B` each).
+  - Live `ffmpeg` capture (`1920x1080 NV12 @ 30 fps`, `10` frames) streams real converging
+    auto-exposure frames (`frame[0]` Y mean `16.4` → `frame[4]` `26.6` → `frame[9]` `34.4`, Y range
+    `0..98`, U `124..138`, V `123..143` in a dark room) — confirming the ISP capture pipeline is
+    not blank or stuck.
+  - Note: `M5.7` ran `mpv /dev/video0` *before* `M5.8` upgraded `omarchy-mac 0.2.3-2 -> 0.2.13-4`,
+    whose `92-omarchy-mac-mpv-default.hook` updated `/etc/mpv/mpv.conf` to `vo=gpu-next` +
+    `gpu-api=opengl` (avoiding green NV12 Vulkan imports). Re-checking `camera.image` visually at
+    the desktop seat on `omarchy-mac 0.2.13-4` is the remaining human step.
+- **Touch ID & `aurora-touchid-rearm`:**
+  - `/run/omarchy-mac/touchid` reports **`unsupported:board`** because `/usr/lib/omarchy-mac/touchid-eligibility`
+    (`omarchy-mac 0.2.13-4`) only admits M2/M3/M4 (`t8112`, `t6020`, `t6021`, `t8140`, `t8122`
+    `j613`/`j615`, `t6040/j616s`, `t6041/j616c`) and does not yet include `apple,t6050` /
+    `apple,j714s`.
+  - `aurora-touchid-rearm 20261128-1` (`/usr/lib/security/pam_aurora_touchid.so`) and
+    `/usr/lib/omarchy-mac/touchid-pam` (exits `0`) are installed and stay cleanly idle until
+    `j714s` is admitted and the owner opts in.
+- **`lab test` (`omacom/omarchy-maclab`) M5 false negatives fixed (`patches/omarchy-m-test-m5-gpu-opengl-ane.patch`):**
+  - `gpu.opengl` (`cli/omarchy_m_test/hardware.py`): failed on `zink Vulkan 1.4(Apple M5 Pro (G17S B1)
+    (AURORA_BOREALIS))` because it only checked `r.startswith("Apple")`. Patch matches anchored
+    `re.match(r"^zink (?:Vulkan \d+\.\d+)?\(Apple ", r)` while keeping software Vulkan (`zink Vulkan
+    1.4(llvmpipe ...)`) and `llvmpipe`/`softpipe` failing.
+  - `ane.enabled` (`cli/omarchy_m_test/compute.py`): failed even though `ane_t6021` is loaded,
+    `/dev/accel/accel0` exists, and `508000000.neural-processor` (`apple,t6050-ane`) is bound,
+    because `ANE_NODE` / `ANE_DEVICE` only matched `*ane*` and missed `neural-processor`. This
+    corrects `M5.7`'s lazy-firmware explanation: the check never saw the `neural-processor` platform
+    device, so no bound device counted. Patch adds `neural-processor` / `neural-processor@*` to
+    `ANE_NODE`, `ANE_DEVICE`, and `LOG_ANE`.
+  - Verified against `omacom/omarchy-maclab@37c284576dc7`: `cli/scripts/check_boundary.py` (`56`
+    files), `109/109` in `test_core_checks.py` + `test_compute.py` (including an end-to-end M5
+    `FakeMac` `ane_result()` snapshot test and a negative `zink Vulkan 1.4(llvmpipe ...)` test),
+    full standalone `cli` suite (`987` tests run, `0` failures, `5` skipped), and forward/reverse
+    `git apply --check`. Kept local awaiting go-ahead before opening an upstream PR.
+  - Remaining `lab test` M5 follow-ups: `speakerguardd-v2` recognition in `audio.py` / `mac-check`
+    (`audio.speaker-*`), and `display.notch-strip` (same class as J616c OMS-62).
+
 ---
 
 ## 4. Open work for owning the M5 Pro build
@@ -445,20 +486,23 @@ v19, kernel `7.3.0-17.v272-28-ARCH`, `m1n1-aurora 1.6.1.aurora25.v272-1`, `mesa-
    `omarchy-settings 4.6.0-3`, `omarchy-mac 0.2.13-4`, and `omarchy-mac-boot 20261206-1` with
    verified two-card DCP `greeter` and autologin sessions, rebuilt `hyprland-m5 0.57.2-6` against
    `hyprgraphics 0.8.0-1` so all five `hypr*` holds dropped, prepared upstream patches for
-   `hyprland-m5 0.57.2-6`, `60-aurora-m5-display.sh`, and `wait-for-display`, and diagnosed the
-   `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning (`patches/mesa-hk-quiet-cached-bind-probe.patch`,
-   awaiting kernel rebase past `aurora-silicon/linux@75ba30cbbf`) (`M5.6`–`M5.11`).
-2. **Submit upstream PRs on approval (`OMS-79`/`OMS-80`/`OMS-81`):** open PRs for
+   `hyprland-m5 0.57.2-6`, `60-aurora-m5-display.sh`, and `wait-for-display`, diagnosed the
+   `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning (`patches/mesa-hk-quiet-cached-bind-probe.patch`),
+   and audited `camera.image` (real converging NV12 frames; `mpv` now `gpu-api=opengl`), Touch ID
+   (`unsupported:board` for `j714s` in `touchid-eligibility`), and `lab test` M5 false negatives
+   (`patches/omarchy-m-test-m5-gpu-opengl-ane.patch`) (`M5.6`–`M5.12`).
+2. **Submit upstream PRs on approval (`OMS-79`/`OMS-80`/`OMS-81`/`OMS-82`):** open PRs for
    `patches/omarchy-m5-hyprland-0.57.2-6.patch`, `patches/omarchy-m5-greetd-display-env.patch`,
-   `patches/omarchy-mac-pkgs-m5-wait-for-display.patch`, and `patches/mesa-hk-quiet-cached-bind-probe.patch`
-   (as a review suggestion on open PR `aurora-silicon/mesa#1631`, or as a follow-up PR once `#1631` merges).
-   When `omarchy-aurora-firmware` `pkgrel=6` lands, remove the hand-installed
-   `/etc/profile.d/60-aurora-m5-display.sh` on `m5pro14` before upgrading (otherwise pacman aborts on the
-   unowned file), and remove `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf`
-   once `omarchy-mac` ships the `wait-for-display` fix.
-3. **Investigate the real hardware/feature gaps from `M5.7`:** `camera.image` visual failure on
-   `/dev/video0`, `omarchy-brightness-keyboard-auto`, and optional Touch ID opt-in + PAM re-arm
-   verification (`tools/touchid-rearm-check.sh`).
+   `patches/omarchy-mac-pkgs-m5-wait-for-display.patch`, `patches/mesa-hk-quiet-cached-bind-probe.patch`
+   (as a review suggestion on open PR `aurora-silicon/mesa#1631`, or as a follow-up PR once `#1631` merges),
+   and `patches/omarchy-m-test-m5-gpu-opengl-ane.patch`. When `omarchy-aurora-firmware` `pkgrel=6` lands,
+   remove the hand-installed `/etc/profile.d/60-aurora-m5-display.sh` on `m5pro14` before upgrading
+   (otherwise pacman aborts on the unowned file), and remove
+   `/etc/systemd/system/greetd.service.d/20-aurora-m5-wait-for-display.conf` once `omarchy-mac` ships the
+   `wait-for-display` fix.
+3. **Interactive follow-ups (`M5.12`):** re-run `camera.image` on `m5pro14` with the new `vo=gpu-next` +
+   `gpu-api=opengl` `/etc/mpv/mpv.conf`, and track `speakerguardd-v2` recognition in `omarchy-maclab`
+   plus `j714s` Touch ID eligibility once `aurora-sep` adds `T6050`.
 4. **Bring the J714s image derivation / packaging recipes into this repo** (matching
    `tools/derive-j616c-image` and `patches/` so a clean reinstall reproduces the M5 Pro with zero
    hand steps).
