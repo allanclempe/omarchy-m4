@@ -1,0 +1,25 @@
+diff --git a/install/omarchy-aarch64-apple.packages b/install/omarchy-aarch64-apple.packages
+--- a/install/omarchy-aarch64-apple.packages
++++ b/install/omarchy-aarch64-apple.packages
+@@ -24,3 +24,7 @@
+ # Apple Silicon, whose display and GPU are separate DRM devices, so recording
+ # falls back to wf-recorder (omarchy-capture-screenrecording).
+ wf-recorder
++
++# OpenCL on the Mac's GPU: Mesa's Rusticl from the same build as mesa-aurora.
++# It needs only Clang and LLVM, which Mesa already brings.
++opencl-aurora
+diff --git a/migrations/1797673201.sh b/migrations/1797673201.sh
+new file mode 100644
+--- /dev/null
++++ b/migrations/1797673201.sh
+@@ -0,0 +1,9 @@
++echo "Install OpenCL for the Apple Silicon GPU"
++
++# See install/omarchy-aarch64-apple.packages. Migrations run once per user, so
++# a later user finds the package installed and leaves the machine as it is.
++if ! omarchy-hw-aarch64-apple || omarchy-pkg-present opencl-aurora; then
++  exit 0
++fi
++
++omarchy-pkg-add opencl-aurora

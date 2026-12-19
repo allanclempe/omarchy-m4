@@ -73,6 +73,13 @@ row below. A task whose fix lives only on the Mac isn't done.
   firmware, `imx958-uw` sensor and `distortion_data` sysfs, ISP/AVE MCTF/scaler V4L2 nodes,
   `aurora-camera-denoise` AVE backend + `boards.conf` + WirePlumber raw-node hiding, browser
   `WebRtcPipeWireCamera` flags, and advertised modes/60 fps (OMS-100, JOURNEY 9.120).
+- `tools/lab-storage-bench.sh` (offline tests in `tools/tests/lab-storage-bench-test.sh`) runs the
+  Mac Lab's `bench-3` storage tests on whatever kernel `lab run --kernel` boots, three passes with a
+  fresh fill each, plus a sequential read of the file after its random writes. Give it the Lab's
+  pinned fio with `--payload fio.tar.gz=...` and `--script-timeout 20m` (OMS-108, JOURNEY 9.126).
+  `tools/lab-storage-frag-bench.sh` measures what btrfs copy-on-write fragmentation costs, and
+  `tools/lab-opencl-probe.sh` runs the Lab's pinned clpeak against Omarchy's `opencl-aurora` from
+  a temporary root, installing nothing (OMS-108).
 - `docs/sptm-virt-j616c-runbook.md` documents building `aura` (`SPTM_VIRT=1 AURACTL=1 LAB_PROXY=1`),
   booting macOS 27.2 (`26B123`) as a 16-core `FEAT_NV2` guest on the J616c for `auractl-dcc`
   hardware trace capture, and cleanly restoring Full Security + FileVault + Omarchy afterward
