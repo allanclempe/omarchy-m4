@@ -1,5 +1,5 @@
 diff --git a/.greptile/files.json b/.greptile/files.json
-index 1c21a4b5..2b5f9298 100644
+index 6f8ed696..92deac23 100644
 --- a/.greptile/files.json
 +++ b/.greptile/files.json
 @@ -86,6 +86,13 @@
@@ -65,7 +65,7 @@ index 00000000..68403a9c
 +SOFTWARE.
 diff --git a/pkgbuilds/aurora-flatpak-gl/PKGBUILD b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 new file mode 100644
-index 00000000..33a8c623
+index 00000000..81be2322
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 @@ -0,0 +1,101 @@
@@ -74,7 +74,7 @@ index 00000000..33a8c623
 +# Keep epoch, pkgver, and _commit in exact lockstep with
 +# pkgbuilds/mesa-aurora/PKGBUILD (enforced by tests/aurora-edge/metadata.py)
 +# while allowing independent host-only pkgrel rebuilds.
-+pkgver=27.0.0_devel.20261215.243611.3373905f2dc
++pkgver=27.0.0_devel.20261216.243640.bd50f401232
 +pkgrel=1
 +pkgdesc='Aurora Mesa Flatpak GL extension for Freedesktop 26.08 (aarch64)'
 +arch=('aarch64')
@@ -85,7 +85,7 @@ index 00000000..33a8c623
 +options=('!strip' '!debug')
 +install=aurora-flatpak-gl.install
 +backup=('etc/profile.d/aurora-flatpak-gl.sh')
-+_commit=3373905f2dcbc2378a8e9ac0353d646be876d999
++_commit=bd50f4012328f937e44be2ec4b7ce6de94690091
 +# Pin the Flathub aarch64 26.08 runtime, SDK, and LLVM 22 extension commits
 +# so builds are reproducible (libLLVM.so.22.1 is bundled from llvm22).
 +_flathub_platform_2608_commit=c7ee145b703a5972c86cc493e7d6a43a39408feeb5e12751e64e5ecd4a00fcd2
@@ -101,7 +101,7 @@ index 00000000..33a8c623
 +        LICENSE
 +        user-gl.py
 +        aurora-flatpak-gl-user.service)
-+sha256sums=('c1603e4a76fa653d9daded777287fb1a86544391ab2553867e6423b0055a756e'
++sha256sums=('77c540cb409ba46ede9023bb31f54da1f397bb80386090fc6372df8e5c8daf6f'
 +            '32cf9c71aef5f13664369f299a2872835302410fd1a03ddca2a13a87879357b3'
 +            'e193fb70d360d81729615a18e9eb08dd715839f78767d82fde218727b1ca49f2'
 +            'e922f877bf92d8ef2c476b6eaf26de299e7287b3d2dcf725977948b7eaa1dac0'
@@ -172,7 +172,7 @@ index 00000000..33a8c623
 +}
 diff --git a/pkgbuilds/aurora-flatpak-gl/README.md b/pkgbuilds/aurora-flatpak-gl/README.md
 new file mode 100644
-index 00000000..1e41e87c
+index 00000000..ba0f1323
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/README.md
 @@ -0,0 +1,72 @@
@@ -195,9 +195,9 @@ index 00000000..1e41e87c
 +  `flatpak uninstall --unused` keeps it, and writes two system-wide driver
 +  environment overrides (`__EGL_VENDOR_LIBRARY_FILENAMES` and
 +  `LIBGL_DRIVERS_PATH`) while preserving any administrator-customized or
-+  symlinked override file, then starts unmasked active users'
-+  `aurora-flatpak-gl-user.service` units so enabling (or re-enabling after
-+  `disable`) takes effect immediately in existing login sessions.
++  symlinked override file, then restarts unmasked active users'
++  `aurora-flatpak-gl-user.service` units so installs, upgrades, and re-enables
++  take effect immediately in existing login sessions.
 +- `VK_DRIVER_FILES` is intentionally not set globally so runtime branches
 +  without `GL.aurora` (such as `25.08`) keep their own Vulkan ICDs. On `26.08`,
 +  `GL.aurora`'s priority-10 `aurora_icd.aarch64.json` and non-ICD
@@ -250,7 +250,7 @@ index 00000000..1e41e87c
 +--security-opt apparmor=unconfined` or `--privileged`).
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
 new file mode 100755
-index 00000000..716c51d9
+index 00000000..7f722cd4
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
 @@ -0,0 +1,319 @@
@@ -265,9 +265,9 @@ index 00000000..716c51d9
 +#          loader at Aurora Mesa ahead of app-bundled drivers. Vulkan uses the
 +#          merged GL extension directory directly via aurora_icd.aarch64.json
 +#          and the priority-10 asahi_icd.aarch64.json shadow mask so runtime
-+#          branches without GL.aurora keep their own Vulkan ICDs. Start unmasked
-+#          active user session units after successful setup so re-enabling in the
-+#          same login session restores user overrides immediately.
++#          branches without GL.aurora keep their own Vulkan ICDs. Restart
++#          unmasked active user session units after successful setup so both
++#          upgrades and re-enables refresh user overrides immediately.
 +#          With --if-enabled (used by post_upgrade), do nothing when an
 +#          administrator has persisted a disable marker.
 +# disable: stop active user session units, undo overrides and installed GL.aurora
@@ -353,7 +353,7 @@ index 00000000..716c51d9
 +    case $state in
 +      masked|masked-runtime|disabled|not-found) continue ;;
 +    esac
-+    systemctl --user -M "${uid}@.host" start aurora-flatpak-gl-user.service 2>/dev/null || true
++    systemctl --user -M "${uid}@.host" restart aurora-flatpak-gl-user.service 2>/dev/null || true
 +  done
 +}
 +
@@ -899,7 +899,7 @@ index 00000000..c60e1264
 +      - install -Dm644 ../docs/license.rst ${FLATPAK_DEST}/share/licenses/mesa/license.rst
 diff --git a/pkgbuilds/aurora-flatpak-gl/test.sh b/pkgbuilds/aurora-flatpak-gl/test.sh
 new file mode 100755
-index 00000000..57a61393
+index 00000000..1b850c1b
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/test.sh
 @@ -0,0 +1,489 @@
@@ -1025,7 +1025,7 @@ index 00000000..57a61393
 +    tmp = Path(td)
 +    repo = tmp / "repo"
 +    repo.mkdir()
-+    commit = "3373905f2dcbc2378a8e9ac0353d646be876d999"
++    commit = "bd50f4012328f937e44be2ec4b7ce6de94690091"
 +    (repo / "aurora-mesa-commit.26.08").write_text(commit + "\n")
 +
 +    elf_a64 = b"\x7fELF\x02\x01" + b"\x00" * 12 + struct.pack("<H", 183)
@@ -1249,9 +1249,9 @@ index 00000000..57a61393
 +[ -f "$tmp_gl/state/pinned/26.08" ] || fail "3a: ref not pinned"
 +grep -qxF 'LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri' "$tmp_gl/overrides/global" || fail "3a: missing LIBGL_DRIVERS_PATH"
 +grep -qxF '__EGL_VENDOR_LIBRARY_FILENAMES=/usr/lib/aarch64-linux-gnu/GL/glvnd/egl_vendor.d/50_mesa.json' "$tmp_gl/overrides/global" || fail "3a: missing __EGL_VENDOR_LIBRARY_FILENAMES"
-+grep -q -- '--user -M 1000@.host start aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log" || fail "3a: unmasked active user unit not started"
-+if grep -q -- '--user -M 1001@.host start aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log"; then
-+  fail "3a: masked user unit was started"
++grep -q -- '--user -M 1000@.host restart aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log" || fail "3a: unmasked active user unit not restarted"
++if grep -q -- '--user -M 1001@.host restart aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log"; then
++  fail "3a: masked user unit was restarted"
 +fi
 +if grep -q 'bad@.host' "$tmp_gl/systemctl.log"; then
 +  fail "3a: invalid uid unit was not ignored"
@@ -1329,9 +1329,9 @@ index 00000000..57a61393
 +run_gl enable
 +[ ! -e "$tmp_gl/pkg-state/disabled" ] || fail "3d: explicit enable did not clear disable marker"
 +[ -f "$tmp_gl/overrides/global" ] || fail "3d: overrides not created"
-+grep -q -- '--user -M 1000@.host start aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log" || fail "3d: re-enable did not start unmasked user unit"
-+if grep -q -- '--user -M 1001@.host start aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log"; then
-+  fail "3d: re-enable started masked user unit"
++grep -q -- '--user -M 1000@.host restart aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log" || fail "3d: re-enable did not restart unmasked user unit"
++if grep -q -- '--user -M 1001@.host restart aurora-flatpak-gl-user.service' "$tmp_gl/systemctl.log"; then
++  fail "3d: re-enable restarted masked user unit"
 +fi
 +run_gl disable --remove
 +[ ! -e "$tmp_gl/overrides/global" ] || fail "3d: empty overrides file not removed"
@@ -1658,7 +1658,7 @@ index 00000000..2574edd5
 +    args = parser.parse_args()
 +    validate(args.repo, args.commit)
 diff --git a/release/owners.json b/release/owners.json
-index acdefa0f..cfb1d4b4 100644
+index f9f54632..558da517 100644
 --- a/release/owners.json
 +++ b/release/owners.json
 @@ -119,6 +119,7 @@
