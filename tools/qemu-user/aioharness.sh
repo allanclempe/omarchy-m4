@@ -1,9 +1,10 @@
 #!/bin/bash
 # aioharness.sh QEMU [WRAPPER...]: run aiotest under QEMU and hand it an
 # address in QEMU's own writable data, which is not guest memory.
+# PROG=./aiorace runs that test instead.
 q=$1; shift
 fifo=$(mktemp -u); mkfifo "$fifo"
-"$@" "$q" ./aiotest - < "$fifo" &
+"$@" "$q" "${PROG:-./aiotest}" - < "$fifo" &
 pid=$!
 exec 3>"$fifo"
 sleep 1

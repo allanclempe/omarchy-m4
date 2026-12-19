@@ -1,0 +1,87 @@
+diff --git a/README.md b/README.md
+index 87acd6f..2cdee96 100644
+--- a/README.md
++++ b/README.md
+@@ -21,6 +21,7 @@ The levels are board data in `/usr/share/aurora-camera-denoise/boards.conf`, key
+ | --- | --- | --- | --- |
+ | MacBook Neo (`apple,j700`) | 2304 (9x) | 1792 (7x) | 7 / 5 |
+ | MacBook Pro 16-inch M4 Pro (`apple,j616s`) | 3584 (14x) | 2816 (11x) | 7 / 5 |
++| MacBook Pro 14-inch / 16-inch M4 Max (`apple,j614c`, `apple,j616c`) | 3584 (14x) | 2816 (11x) | 7 / 5 |
+ | MacBook Pro 14-inch M5 Pro (`apple,k114s`) | 3584 (14x) | 2816 (11x) | 7 / 5 |
+ 
+ Kernels without the gain report fall back to the noise signal alone.
+diff --git a/data/boards.conf b/data/boards.conf
+index 21a4e65..3cbaa68 100644
+--- a/data/boards.conf
++++ b/data/boards.conf
+@@ -62,6 +62,32 @@ framing-zoom-min = 1.0
+ framing-zoom-max = 3.0
+ framing-zoom-default = 1.5
+ 
++# MacBook Pro 14" and 16" (M4 Max, T6041, J614c/J616c): the [sensor:imx958-uw]
++# values, for the time before the camera is first detected.
++[apple,j614c]
++enter-gain = 3584
++exit-gain = 2816
++enter-noise = 7
++exit-noise = 5
++fps-threshold = 30
++ramp-down-frames = 30
++framing-supported = true
++framing-zoom-min = 1.0
++framing-zoom-max = 3.0
++framing-zoom-default = 1.5
++
++[apple,j616c]
++enter-gain = 3584
++exit-gain = 2816
++enter-noise = 7
++exit-noise = 5
++fps-threshold = 30
++ramp-down-frames = 30
++framing-supported = true
++framing-zoom-min = 1.0
++framing-zoom-max = 3.0
++framing-zoom-default = 1.5
++
+ # MacBook Pro 14" (M5 Pro, T6050, K114s): the [sensor:imx958-uw] values, for
+ # the time before the camera is first detected.
+ [apple,k114s]
+diff --git a/tests/test_config.c b/tests/test_config.c
+index f13dbca..f1c5b8c 100644
+--- a/tests/test_config.c
++++ b/tests/test_config.c
+@@ -166,6 +166,33 @@ int main(int argc, char **argv)
+ 			CHECK(!strcmp(c.board, "apple,j616s"));
+ 		}
+ 
++		/* The M4 Max (J614c/J616c) has the same sensor: before detection it gets the same profile. */
++		{
++			const char *boards[] = { "apple,j614c", "apple,j616c" };
++			struct cdn_config sens;
++
++			for (size_t i = 0; i < 2; i++) {
++				char compat_m4[512];
++				char blob[64];
++				size_t len = (size_t)snprintf(blob, sizeof(blob),
++							      "%s%capple,t6041%capple,arm-platform",
++							      boards[i], '\0', '\0');
++
++				snprintf(compat_m4, sizeof(compat_m4), "%s/compat-%zu", dir, i);
++				f = fopen(compat_m4, "wb");
++				fwrite(blob, 1, len + 1, f);
++				fclose(f);
++				CHECK(cdn_config_load_sensor(&sens, "imx958-uw", compat_m4, shipped, NULL, 0) == 0);
++				CHECK(!strcmp(sens.board, "sensor:imx958-uw"));
++				CHECK(cdn_config_load_sensor(&c, NULL, compat_m4, shipped, NULL, 0) == 0);
++				CHECK(!strcmp(c.board, boards[i]));
++				CHECK(c.trig.enter_gain == sens.trig.enter_gain &&
++				      c.trig.exit_gain == sens.trig.exit_gain);
++				CHECK(c.framing.supported && c.framing.maximum == sens.framing.maximum &&
++				      c.framing.default_zoom == sens.framing.default_zoom);
++			}
++		}
++
+ 		/* The K114s has the same sensor: before detection it gets the same profile. */
+ 		{
+ 			char compat_k114s[512];
