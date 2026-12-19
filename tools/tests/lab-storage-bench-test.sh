@@ -62,6 +62,7 @@ check "reports sequential figures in MB/s" grep -q 'fio-seq-read       pass 1: 2
 check "reports random figures in kIOPS" grep -q 'fio-rand-write-4k  pass 2: 45.00 kIOPS' "$tmp/out"
 check "measures the fragmented read after the random writes" \
     test "$(grep -c '^seq-read-fragmented pass' "$tmp/out")" -eq 2
+check "works under WORK_BASE" grep -q -- "--filename=$tmp/work/oms108-fio\." "$tmp/fio.log"
 check "removes its scratch folder" test -z "$(ls -A "$tmp/work")"
 
 echo
