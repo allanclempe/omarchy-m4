@@ -2425,6 +2425,37 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
   (9.72), so the image carries #31's `select-speaker-volume-unlock` and its drop-in, unchanged from
   OMS-48's branch. `tools/tests` pass. The derivation hasn't run yet: it needs the Mac in macOS.
 
+
+### 9.101 Greptile's P1s on the split QEMU PRs fixed (OMS-41, 2026-12-01)
+- **Asked on 2026-11-30**, in birkskyum's review of omacom/omarchy-pkgs#3602 and #3603, holding both until #3505 merges:
+  - #3602 (`1000`): on an arm64 host with 39 or 42 address bits, the search starts at 96 TiB, past everything the host can map; the refused claim ends the search, so mappings fail with ENOMEM.
+  - #3603 (`1001`): `io_submit` checks the guest's iocbs and iovecs, then hands the kernel the guest's own, which another guest thread can change in between; and the EFAULT retry reads the guest's numeric descriptor when the event is collected, which may name another file by then.
+- **All three reproduce on the patches as reviewed**, which are also what the installed `qemu-user-static 1:11.1.3-1` is built from:
+  - `smallhost.c` on an x86-64 host with `-B` standing in for a 39- or 42-bit host (`0x7f8000000000`, `0x7c0000000000`): the guest's first mapping, its stack, fails with ENOMEM. Stock QEMU under the same `-B` runs.
+  - `aiorace.c`, iocb swap: the host kernel writes QEMU's own memory and QEMU segfaults, every run, on the x86-64 host and on the Mac (installed package, 4 KiB and 16 KiB user pages).
+  - `aiorace.c`, fd reuse: a pipe read whose buffer QEMU write-protects again (code on its page) fails with EFAULT; the guest has closed the pipe and opened `/proc/self/cmdline` under the same number, and the retry returns that file's contents.
+- **Fixes**, squashed into each patch, the branches got one commit each:
+  - `1000` probes once at startup whether the host can map past the guest's 2^47 (`MAP_FIXED_NOREPLACE` at that address: ENOMEM means no). Only then does QEMU place mappings itself and start them at 3/4 of 2^47; a smaller host keeps stock QEMU's search and layout. A claim refused with anything but EEXIST ends that search pass, not the search.
+  - `1001` copies each iocb and iovec array, checks the copies and submits those; events are collected into QEMU's memory and reach the guest naming its iocb. A read holds a duplicate descriptor, submitted in the copy and used by the retry, which falls back to the current position on ESPIPE (a pipe). io_cancel finds the copy by the guest's iocb, io_destroy frees the context's copies. A guest reaping completions from the AIO ring itself would see QEMU's copies named there; libaio uses io_getevents.
+- **Checked** with static builds, on the x86-64 dev machine (x86-64 guest, the host can't map 2^47, so `1000` stays out) and on the Mac (cross-built aarch64, run from `/tmp`, nothing installed):
+
+  | Check | as reviewed | fixed |
+  | --- | --- | --- |
+  | `smallhost.c`, 512 GiB and 4 TiB guest reach (x86-64 host) | ENOMEM at the stack | passes, placed as stock QEMU |
+  | `mmaptest.c` on the Mac, 4 KiB / 16 KiB user pages | passes (hugetlb: see 9.56) | the same results, addresses unchanged |
+  | `node:22-slim` `node -e` on the Mac, 4 KiB user pages | 10/10 | 10/10 |
+  | `aiotest.c`, both hosts, both page sizes | passes | passes |
+  | `aiorace.c` fd reuse | reads the other file | reads the pipe |
+  | `aiorace.c` iocb swap, 200000 submissions | QEMU segfaults | 0 wrong completions |
+
+  SQL Server 2022 (`mssql/server:2022-latest`, already on the Mac) ran in a throwaway container with the fixed binary as its entrypoint, so `sqlservr` ran under it rather than the binfmt rule: ready in 25 s, 200,000 rows inserted, `BACKUP ... WITH CHECKSUM`, `RESTORE VERIFYONLY`, a restore to a second database with matching count and checksum, and `DBCC CHECKDB` clean on both. Container and files removed afterwards; the deliberate crashes of the installed QEMU left two core dumps in the Mac's coredump store.
+- **Not yet:** #3602 still needs its rebase onto `master` once #3505 merges. The image's `QEMU_PKGS` input is still built from the reviewed patches, so the installed package carries both AIO bugs until it's rebuilt from the fixed branches. Not run: an ARM machine with 39- or 42-bit addresses.
+
+### 9.102 Refcount AIO requests across `io_submit` and `io_destroy` (OMS-41, 2026-12-01)
+- **Flagged on `82c40e7e`** in Greptile's re-review of omacom/omarchy-pkgs#3603: `io_submit` inserted `reqs[0..i-1]` into `aio_requests` and released `aio_lock` before calling `syscall(__NR_io_submit)`. A racing `io_destroy` on the same context called `aio_request_of_ctx` and freed those requests while `list[]` was still in use, and `io_submit`'s failed-submission cleanup unconditionally freed the unsubmitted entries a second time.
+- **Reproduced** with a new `submit-destroy` case in `tools/qemu-user/aiorace.c` (three threads racing `io_submit` batches of 256 against `io_destroy` on a 1-slot context): `82c40e7e` aborted immediately on the x86-64 host with `malloc_consolidate(): invalid chunk size` (exit 134).
+- **Fixed** in `346f4cb7` on `fix/qemu-user-static-linux-aio`: `AioRequest` carries an atomic reference count (`gint ref` + `aio_request_unref()`). `aio_requests` holds one reference and the in-flight `io_submit` holds a second across the syscall and cleanup; `aio_request_of_ctx()`, `aio_event_to_guest()`, and `io_submit`'s unsubmitted-entry cleanup only drop the table reference when removal succeeds, and `io_submit` drops its own reference for every entry at the end.
+- **Checked** on the x86-64 host with static `qemu-x86_64` built from `346f4cb7`: `aiotest` passes, and `aiorace` (`retry-fd-reuse`, `iocb-swap` 200,000 submits / 0 wrong, and 6 consecutive runs of `submit-destroy`, 1,200 rounds total) passes with exit 0. Replied on the review thread, resolved it, and requested a Greptile re-review.
 ### 9.104 T6041 DCP firmware 27 AFK init error (`AFK[ep:20]: failed to extract init props: -2`, OMS-59, 2026-12-02)
 - **Live baseline on `2.3` (`7.3.0-1-2.3-ARCH`, J616c):** on macOS 27.2 (`26B123`, DT
   `apple,firmware-compat = <27 2 0>`, `DCP_FIRMWARE_V_27_0`), all four external DCPs
@@ -2644,6 +2675,121 @@ Built on the Mac's macOS 27.2 side, outputs in `build/oms30/` (`*2` folders and 
     `bluetooth:power-lost-rebind`, `hci_bcm4377:reset-needed`, `pci:reprobe-deferred`).
   - `bash tools/wake-edac-pcie-check.sh --boot -14 --skip-cmdline --require-wake` (refused deep sleep):
     exits `1` reporting `refused=1 completed_wakes=0`.
+
+### 9.106 Early DRM `XR24` fbdev warnings on fw27 & `gpu0..3-thermal` `sustainable-power` fix (OMS-69, 2026-12-03)
+
+Read-only inspection of live J616c (`7.3.0-1-2.3-ARCH`, macOS 27.2 `26B123` stub) kernel logs
+(`journalctl -k -b 0` and `-b -1`), `/sys/class/thermal/thermal_zone*`, `/sys/class/hwmon/hwmon0`
+(`macsmc_hwmon`), `/sys/class/graphics/fb0`, `modetest -M apple -p`, and source/binary audit of
+staged `linux-aurora 7.3.0.aurora1-3.1` (`aurora-silicon/linux` `db6da7821954`) resolved both
+boot-time kernel warnings:
+
+- **1. Early DRM `XR24` fbdev probe warnings on DCP firmware 27 — diagnosed (cosmetic; fbdev succeeds as `AR24`; upstream core-DRM design decision, no kernel patch):**
+  - **Live evidence (boots `0` and `-1`, `7.3.0-1-2.3-ARCH`; unchanged in staged `3.1` `appledrm.ko`):**
+    immediately after `[drm] Initialized apple 1.0.0 for display-subsystem on minor 2`, the kernel
+    logs five `apple-drm display-subsystem: [drm] format XR24 little-endian (0x34325258) not
+    supported` warnings (one per CRTC/primary plane: internal DCP + four `dcpext`) followed by
+    `apple-drm display-subsystem: [drm] No compatible format found`, and then immediately registers
+    `apple-drm display-subsystem: [drm] fb0: appledrmfb frame buffer device`. Live
+    `/sys/class/graphics/fb0` is healthy (`name=appledrmfb`, `bits_per_pixel=32`,
+    `modes=U:3456x2160p-0`, `virtual_size=3456,2160`, `stride=13824`), and Plymouth + fbcon run
+    cleanly. `modetest -M apple -p` confirms all five primary planes (IDs `35`, `54`, `74`, `87`,
+    `100`) and all five overlay planes advertise the exact same 11 alpha/YUV formats (`AB4H AR30
+    AR24 AB24 NV12 NV16 NV24 P010 P210 P030 P230` — no `XR24`/`XB24`/`XR30`) and blend modes
+    `Pre-multiplied=0 Coverage=1` (no `None`).
+  - **Source-code root cause (two interacting layers in `db6da7821954`):**
+    1. **Intentional `XR24` omission in `appledrm`:** `apple_drm_setup_dcp()`
+       (`drivers/gpu/drm/apple/apple_drv.c:1891-1914`) sets `xrgb_is_alpha = true` for
+       `apple,t6041-dcp`, `apple,t6041-dcpext`, and `apple,t8142-dcp` under `DCP_FIRMWARE_V_27_0`
+       (alongside `DCP_IOMFB_METHODS_H17G`), so `apple_plane_init()`
+       (`drivers/gpu/drm/apple/plane.c:845-853`) exposes `dcp_overlay_formats` on primary planes.
+       DCP firmware 27 ignores `iomfb_enqueue_opaque_x()` (`drivers/gpu/drm/apple/iomfb.c:439-441`)
+       and blends the fourth byte of an `XRGB8888` surface as straight alpha (`X = 0` stays black;
+       on AGX, `B8G8R8X8` leaves PBE Swizzle A at channel 0, storing `X = R` and turning `R = 0`
+       blues/cyans black, as also measured in `aurora-silicon/linux#1873`). Re-advertising `XR24`
+       in `appledrm` without a firmware-27 opaque-X control would regress rendering.
+    2. **Core DRM integer `color_mode` probe in `drm_fb_helper`:** `apple_drm_bind()`
+       (`apple_drv.c:2698`) calls `drm_client_setup_with_fourcc(&apple->drm, DRM_FORMAT_XRGB8888)`.
+       Even if `apple_drv.c` passed `DRM_FORMAT_ARGB8888`, `drm_fbdev_client_setup()`
+       (`drivers/gpu/drm/clients/drm_fbdev_client.c:140-168`, `/* TODO: Use format info throughout
+       DRM */`) collapses any 32-bpp format into `color_mode = 32`, and
+       `drm_driver_color_mode_format(dev, 32)` (`drivers/gpu/drm/drm_fourcc.c:158-168`)
+       unconditionally maps `32` to `drm_driver_legacy_fb_format(dev, 32, 24)` (`XR24`); no
+       `color_mode` value ever maps to `DRM_FORMAT_ARGB8888`. `__drm_fb_helper_find_sizes()`
+       (`drivers/gpu/drm/drm_fb_helper.c:1355-1439`) probes `XR24` against each of the 5 CRTCs'
+       primary planes (emitting the 5 `format XR24 ... not supported` warnings + `No compatible
+       format found`), falls back to `(bpp=32, depth=24)`, and then calls
+       `apple_drm_fbdev_probe()` (`apple_drv.c:374-396`, from merged
+       `aurora-silicon/linux#1364`, verified in staged `3.1` `appledrm.ko` at `0x2af8..0x2b0c`),
+       which immediately overrides `sizes->surface_bpp = 32; sizes->surface_depth = 32` (`AR24`)
+       so `drm_fbdev_dma_driver_fbdev_probe()` allocates an opaque-alpha `AR24` framebuffer and
+       succeeds. (Verified `drivers/gpu/drm/clients/drm_log.c:185-193` already iterates
+       `plane->format_types[]` and picks `AR24` directly without warning.)
+  - **Why no patch is carried:** silencing the 6 harmless warnings while keeping `xrgb_is_alpha`
+    requires a core Linux DRM change (`drivers/gpu/drm/drm_fb_helper.c` falling back from `XR24` to
+    `AR24` in `drm_fb_helper_find_format()`, or completing DRM's `TODO` to pass `struct
+    drm_format_info` through `drm_fb_helper` instead of integer `preferred_bpp`). That belongs to
+    upstream `dri-devel` / `aurora-silicon/linux` core DRM design rather than an out-of-tree carry.
+- **2. `gpu0-thermal`..`gpu3-thermal` `power_allocator: sustainable_power will be estimated` — fixed in `patches/linux-t6041-gpu-thermal-sustainable-power.patch`:**
+  - **Live evidence (boots `0` and `-1`, `7.3.0-1-2.3-ARCH`; confirmed still missing in staged `3.1` `t6041-j616c.dtb`):**
+    boot logs four `KERN_WARNING` lines: `thermal thermal_zone18..21: power_allocator:
+    sustainable_power will be estimated`. In `/sys/class/thermal`, `thermal_zone18..21`
+    (`gpu0-thermal`..`gpu3-thermal`, sensors `Tg05`/`Tg1V`/`Tg2Q`/`Tg3q` at `&smc_hwmon` indices
+    `23`/`39`/`46`/`54`, all verified exact against the 55 temperature children of `&smc_hwmon`)
+    run `policy=power_allocator` with `sustainable_power=0`, `k_po=0`, `k_pu=0`, `k_i=1`, `k_d=0`,
+    two passive trips (`90000` mC switch-on, `101000` mC control), a `118000` mC critical trip, and
+    three CPU cooling devices (`cooling_device0..2`: P0 `policy0` CPUs `0,5-8`, E `policy1` CPUs
+    `1-4`, P1 `policy9` CPUs `9-13` on this 14-core J616c). By contrast, `thermal_zone1`
+    (`cpu-die-thermal`) has `sustainable_power=48000`, `k_po=12288`, `k_pu=24576`, `k_i=1228`.
+    (Note: `temp` returning `errno=61` / `-ENODATA` on `gpu0..3-thermal` and all 33 `GPU Tg*`
+    channels of `hwmon0` while idle is intentional via `apple,no-data-below-millicelsius = <10000>`
+    because a power-gated GPU reports ~0 °C.)
+  - **Source-code root cause (`arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi:1032-1270` and
+    `drivers/thermal/gov_power_allocator.c:118-139,208-230,755-764`):**
+    `aurora-silicon/linux#1447` added `gpu0..3-thermal` before T6041 had CPU `opp-microwatt` tables
+    or measured `sustainable-power`, so it omitted `sustainable-power`. Later, `t6041.dtsi` gained
+    CPU `opp-microwatt` and `t6041-j614c-j616c.dtsi` gained J614c-measured `sustainable-power =
+    <48000>` on `cpu-die-thermal` (lines 179–196: 48–51 W sustained all-core FMA load on the
+    smaller 14-inch J614c chassis, conservative for both J614c and J616c), `2000` on `cpu-e0..e3`,
+    and `24000` on `cpu-p00..p15`, but `gpu0..3-thermal` were never updated. Without
+    `sustainable-power`, `power_allocator_bind()` logs the four warnings and leaves `k_po=0,
+    k_pu=0, k_i=1`, and once any GPU sensor reaches `90 °C`, `estimate_sustainable_power()` sums
+    the *minimum-OPP* power of the three CPU clusters (`cpufreq_state2power()` at `instance->upper`:
+    `5*513 + 4*81 + 5*561 = 5694 mW` on the 14-core J616c, `6*513 + 4*81 + 6*561 = 6768 mW` on a
+    16-core T6041) — collapsing the CPU power budget to ~5.7–6.8 W instead of 48 W (the same
+    failure mode that blocked `aurora-silicon/linux#2356`). Sibling `t6040-gpu-thermal.dtsi` sets
+    `sustainable-power = <51300>` on all seven `gpu0..6-thermal` zones, matching its
+    `cpu-die-thermal`.
+  - **Patch and verification (`patches/linux-t6041-gpu-thermal-sustainable-power.patch`):**
+    `git format-patch` against `aurora-silicon/linux` `db6da7821954` adding `sustainable-power =
+    <48000>;` to `gpu0-thermal`..`gpu3-thermal` in `arch/arm64/boot/dts/apple/t6041-j614c-j616c.dtsi`
+    (with human-only `Signed-off-by: Allan Clempe <allan.clempe@gmail.com>`). With `48000` mW and
+    `101000 - 90000 = 11000 mC`, `estimate_pid_constants()` initializes `k_po = (48000 << 10) /
+    11000 = 4468`, `k_pu = (96000 << 10) / 11000 = 8936`, `k_i = 893`, `k_d = 0` at bind.
+    Verified:
+    - `git apply --check` and `git am` pass cleanly on pristine `db6da7821954`.
+    - `scripts/checkpatch.pl --strict --no-tree`: 0 errors, 0 warnings, 0 checks (36 lines).
+    - `cpp` + `dtc` builds of both `t6041-j616c.dtb` and `t6041-j614c.dtb` succeed with zero new
+      warnings; `diff -u` of decompiled DTBs (`dtc -I dtb -O dts -s`) confirms the sole change in
+      both DTBs is `+sustainable-power = <0xbb80>;` (`48000`) on `gpu0-thermal`..`gpu3-thermal`.
+  - **Upstream PR plan:** open a single-commit DT PR on `aurora-silicon/linux` (`fix/` branch
+    against `main`) with `patches/linux-t6041-gpu-thermal-sustainable-power.patch` once boot-tested
+    on J616c (verifying 0 `sustainable_power will be estimated` warnings and `sustainable_power=48000`,
+    `k_po=4468`, `k_pu=8936`, `k_i=893` on `thermal_zone18..21`). Keep `tools/derive-j616c-image`
+    untouched here (kernel pin promotion belongs to OMS-51).
+- **Check helper and host tests:** added read-only `tools/early-drm-thermal-check.sh` and 64 host
+  tests in `tools/tests/early-drm-thermal-check-test.sh` (covering clean patched boot, fw27 `XR24`
+  strict failure vs `--allow-xr24-fbdev-warn`, non-masking of missing `appledrmfb` / non-`XR24` /
+  fbdev setup failure / DCP format warnings, unpatched J616c log+sysfs cross-annotation,
+  `power_allocator` and `thermal_of` log errors, missing cdevs, `step_wise` exemption, numeric zone
+  sorting, gated `ENODATA` temp tolerance vs `EIO` temp error, >300 KiB logs without SIGPIPE,
+  `dmesg` fallback, exit-2 error paths, and `git apply --check` of the DT patch). Live on J616c:
+  - `bash tools/early-drm-thermal-check.sh` (boot `0`): exits `1`, reporting `xr24=5`,
+    `drm_no_compat_format: 1`, `drm_fbdev_registered: 1`, `thermal_sustainable_est_warns: total=4`
+    (`thermal_zone18(gpu0-thermal)..thermal_zone21(gpu3-thermal)`), `cpu_die_sustainable_power_mw:
+    48000`, `zero_sustainable=4`, `uninit_pid=4`, `gated_temp=4`, `temp_errors=0`.
+  - `bash tools/early-drm-thermal-check.sh --boot -1 --skip-thermal`: exits `1`, reporting the same
+    `xr24=5`, `no_compat_format=1`, `drm_fbdev_registered=1`, and 4 `sustainable_power` warnings.
 
 ### 9.110 `systemd-growfs` LUKS2 `crypt_resize()` `EPERM` on every boot: root cause and `omarchy-mac-boot` fix (OMS-68, 2026-12-03)
 
@@ -2907,6 +3053,49 @@ Task: **OMS-40** (Clocktopus Goal G-20).
     sudo mv -f /etc/pam.d/login.oms40-bak /etc/pam.d/login
     sudo mv -f /etc/pam.d/omarchy-lock-password.oms40-bak /etc/pam.d/omarchy-lock-password
     ```
+
+### 9.113 Automatic keyboard backlight from the ambient light sensor (`aop-sensors-als` + `apple::kbd_backlight`) (2026-12-03)
+
+Task: **OMS-66** (Clocktopus Goal G-20).
+
+- **Live read-only J616c hardware and baseline state (`linux-aurora 7.3.0.aurora1-2.3`, `omarchy-dev 4.6.0.r8775.g35a994f-1`, `omarchy-settings-dev 4.6.0.r8775.g35a994f-1`, `omarchy-mac 0.2.12-1`, `omarchy-m-test 0.2.0`):**
+  - **Ambient light sensor (`iio:device0`):**
+    - `/sys/bus/iio/devices/iio:device0 -> /sys/devices/platform/510c10000.aop/als.6.auto/iio:device0`
+    - `name = aop-sensors-als`, `of_node/compatible = apple,t6041-aop-als,apple,aop-als`
+    - `in_illuminance_input` reads floating-point lux live (`1.271549`–`1.330559` lux in a dark room; `34.1` lux in the `lab-before-system.json` capture), and `in_colortemp_input` reads colour temperature (`1015.687988`–`1340.407348` K; `5222.8` K in `lab-before-system.json`).
+    - Adjacent AOP IIO siblings share the bus: `iio:device1` (`aop-sensors-als-temp`, matches `*als*` by name but exposes no `in_illuminance_*` channel), `iio:device2` (`aop-sensors-accel`), `iio:device3` (`aop-sensors-devmotion6`), `iio:device4` (`aop-sensors-las`), and `iio:device5` (`aop-sensors-gyro`).
+  - **Keyboard backlight LED (`apple::kbd_backlight`):**
+    - `/sys/class/leds/apple::kbd_backlight -> /sys/devices/platform/led-controller/leds/apple::kbd_backlight`
+    - Device tree `/proc/device-tree/led-controller/compatible = pwm-leds`, `led-0/label = apple::kbd_backlight`, `led-0/function = kbd_backlight`.
+    - `brightness = 0`, `max_brightness = 255`, `trigger = [none] ...`.
+    - Tagged `:seat:systemd:` by `/usr/lib/udev/rules.d/71-seat.rules` (`SUBSYSTEM=="leds", TAG+="seat"`) and `/usr/lib/udev/rules.d/99-systemd.rules` (`systemd-backlight@leds:apple::kbd_backlight.service` active/exited); `brightnessctl --machine-readable -d apple::kbd_backlight info` reads `apple::kbd_backlight,leds,0,0%,255` as a normal user (and `brightnessctl set` writes through `systemd-logind`'s seat `SetBrightness` D-Bus method without `sudo`).
+    - Early-boot passphrase lighting already works: `omarchy-mac-boot`'s `/usr/lib/udev/rules.d/90-omarchy-mac-kbd-backlight.rules` uses `KERNEL=="*kbd_backlight"`.
+  - **Baseline `lab-before-system.json` symptoms (and why no loop runs):**
+    - `input.ambient-light`: `pass` (`ok - the ambient light sensor reads lux`).
+    - `input.auto-keyboard-light`: `skip` (`apple-display-check reported nothing for 'the ALS keyboard loop runs'`).
+    - `input.keyboard-light-follows-room`: `skip` (`skipped: no keyboard light (brightnessctl lists no kbd_backlight)`).
+    - Neither `omarchy-brightness-keyboard-auto` nor `omarchy-brightness-keyboard-auto.service` is installed (`LoadState=not-found`), and `iio-sensor-proxy` is not installed (`inactive`).
+- **Root cause verified across upstream repositories (both Case B and Case A):**
+  1. **Primary gap — `omacom/omarchy` (`quattro`, `874548a3`, Case B — generic feature Q4 not yet ported from `omacom/omarchy-mac` `quattro-upstream`):**
+     - `omacom/omarchy-mac` (`quattro-upstream`) already built and tested the generic IIO-ALS -> `*kbd_backlight*` user loop (`bin/omarchy-brightness-keyboard-auto` + `default/systemd/user/omarchy-brightness-keyboard-auto.service` + manual-level handoff in `bin/omarchy-brightness-keyboard` + first-run enablement + migration + manual section), tracked as generic item **Q4** in `omacom/omarchy-mac/docs/apple-silicon-gap-audit.md`.
+     - Per `omacom/omarchy-mac-pkgs/CONTRIBUTING.md` (checked alongside `.github/scripts/check-scope` and `.github/scripts/check-architecture-gates`), desktop/shared hardware helpers that work on any Linux laptop belong in `omacom/omarchy`, not `omarchy-mac-pkgs` (whose `mac-manual/content/06-keyboard.md` and `12-hardware.md` already describe the ambient-light keyboard loop).
+     - `omacom/omarchy-pkgs`'s `pkgbuilds/omarchy-settings/PKGBUILD` and `pkgbuilds/omarchy-settings-dev/PKGBUILD` **already carry** the conditional packaging hook (`if [[ -f default/systemd/user/omarchy-brightness-keyboard-auto.service ]]; then install -Dm644 ... "$pkgdir/usr/lib/systemd/user/omarchy-brightness-keyboard-auto.service"; fi`), and `omarchy` / `omarchy-dev` installs all `bin/*` commands automatically.
+     - Porting onto current `quattro` also uncovered a subtle interaction bug with `quattro`'s newer flocked `$saved` lock-blank file in `bin/omarchy-brightness-keyboard` (`omarchy-brightness-keyboard-$device`): if a lock blank wrote `$saved` (e.g. `226`) and the user later adjusted the keys manually to `0` without an intervening `restore`, the stale `$saved` stayed on disk so the next lock `off` preserved `226` instead of `0` and `restore` overwrote the user's deliberate `0`. Clearing stale `$saved` on `up`/`down`/`cycle` (under `$saved.lock`) and when auto writes a new level while unlocked fixes this while preserving `quattro`'s repeated-`off` lock-blank protection.
+  2. **Secondary gap — `omacom/omarchy-maclab` (`main`, `d868832`, Case A — hardcoded bare `kbd_backlight` LED name):**
+     - M1/M2 device trees label the keyboard LED `kbd_backlight`, while M3 Pro/Max name it `white:kbd_backlight` and M4 Max J616c labels it `apple::kbd_backlight`.
+     - `cli/omarchy_m_test/display.py` hardcodes `KEYBOARD = "kbd_backlight"` (`if KEYBOARD not in known:`), causing `input.keyboard-light-follows-room` to skip on every M3 Pro/Max and M4 Mac even once the loop is running.
+     - Vendored `vendor/omarchy-mac/apple-display-check.sh` line 88 checks `if [[ ! -e /sys/class/leds/kbd_backlight ]]`, mistaking J616c (`apple::kbd_backlight`) and M3 Pro/Max (`white:kbd_backlight`) for a MacBook Neo with no keyboard backlight and skipping both `ALS and keyboard LED are available` and `the ALS keyboard loop runs`. As a result, `input.auto-keyboard-light` returns `skip` instead of reporting the missing tool today or passing once the service runs.
+- **Patch, diagnostics, and verification:**
+  1. **ALS keyboard backlight service in `omacom/omarchy`:** already handled upstream by open PRs [omacom/omarchy#14557](https://github.com/omacom/omarchy/pull/14557) (`Automatic keyboard lighting from the ambient light sensor`) and [omacom/omarchy#13148](https://github.com/omacom/omarchy/pull/13148) (`Turn the keyboard backlight on in the dark using the ambient light sensor`), so no duplicate `omacom/omarchy` patch is carried here.
+  2. `patches/omarchy-m-test-kbd-backlight-name.patch` against `omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f`:
+     - Updates `cli/omarchy_m_test/display.py` with `keyboard_light_device()` (preferring exact `kbd_backlight` `leds`, else sorted `*kbd_backlight*` `leds`) and extends `_keyboard_auto()` in `cli/omarchy_m_test/scripts.py` without touching vendored `vendor/omarchy-mac/apple-display-check.sh`.
+     - Adds 5 regression tests across `cli/tests/test_audio_display.py` and `cli/tests/test_core_checks.py`.
+     - Verified on pristine `d868832`: applies cleanly standalone, passes all `cli` unit tests, and on the live J616c (read-only) resolves `Light(name='apple::kbd_backlight', kind='leds', value=0, top=255)` and reports `input.auto-keyboard-light` as `fail` with `omarchy-brightness-keyboard-auto isn't installed` instead of skipping.
+  3. Added read-only `tools/als-kbd-backlight-check.sh` and 54 host unit tests in `tools/tests/als-kbd-backlight-check-test.sh`.
+     - Live on the J616c (`2026-12-03`): `bash tools/als-kbd-backlight-check.sh` exits `1` (`als: PASS` on `aop-sensors-als` `1.330559` lux -> `expected_kbd_pct=100%`, `kbd_led: PASS` on `apple::kbd_backlight` `0/255` `naming=prefixed`, `auto_bin: FAIL`, `auto_service: FAIL`, `manual_handoff: INFO`, `iio_sensor_proxy: INFO`); `bash tools/als-kbd-backlight-check.sh --hardware-only` exits `0`.
+- **Host verification once `omacom/omarchy#14557` lands:**
+  - Run `bash tools/als-kbd-backlight-check.sh --require-manual-handoff` and confirm `result: PASS (0 issues)`, `omarchy-brightness-keyboard-auto.service` `active (running)`, covering the notch lights `apple::kbd_backlight`, and shining light dims it to `0/255`.
+
 ### 9.114 Hardware H.264 encode benchmark omits `-pix_fmt nv12` in `omarchy-m-test` (2026-12-03)
 
 Task: **OMS-63** (Clocktopus Goal G-20).
@@ -2977,6 +3166,64 @@ Task: **OMS-63** (Clocktopus Goal G-20).
     mv -f ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py.oms63-bak \
       ~/.local/share/omarchy-m-test/omarchy_m_test/engines.py
     ```
+
+### 9.115 OMS-64: `lab test --gpu-benchmark` opaque exit 4 on battery (and AC), fail-fast AC preflight, and desktop Mac detection (2026-12-03)
+
+- **Symptom:** During the earlier audit while running on battery (`ac: "offline"`), `lab test --gpu-benchmark` exited `4` with the opaque error `"Benchmark result failed its privacy/schema boundary; nothing was signed, written or uploaded."` instead of refusing cleanly before running workloads with a clear "plug in AC power" message.
+- **Root cause (`omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f`, v0.2.3, matching both unpacked `~/.local/share/lab/engine/*/omarchy-m-test/omarchy_m_test` (`0.2.3`) and standalone `~/.local/share/omarchy-m-test/omarchy_m_test` (`0.2.0`)):**
+  1. **Stale bundled GPU benchmark schema (`cli/omarchy_m_test/gpu_native/report.schema.json` vs `schema/gpu-benchmark-v1.schema.json`) — exact trigger of exit `4`:**
+     - `schema/gpu-benchmark-v1.schema.json` explicitly allows `"ac": {"enum": ["online", "offline", "unknown"]}` and `"status": {"enum": ["pass", "fail", "unsupported", "guard-inconclusive"]}` — `ac == "offline"` itself did **not** violate the schema.
+     - Instead, `lab test` launches the embedded Python engine with `LAB_TEST=1` (`internal/labtest/labtest.go`), so `omarchy_m_test/__init__.py` sets `TOOL_NAME = "lab"` and `gpu_benchmark.execute()` writes `"tool": {"name": "lab", ...}`.
+     - When `lab test` was introduced, `schema/gpu-benchmark-v1.schema.json:27` was updated to `"enum": ["omarchy-m-test", "lab"]`, **but `cli/omarchy_m_test/gpu_native/report.schema.json:27` (the copy read at runtime by `bundled.gpu_document_schema()`) was left at `"const": "omarchy-m-test"`**.
+     - Reproducing against `RealHost` on the J616c confirmed: with `TOOL_NAME = "omarchy-m-test"`, `gpu_schema.errors()` returned `[]` on an offline `guard-inconclusive` document; with `TOOL_NAME = "lab"`, `gpu_schema.errors()` returned `["$.tool.name: must be 'omarchy-m-test'"]` against `report.schema.json` (and `[]` against `schema/gpu-benchmark-v1.schema.json`).
+     - Because `gpu_benchmark.cli()` only checks `gpu_schema.errors()` *after* `execute()` returns, this drift broke **every** `lab test --gpu-benchmark` invocation: on battery it masked `ac-not-confirmed` behind exit `4` `"privacy/schema boundary"`, on AC it would run all 65 Vulkan benchmark invocations for minutes and then discard the entire result with exit `4`, and in `lab test --gpu-compare` it rejected any saved document whose `tool.name` was `"lab"`. CI missed it because `test_lab_test.py` tested only normal `--dry-run` reports and no test compared `report.schema.json` with `schema/gpu-benchmark-v1.schema.json`.
+  2. **Missing fail-fast AC preflight and opaque error output (`cli/omarchy_m_test/gpu_benchmark.py`):**
+     - `gpu_benchmark.cli()` did not check `snapshot(host)` before entering `execute()`, so even with a fixed schema on battery it ran `stack()` (`pacman -Q`, `/proc/config.gz`), spawned `gpu-benchmark compute` (`launcher.py` `guard()` -> `ac-not-confirmed`), wrote an empty `guard-inconclusive` JSON file, and printed only `<workload>: guard-inconclusive` without `case['reason']` or any mention of AC power.
+     - On schema validation failure, lines 260–264 discarded `gpu_schema.errors()` completely instead of printing the schema error paths (which in `gpu_schema.py` contain only JSON paths and rule text, never raw field values).
+  3. **Desktop Mac AC misclassification (`cli/omarchy_m_test/gpu_native/launcher.py`):**
+     - `launcher.py:snapshot()` only globbed `/sys/class/power_supply/*/online`, returning `"unknown"` on a desktop Mac (`Mac mini`, `Mac Studio`, `iMac`, `Mac Pro`) with no `online` files or `"offline"` when idle `tps6598x-source-psy-*` USB-C controllers reported `online=0`.
+     - Because `launcher.py:guard()` (pinned by `LauncherGuards.test_own_memory_and_thermal_guards_fail_closed`) and `gpu_benchmark.py:cooled()` both fail closed unless `h['ac'] == 'online'`, desktop Macs would be refused with `ac-not-confirmed`.
+- **Deliverables & verification:**
+  1. `patches/omarchy-m-test-gpu-benchmark-ac.patch` against `omacom/omarchy-maclab` `main` `d868832dff392154180678f827ac497d38e3ad7f` (upstream PR target: **`omacom/omarchy-maclab` `main`**; leaves the C/GLSL helper sources hashed in `gpu-benchmark-build.json` untouched):
+     - Syncs `cli/omarchy_m_test/gpu_native/report.schema.json` (`"enum": ["omarchy-m-test", "lab"]`, byte-identical to `schema/gpu-benchmark-v1.schema.json`).
+     - Adds `read_ac()` in `cli/omarchy_m_test/gpu_native/launcher.py`: ignores `scope=Device` peripheral batteries (e.g. `hidpp_battery_0`), treats `type=Mains` (`macsmc-ac`) as authoritative over idle/peripheral USB-C ports, accepts external `online=1` on USB-PD-only systems, confirms wall-powered desktop Macs (`Apple Mac mini`, `Apple Mac Studio`, `Apple iMac`, `Apple Mac Pro`) without a system battery (`present != 0`) as `ac="online"`, and fails closed (`offline`/`unknown`) on laptops (including early bring-up MacBooks lacking a battery driver) and desktop UPS systems.
+     - Updates `cli/omarchy_m_test/gpu_benchmark.py`: after argument checks and risk confirmation (keeping `mac.calls == []` on decline), runs `identify(host)` and `snapshot(host)`; refuses `ac == "offline"` (`"GPU benchmarks require AC power, but this Mac is on battery. Plug in AC power and run again. Nothing ran."`) and `ac == "unknown"` with exit `2` before running any workload, `pacman` query, or file write (both normally and under `--dry-run`); passes `machine` and `start` to `execute()` to avoid duplicate host calls; prints up to 5 concrete `gpu_schema.errors()` paths if validation ever fails; and appends `(<reason>)` to non-passing case lines.
+     - Adds 9 regression tests in `cli/tests/test_gpu_benchmark.py` covering schema parity, `LAB_TEST=1` AC run + `--gpu-compare` + battery refusal, `--dry-run` on battery and AC, `unknown` AC preflight, mid-run stop reason output, concrete schema-path errors, and laptop/desktop `read_ac()` cases.
+     - Verified on pristine `d868832`: `git apply --check` standalone, stacked in forward (`62 -> 66 -> 63 -> 64`) and reverse (`64 -> 63 -> 66 -> 62`) order with OMS-62, OMS-66, and OMS-63 patches, and runtime hunks against temp copies of installed `omarchy-m-test 0.2.0` and unpacked `lab test 0.2.3`.
+     - Passes `cli/scripts/check_boundary.py` (`host boundary ok (56 files)`), `29/29` `tests.test_gpu_benchmark` (`33/33` with `tests.test_lab_test`), `982/982` full `cli` unit tests standalone (`5` skipped), and `996/996` full `cli` unit tests stacked with all four `omarchy-m-test` patches (`5` skipped).
+  2. Live J616c read-only verification (`2026-12-03`):
+     - Patched `launcher.py snapshot` on J616c (`/sys/class/power_supply`: `macsmc-ac` `Mains` `online=1`, `macsmc-battery` `Battery` `scope=System` `present=1`, `tps6598x-source-psy-1-08` `USB` `online=1`, three other `tps6598x` `USB` `online=0`) returned `"ac": "online"`.
+     - Patched `app.main(['--gpu-benchmark', '--accept-gpu-risk'], host)` under `LAB_TEST=1` (`TOOL_NAME="lab"`) with simulated `ac="offline"` on `RealHost` exited `2`, ran only `('gpu-benchmark', ['snapshot'])`, wrote no file, and printed `"GPU benchmarks require AC power, but this Mac is on battery. Plug in AC power and run again. Nothing ran."`.
+  3. Added read-only `tools/gpu-bench-ac-check.sh` and 53 host unit tests in `tools/tests/gpu-bench-ac-check-test.sh`:
+     - Checks AC power readiness (`/sys/class/power_supply/*/{type,scope,present,online}` + `/proc/device-tree/model`, never reading serials, manufacturers, or model names) and inspects installed `lab test` / `omarchy-m-test` copies for the synced `report.schema.json`, pre-benchmark AC preflight in `gpu_benchmark.py`, and desktop-safe `read_ac()` in `launcher.py`.
+     - Live on J616c (`2026-12-03`): default exits `1` (`ac_power: PASS (ac=online form_factor=laptop mains=1/1 ext_online=2/5 system_battery=yes)`, flagging all 3 missing fixes in both unpacked `lab test 0.2.3` and standalone `omarchy-m-test 0.2.0`, `6 issues`); `--power-only` exits `0`; `--pkg-dir <patched-tree> --require-cli-fix` exits `0`.
+- **Host trial & undo for Allan (OMS-57 — not run here):**
+  - The durable fix reaches `lab test` when `omacom/omarchy-maclab` merges the PR and cuts a new `lab` release (whose embedded `engine.tar.gz` unpacks into a fresh `~/.local/share/lab/engine/<hash>/`). Until then, to verify standalone `omarchy-m-test` locally without `sudo`:
+    ```bash
+    # Read-only pre-check
+    bash tools/gpu-bench-ac-check.sh || true
+
+    # Back up the three files in standalone omarchy-m-test
+    base=~/.local/share/omarchy-m-test/omarchy_m_test
+    cp -a "$base/gpu_benchmark.py" "$base/gpu_benchmark.py.oms64-bak"
+    cp -a "$base/gpu_native/launcher.py" "$base/gpu_native/launcher.py.oms64-bak"
+    cp -a "$base/gpu_native/report.schema.json" "$base/gpu_native/report.schema.json.oms64-bak"
+
+    # Apply only the runtime hunks from patches/omarchy-m-test-gpu-benchmark-ac.patch
+    git -C ~/.local/share/omarchy-m-test apply -p2 \
+      --include='omarchy_m_test/*' \
+      /home/clempe/Projects/omarchy-m4/patches/omarchy-m-test-gpu-benchmark-ac.patch
+
+    # Verify with gpu-bench-ac-check.sh
+    bash tools/gpu-bench-ac-check.sh --pkg-dir "$base" --require-cli-fix
+    ```
+  - Expected output: `bash tools/gpu-bench-ac-check.sh --pkg-dir ~/.local/share/omarchy-m-test/omarchy_m_test --require-cli-fix` exits `0` (`result: PASS (0 issues)`), running `omarchy-m-test --gpu-benchmark --accept-gpu-risk` on battery exits `2` immediately with `"GPU benchmarks require AC power, but this Mac is on battery. Plug in AC power and run again. Nothing ran."`, and running on AC validates and writes `omarchy-m-test-gpu-benchmark.json` (and likewise for `lab test --gpu-benchmark` once updated).
+  - **Undo:**
+    ```bash
+    base=~/.local/share/omarchy-m-test/omarchy_m_test
+    mv -f "$base/gpu_benchmark.py.oms64-bak" "$base/gpu_benchmark.py"
+    mv -f "$base/gpu_native/launcher.py.oms64-bak" "$base/gpu_native/launcher.py"
+    mv -f "$base/gpu_native/report.schema.json.oms64-bak" "$base/gpu_native/report.schema.json"
 
 ### 9.117 OMS-71: MLX Vulkan audit on 32-core J616c — `lab test` `gpu.mlx` venv detection, `gpu_cores: 40` vs 32, FP16 GEMM hardware rate, and GPU memory cap (2026-12-03)
 
@@ -3058,6 +3305,120 @@ Task: **OMS-63** (Clocktopus Goal G-20).
     mv -f "$base/compute.py.oms71-bak" "$base/compute.py"
     ```
 
+### 9.118 OMS-51: Promote `linux-aurora 7.3.0.aurora1-3.1` in `tools/derive-j616c-image` and audit every `IgnorePkg` hold and image workaround (2026-12-03)
+
+- **Scope & motivation:** Promote the natively built `linux-aurora 7.3.0.aurora1-3.1` and `linux-aurora-headers 7.3.0.aurora1-3.1` packages into `tools/derive-j616c-image` in place of `7.3.0.aurora1-2.3`, add concrete binary/ELF/BTF/config verification checks that discriminate `3.1` from `2.3` (covering OMS-50, OMS-58, and OMS-59), and audit every `IgnorePkg` hold, `PKGS` input, and image workaround against live `[omarchy]` edge (`pacman -Q` / `pacman -Si`, read-only) and upstream PR status on `2026-12-03`.
+- **Promoted `3.1` kernel packages (verified SHA-256 on staged packages):**
+  - `linux-aurora-7.3.0.aurora1-3.1-aarch64.pkg.tar.xz`: `1fe7c524b9c9b7395bf252d4aafc76a08d53d4c8ce79b3ec4109946b408c1afc`
+  - `linux-aurora-headers-7.3.0.aurora1-3.1-aarch64.pkg.tar.xz`: `be7716055d0ffcd0aaf74cecb6f35d2ade74a5d882eaf32586c4fb82b6cbea3f`
+  - Source: `aurora-silicon/linux` `main` `db6da7821954eb92abce57b2ade4e2e31f4d3af5` (carrying merged `#1954`, `#2233`, `#3496`, `#3596`, `#3670`, `#3687`, `#3688`, `#3690`, `#3767`/`#3775`, `#3212`, `#3770`, `#3895`, `#3903`, `#3907`) plus CLPC platform profiles without ACPI (built via `#2549`, now merged upstream as `aurora-silicon/linux#3995`) and `patches/linux-t6041-dcp-afk-name-fallback.patch` (OMS-59, `#3768` + T6041).
+  - **Not yet in `3.1`:** `OMS-69` (`patches/linux-t6041-gpu-thermal-sustainable-power.patch`) and `OMS-70` (`patches/linux-t6041-j616c-mtp-touch-states.patch`) were produced later in the G-20 stack and belong to a future `3.2` rebuild or upstream `aurora-silicon/linux` intake.
+- **Empirically verified `3.1` vs `2.3` discrimination in `tools/derive-j616c-image --verify-kernel`:**
+  - All 6 existing checks (`#1954` ANE `26B123`, `#2233` ISP `isp_setfile_snf_radial`, `#3496` 32-core J616C GPU image, `#3596` AVE 27.2 TEXT CRC `05baded1`, `#3690` 32-core ANE preload, `#3687` DCP T6041 S2R fix) remain enforced and pass on `3.1`.
+  - **OMS-50 (`#3767` + `#3775`) in `aurora.ko` (`verify_aurora_stats_and_telemetry()`):**
+    - `#3767`: parses ELF64 `.symtab`/`.text` for `Rings::drain_report` (`*5Rings12drain_report`), finds `mov #0x5fff0000` (`STATISTICS_TYPES`) and `movk #0x1, lsl #32` (`m5::STATISTICS_TYPES`), and verifies at least two distinct `ldrb` offsets from `x2` (`&InitData`) selecting the mask (`self.m5` and `self.v26b123`). Real `3.1`: two offsets `[900, 901]` -> **PASS**; real `2.3`: one offset `[876]` (`self.m5` only) -> **FAIL**.
+    - `#3775`: parses `.rodata` + `.rela.rodata` for the `Build` whose `name` points to `"macOS 27.2 (26B123, iBoot mBoot-20457.41.3)"`, follows `Build.variant` (`+32`), and verifies `Protocol::PSTATE_8MS` (`struct.pack("<QB", 192000, 1)` within the first 96 bytes). Real `3.1`: `(192000, 1)` at offset 24 -> **PASS**; real `2.3`: `(0, 0)` (`Protocol::NONE`) -> **FAIL**.
+  - **CLPC platform profiles (`#3995` merged, built via `#2549`) in `vmlinuz`, `build/.config`, `build/System.map`, and `dtbs/t6041-j616c.dtb`:**
+    - `vmlinuz` (plain ARM64 `Image` or gzipped): contains `devm_platform_profile_register` (offset `24090968` in `3.1`, absent in `2.3`) and `apple_clpc_profile_probe` (offset `29049553` in `3.1`, absent in `2.3`).
+    - `build/.config`: `CONFIG_ACPI_PLATFORM_PROFILE=y` + `CONFIG_APPLE_CLPC=y` (present in `3.1`, absent in `2.3`).
+    - `build/System.map`: `devm_platform_profile_register` + `apple_clpc_profile_probe` (present in `3.1`, absent in `2.3`).
+    - `dtbs/t6041-j616c.dtb`: contains `apple,high-power-mode` (guards against DT regression dropping High Power mode).
+  - **OMS-59 (`#3768`/`#3815` + T6041) in `appledrm.ko` (`verify_appledrm_t6041_afk_fallback()`):**
+    - Parses split `.BTF` without requiring `vmlinux` to find `struct apple_dcp_hw_data` member `afk_name_fallback` (`struct_size=96`, `bit_off=680` -> byte `85` in `3.1`; absent in `2.3`), then reads `apple_dcp_hw_t6041` from `.symtab`/`.rodata` and verifies byte `85 == 1`. Real `3.1`: `1` -> **PASS**; real `2.3`: `.BTF` field absent -> **FAIL**; upstream `#3815`-only (T6030=1, T6041=0): byte `85 == 0` -> **FAIL**.
+  - All checks handle plain `.ko` as well as `.ko.zst`, `.ko.xz`, and `.ko.gz` compressed modules.
+- **Complete hold & workaround audit (`2026-12-03`, live J616c vs `[omarchy]` edge & upstream PRs):**
+  - **Verdict on `IgnorePkg` (`HOLDS`):** **All 6 packages MUST STAY HELD.** Zero `IgnorePkg` holds can safely be dropped today.
+  - **Verdict on non-held `PKGS` & Stage 1/2 pins:** Three items (`aura` Stage 1/2 pin + `M1N1=` + `owner-boot-chain`, `omarchy-mac-boot`/`omarchy-mac` `#209` PKGS overrides, and `aurora-userpages` PKGS override) have now landed in `[omarchy]` edge and are **ready to drop at the next purposeful `EDGE_PINS` bump** (kept in `derive-j616c-image` today only while `EDGE_PINS` remains at the tested 2026-11-28 snapshot). `qemu-user-static` / `qemu-user-static-binfmt` and all 7 other image workarounds **MUST STAY**.
+
+  | Item / Hold / Workaround | Image (`derive-j616c-image`) | Live Mac (`-Q` / root) | `[omarchy]` edge (`-Si` / `master`) | Upstream PR / status (2026-12-03) | Decision & concrete drop criterion |
+  | --- | --- | --- | --- | --- | --- |
+  | `linux-aurora` (`IgnorePkg`) | `7.3.0.aurora1-3.1` (`PKGS`) | `7.3.0.aurora1-2.3` | `7.3.0.aurora4-1` (`omacom/linux-aurora` `ea21b9af9a4c` on `4a42f3105002`, 2026-11-28) | `#3496`/`#3596`/`#3670`/`#3687`/`#3688`/`#3690`/`#3767`/`#3775`/`#3995` merged on `aurora-silicon/linux` `main` (post-`4a42f310`); `#3768` closed as superseded by `#3815` (merged T6030-only, T6041 follow-up PR still needed); OMS-69/70 pending | **MUST HOLD.** Drop once `[omarchy]` ships a `linux-aurora` build that passes all 9 checks in `verify_kernel_tree` (intake past `#3995` + T6041 `afk_name_fallback`). |
+  | `linux-aurora-headers` (`IgnorePkg`) | `7.3.0.aurora1-3.1` (`PKGS`) | `7.3.0.aurora1-2.3` | `7.3.0.aurora4-1` | Lockstep split package of `linux-aurora` | **MUST HOLD.** Drop in lockstep with `linux-aurora`. |
+  | `aquamarine` (`IgnorePkg`) | `0.16.0-1.4` (`PKGS`) | `0.16.0-1.4` | `0.16.0-1.3` (6 patches; lacks `0005` alpha-variant fallback) | `omacom/omarchy-pkgs#2739` **OPEN** | **MUST HOLD.** Drop once `#2739` (or upstream `hyprwm/aquamarine` release) ships in `[omarchy]` with `"not offered by the scanout plane"` in `libaquamarine.so`, or T6041 fw 27 primary plane exposes `XR24`. |
+  | `hyprland` (`IgnorePkg`) | `0.57.2-9.2` (`PKGS`; PR #37 / live Mac carry `0.57.2-11.2`) | `0.57.2-11.2` | `0.57.2-12` (8 patches; lacks `#3854` and direct-scanout fix) | `omacom/omarchy-pkgs#3854` **OPEN**; direct-scanout swapchain fix (PR #37) not yet upstreamed | **MUST HOLD.** Drop once `#3854` and the direct-scanout swapchain fix ship in `[omarchy]` (or primary plane exposes `XR24`). |
+  | `hyprpm` (`IgnorePkg`) | held with `hyprland` | not installed | `0.57.2-12` | Split package of `hyprland` | **MUST HOLD.** Drop in lockstep with `hyprland`. |
+  | `omarchy-hyprland-titlebars` (`IgnorePkg`) | `0.5.0-1` (`EDGE_PINS`) | `0.5.0-1` | `0.7.2-3` (built against `0.57.2-12`) | Plugin ABI-locked to exact `hyprland` build | **MUST HOLD.** Drop in lockstep with `hyprland`. |
+  | `qemu-user-static` + `-binfmt` (`PKGS`, OMS-41) | `1:11.1.3-1` (`#3505`+`#3602`+`#3603`) | `1:11.1.3-1` (2026-11-26 build) | `1:11.1.3-1` (`#3505` `1002` ONLY; built 2026-12-01) | `#3505` **MERGED** (`d4321283050c`); `#3602` (47-bit mmap) **OPEN**; `#3603` (Linux AIO) **OPEN** | **MUST KEEP IN `PKGS`.** Drop only after both `#3602` and `#3603` merge and publish in `[omarchy]`. **Warning on live Mac:** because installed and `[omarchy]` share version `1:11.1.3-1` without an `IgnorePkg` hold, an edge `pkgrel` bump before `#3602`/`#3603` merge would silently drop 47-bit/AIO support. |
+  | `aurora-userpages` (`PKGS`, OMS-41) | `7.3.0.aurora1-41` (Aurora build) | `7.3.0.aurora4-1` (`[omarchy]`) | `7.3.0.aurora4-1` (standalone CLI; omits `/etc/default/grub.d` since `omarchy-mac-boot` sets `user4k=on`) | Shipped in `[omarchy]` `pkgbuilds/aurora-userpages` | **READY AT NEXT `EDGE_PINS` BUMP.** Move from `PKGS` to `EDGE_PINS` and drop the `/etc/default/grub.d/50-aurora-user4k.cfg` check (keep `/usr/bin/userpages` + `grub-console.sh` `user4k=on` checks). |
+  | `omarchy-mac-boot` `20261128-0.1` + `omarchy-mac` `0.2.8-1.1` (`PKGS`, `#209`) | `20261128-0.1` / `0.2.8-1.1` | `20261129-3` / `0.2.12-1` | `20261129-3` / `0.2.12-1` (`0.2.13` cut on `main`) | `omacom/omarchy-mac-pkgs#209` **MERGED** (`bae005ef677e`, 2026-11-29); live `omarchy-mac-first-boot` enables `greetd.service` | **READY AT NEXT `EDGE_PINS` BUMP.** Drop both from `PATCHED`/`PKG_SHA256` once `EDGE_PINS` bumps past `20261129-3` / `0.2.12-1`. |
+  | `aura` Stage 1/2 pin (`5a244b5b`, `M1N1=`, `owner-boot-chain`, OMS-30) | `EDGE_PINS[aura]=1.0.0b13.r20261118-1` + `v1.0.0b17` Stage 1/2 | `1.0.0b17.r20261202-2`; `#M1N1=` commented, `owner-boot-chain.off` | `1.0.0b17.r20261202-2` (`omacom/m1n1` `7feed1009635`: `v1.0.0b17` + `#290/#291/#292/#293/#550/#647`) | Edge `aura` carries `v1.0.0b17` (`aura#265`); live Mac boots edge Stage 2 since 2026-11-29 | **READY AT NEXT `EDGE_PINS` BUMP.** Bump `EDGE_PINS[aura]` to `>= 1.0.0b17.r20261202-2`, verify edge's `stage1.macho` + Stage 2 on a fresh cold boot, then drop `STAGE1`/`STAGE2` overrides, `M1N1=`, and `owner-boot-chain`. |
+  | `kmscon --no-drm` (`install/provisioning/kmscon.sh`, OMS-30) | `sed` injects `--no-drm` | `omarchy-dev 4.6.0.r8775.g35a994f-1` (`msmdrmfb` / `i915drmfb` only) | `omacom/omarchy` `quattro` (`msmdrmfb` / `i915drmfb` only) | `omacom/omarchy#20512` merged (Snapdragon/Intel only; no `appledrmfb`) | **STILL NEEDED.** Drop once `omacom/omarchy` adds `appledrmfb` to `kmscon.sh` (or `appledrm` exposes `XR24` on T6041 fw 27) and the edge image carries it. |
+  | `tools/image/96-speakersafetyd-j616.rules` (OMS-1) | installed in `/etc/udev/rules.d/` | `/etc/udev/rules.d/96-speakersafetyd-j616.rules` active; vendor `95-` ends at `AppleJ615` | `speakersafetyd 3.0.0-1` (no `AppleJ616`) | `AsahiLinux/speakersafetyd` `main` `95-speakersafetyd.rules` lacks `AppleJ616` | **STILL NEEDED.** Drop once `speakersafetyd`'s `/usr/lib/udev/rules.d/95-speakersafetyd.rules` matches `AppleJ616`. |
+  | `tools/image/select-speaker-volume-unlock` + `60-j616c-speaker-volume-unlock.conf` (OMS-48) | installed under `/usr/local/lib/omarchy-j616c/` + `/etc/systemd/system/speakersafetyd.service.d/` | hand copy in `/usr/lib/omarchy-mac/` (unowned by any package) | `omarchy-mac 0.2.12-1` (and `0.2.13` on `main`) omit it | `omacom/omarchy-mac-pkgs#210` **OPEN** | **STILL NEEDED.** Drop both once `#210` merges and `[omarchy]` publishes an `omarchy-mac` release owning `/usr/lib/omarchy-mac/select-speaker-volume-unlock` and its drop-in. |
+  | `core/linux-firmware-realtek` (`DONGLE_FIRMWARE`, OMS-7) | installed from `[core]` | `20261124-1` | `core/20261124-1` (edge Mac image ships no `linux-firmware` split) | Not included in base Mac image | **STILL NEEDED.** Drop once the official Mac image-builder or `omarchy-mac` includes USB dongle firmware by default. |
+  | `tools/image/containerd-user4k.conf` (OMS-41) | `/etc/systemd/system/containerd.service.d/50-user4k.conf` | active (unowned by any package) | none in `omarchy-mac` / `omarchy-settings` / `aurora-userpages` | No upstream vendor drop-in yet | **STILL NEEDED.** Drop once `omarchy-mac` or `omarchy-settings` ships a `containerd` `userpages 4k` drop-in (or runtimes handle 4 KiB userpages per container). |
+  | `tools/image/omarchy-esp-generator` (OMS-12, OMS-15) | `/usr/local/lib/systemd/system-generators/omarchy-esp-generator` | active (unowned by any package) | `omarchy-mac-boot 20261129-3` ships no ESP/Boot generator | Shared `UUID=4F4D-5801` + Boot UUID in `/etc/fstab` | **STILL NEEDED.** Drop once `omarchy-mac-boot` ships a DT-guided ESP/Boot generator or the installer writes unique per-install UUIDs/PARTUUIDs in `/etc/fstab`. |
+
+- **Deliverables & verification:**
+  1. Updated `tools/derive-j616c-image`:
+     - Promoted `PATCHED[linux-aurora]` and `PATCHED[linux-aurora-headers]` from `7.3.0.aurora1-2.3` to `7.3.0.aurora1-3.1` with exact verified SHA-256s in `PKG_SHA256`.
+     - Extracted `verify_kernel_tree ROOT [KVER]` (exposed read-only via `--verify-kernel ROOT [KVER]`) preserving all 6 existing checks and adding `#3767` + `#3775` in `aurora.ko`, `#3995` in `vmlinuz`/`build/.config`/`build/System.map`/`t6041-j616c.dtb`, and OMS-59 (`.BTF` + `.rodata` `apple_dcp_hw_t6041.afk_name_fallback == 1` in `appledrm.ko`).
+     - Documented which non-held `PKGS`/Stage 1-2 items are ready to drop on the next `EDGE_PINS` bump while retaining all 6 required `IgnorePkg` holds.
+  2. Added read-only `tools/j616c-holds-check.sh` and 57 host unit tests in `tools/tests/derive-j616c-image-test.sh`:
+     - Audits `tools/derive-j616c-image` syntax, `3.1` pins, SHA-256 table, `HOLDS`, and all kernel check markers; validates optional `--pkgs-dir` SHA-256s; compares live `pacman.conf` `IgnorePkg` against `HOLDS` (never printing `Server`/`Include`/comments); reports installed vs repo versions and all 9 image workaround states with concrete drop criteria.
+     - Verified live on J616c (`2026-12-03`): `bash tools/j616c-holds-check.sh --pkgs-dir /home/clempe/build/oms57/k-audit` exits `0` (`derive_syntax: PASS`, `derive_pins: PASS`, `staged_pkgs: PASS checked=2`, `live_ignorepkg: PASS (count=6)`, `qemu_pkgrel_note: WARN`, `0 issues, 1 warnings`).
+     - `tools/tests/derive-j616c-image-test.sh` passes 57/57 tests including synthetic ELF64/BTF/vmlinuz/DTB positive & negative fixtures (plain + `.ko.zst`/`.ko.xz`/`.ko.gz` + gzipped `vmlinuz`), `#3815` T6030-only rejection, real staged `3.1` package SHA-256 and unpacked tree verification, real `2.3` discrimination across `#3767`/`#3995`/OMS-59, privacy redaction check, and workaround transition tests.
+  3. Updated `AGENTS.md` hand-fix table (`linux-aurora 7.3.0.aurora1-3.1`) and tool inventory (`tools/j616c-holds-check.sh`).
+- **Next steps (OMS-57 & next macOS image build):**
+  - Read-only check on the Mac before installing `3.1` (OMS-57):
+    ```bash
+    bash tools/j616c-holds-check.sh --pkgs-dir /home/clempe/build/oms57/k-audit
+    ```
+  - On the next macOS/Lima image rebuild (`tools/derive-j616c-image`), bump `EDGE_PINS` to current `[omarchy]` edge, drop the three `READY_AT_NEXT_EDGE_BUMP` items (`omarchy-mac-boot`/`omarchy-mac` `#209` PKGS overrides, `aurora-userpages` PKGS override + `/etc/default/grub.d` check, and `aura` Stage 1/2 pin + `M1N1=` + `owner-boot-chain` after cold-boot verification), and fold in PR #37 (`hyprland 0.57.2-11.2`) and `3.2` (OMS-69/OMS-70) when ready.
+
+### 9.119 OMS-57: J616c audit baseline, reproducible GPU benchmark helper, G-20 stack, and reversible handoff (2026-12-03)
+
+- **Summary & handoff document:** [docs/oms-57-audit-and-handoff.md](docs/oms-57-audit-and-handoff.md) records the complete pre-change `2026-12-02` baseline on the J616c (`linux-aurora 7.3.0.aurora1-2.3`, `lab 0.2.3`: **44 pass, 4 fail, 41 skip** across 89 checks — failures `packages.repositories`, `hardware.drivers`, `display.notch-strip`, `benchmark.h264-encode`, plus `power.idle-draw` warning `16.0 W > 15 W` and skips `gpu.mlx`, `input.auto-keyboard-light`, `input.keyboard-light-follows-room`), the 32-core `G16C B1` GPU roofline analysis (explaining why 100× GPU speedup is physically impossible and cataloging the real GPU/compute fixes across `#3767`/`#3775`, `#3995`, OMS-71, and OMS-69), the staged `linux-aurora 7.3.0.aurora1-3.1` receipt (`db6da7821954` + `#3995` + T6041 `afk_name_fallback`, SHA-256s `1fe7c524…c1afc` and `be771605…ea3f`), the stacked branch and net-new upstream PR routing table, and the reversible host apply, verification, and rollback runbook.
+- **Reproducible GPU benchmark & telemetry helper (`tools/j616c-gpu-bench.sh` + `tools/tests/j616c-gpu-bench-test.sh`):**
+  - Read-only helper running surfaceless GLES 3.2 FP32 ALU + Mem BW (compiled into an EXIT-cleaned temp dir) and MLX Vulkan `4096³` FP32/FP16/BF16 NN & BF16 NT GEMM while capturing warm under-load `agx_stats` (inside the GPU's 16 ms `idle_off_delay_ms` window), `gpu_memory`, `gpu_mem_limit_pct`, DT `apple,core-mask` popcount (`32`), `powerprofilesctl`, `/sys/class/platform-profile`, and AC/battery state — with `--json`, `--out`, `--skip-gles`, `--skip-mlx`, `--dry-run`, and `--mock-dir` for zero-GPU unit tests (strictly skipping private serial/manufacturer/home fields).
+  - Live read-only J616c verification (`2026-12-03`, `7.3.0-1-2.3-ARCH`, AC online, `performance`):
+    - GLES 3.2 (`Apple M4 Max (G16C B1)`): **11.602 TFLOPS FP32** (`89.8%` of `12.93 TFLOPS` peak), **371.74 GB/s Mem BW** (`90.7%` of `410 GB/s` DRAM peak) — matching the `2026-12-02` `custom-gpu-before.json` baseline (`11.522 TFLOPS`, `372.14 GB/s`).
+    - MLX Vulkan (`4096³`, `10` iters): **10.257 TFLOPS FP32**, **10.915 TFLOPS FP16**, **10.986 TFLOPS BF16 NN**, **6.438 TFLOPS BF16 NT** (-41.4% `G16C` `kDirectMatmulRows` gap).
+    - Telemetry flags captured live: `dt_gpu_cores: 32` vs `mlx_gpu_cores: 40` (`gpu_cores_match: false`), `kernel_client_limit_mib: 17640` vs `mlx_memory_size_mib: 18897` (`gpu_memory_overpromise_mib: +1257`), `platform_profiles: []`, and `agx_stats` under load `utilisation_status: stale` / `utilisation_samples: 0` (`agx_stats_healthy: false`).
+- **G-20 stack & upstream audit pruning:**
+  - After live upstream audit across all five target repositories, four PRs already handled upstream were closed (`OMS-50` -> merged `aurora-silicon/linux#3767`/`#3775`; `OMS-58` -> merged `aurora-silicon/linux#3995`; `OMS-60` -> open `omacom/omarchy#18228`; `OMS-67` -> open `omacom/omarchy-maclab#60`) and three split PRs had their duplicate/declined patches trimmed (`OMS-62` dropped `display.notch-strip` -> `omacom/omarchy-maclab#68`; `OMS-40` dropped `omarchy-apply-lock` -> closed `omacom/omarchy#20367`; `OMS-66` dropped ALS loop -> open `omacom/omarchy#14557`/`#13148`), leaving 14 contiguous branches through `OMS-57` (15 with `OMS-72` on top): `OMS-59` -> `OMS-65` -> `OMS-69` -> `OMS-70` -> `OMS-61` -> `OMS-68` -> `OMS-62` -> `OMS-40` -> `OMS-66` -> `OMS-63` -> `OMS-64` -> `OMS-71` -> `OMS-51` -> `OMS-57` -> `OMS-72`.
+- **Staged host handoff (outside git in `~/build/oms57/`, strictly dry-run verified here — no host writes executed):**
+  - `apply-oms57-fixes.sh` (`--dry-run` verified): SHA-256-verifies staged `3.1` kernel packages, verifies rollback `2.3` packages, backs up all touched configs into `/var/backups/oms57/` without overwriting existing `.pre-oms57` copies, clears `~/.local/state/omarchy/powerprofiles/battery` + runs `omarchy-powerprofiles-set autodetect` (OMS-61), installs `tools/image/60-omarchy-io-scheduler.rules` + reloads udev (OMS-60), atomically strips `x-systemd.growfs` from `/` in `/etc/fstab` validated by `findmnt --verify --tab-file` first (OMS-68), removes `log_buf_len=16M` from `/etc/default/grub` + runs `omarchy-mac-limine-cmdline` (OMS-65), trims stale `apple_sep` params + masks `asahi-notch.conf` (OMS-62), wires Touch ID PAM re-arm in `greetd`/`login`/`omarchy-lock-password` (OMS-40), and installs `linux-aurora 7.3.0.aurora1-3.1`.
+  - `undo-oms57-fixes.sh` (`--dry-run` verified): restores every `/var/backups/oms57/*.pre-oms57` file, restores user battery state, cleans temporary drop-ins, and reverts `linux-aurora 7.3.0.aurora1-2.3`.
+  - `run-after-tests.sh`: post-reboot verification runner (`lab test --unattended --dry-run` before/after diff, `tools/j616c-gpu-bench.sh` before/after diff, and all 17 read-only `tools/*-check.sh` scripts).
+  - `open-g20-prs.sh` (`--dry-run` verified): validates all 18 entries in `~/build/oms57/pr-specs/manifest.jsonl`, all 18 body files, contiguous `main -> oms-57-audit-baseline-and-handoff` stacking, and remote `origin` branches; in live mode checks `gh` is authenticated as `allanclempe`, creates/reuses all 18 PRs bottom-up, and links them via `gh stack link --base main ...`.
+- **Staged `3.1` post-reboot acceptance checklist:**
+  1. `uname -r` is `7.3.0-1-3.1-ARCH` and `/sys/class/platform-profile/platform-profile-0/name` is `apple-clpc` (`low-power balanced performance`).
+  2. `journalctl -k -b -p err` has 0 boot errors (no `AFK[ep:20]`, no `G17 Primary Statistics ring stopped`, no `systemd-growfs` `EPERM`), 0 `unknown parameter` warnings, and no `log_buf_len=16M` in `/proc/cmdline`.
+  3. `nvme0n1` runs `[kyber]`, `nvme0n2`/`nvme0n3` run `[none]`, and `udev` logs 0 `-EBUSY` errors.
+  4. `tools/j616c-gpu-bench.sh` matches baseline TFLOPS/BW with `agx_stats` live under load (`utilisation_status: valid`, `utilisation_samples > 0`, `pstate_status: valid`).
+  5. Unplugging AC switches to `balanced` (`schedutil` on all 3 policies) with `power.idle-draw <= 15 W`.
+
+### 9.120 Live `3.1` boot verification and fixing `hardware.drivers` T6041 by-design nodes (2026-12-03)
+
+Allan applied `/home/clempe/build/oms57/apply-oms57-fixes.sh`, rebooted the J616c into **`linux-aurora 7.3.0.aurora1-3.1`** (`7.3.0-1-3.1-ARCH`), and ran `lab test --unattended --dry-run` (plus a second run after re-enabling Bluetooth, which had been manually soft-blocked in the first run):
+
+- **Boot cleanliness (`journalctl -k -b 0 -p err..emerg`):** **0 entries (`-- No entries --`)**.
+  - `apple-dcp 402e00000.dcp: AFK[ep:20]: new service system on channel 1` (`dcp-afk-check.sh`: `PASS`, `system=5 powerlog_service=5 disp0_service=4`, 0 parse errors; OMS-59).
+  - `/sys/class/platform-profile/platform-profile-0`: `name=apple-clpc`, `profile=balanced`, `choices=low-power balanced performance`; `powerprofilesctl` reports `PlatformDriver: platform_profile` across all three profiles (`clpc-platform-profile-check.sh`: `PASS`; OMS-58).
+  - `nvme0n1`: `[kyber]`, `nvme0n2`/`nvme0n3`: `[none]`, `0` `-EBUSY` errors (`nvme-scheduler-check.sh`: `PASS`; OMS-60).
+  - `systemd-growfs`: `0` `crypt_resize()` `EPERM` errors (`growfs-luks-check.sh`: `PASS`; OMS-68).
+  - `modprobe`: `0` `unknown parameter` warnings, runtime notch `card1-eDP-1/notch=shown` (`modprobe-params-check.sh`: `PASS`; OMS-62).
+  - `/proc/cmdline`: `log_buf_len=16M` gone (`wake-edac-pcie-check.sh`: `PASS`; OMS-65).
+  - All 8 host-applied health checks (`clpc-platform-profile`, `dcp-afk`, `wake-edac-pcie`, `battery-power-profile`, `nvme-scheduler`, `growfs-luks`, `modprobe-params`, `j616c-holds`) exit `0` (`PASS`).
+- **Power, thermals, and acoustics on battery:**
+  - `power.idle-draw`: dropped **42.5%** from `16.0 W` avg (`11.6–25.0 W`, `> 15 W` warning) to **`9.2 W`** avg (`8.9–11.2 W`, zero warnings; `9.9 W` avg in the quiet patched run).
+  - `cpu.frequency-scaling`: all three policies (`policy0`, `policy1`, `policy9`) run `schedutil` (`1260`/`1020 MHz` idle) instead of `performance` (`4512`/`2592 MHz`).
+  - `thermal.sensors` & `thermal.fans`: idle `CPU Die Max` dropped from `60.7 °C` to **`47.2 °C`**, and both fans dropped from `1326 / 1428 rpm` to **`0 / 0 rpm`** (silent).
+- **GPU & MLX Vulkan (`tools/j616c-gpu-bench.sh` on `3.1`, captured on battery `balanced`):**
+  - GLES 3.2 FP32 ALU: **`12.393 TFLOPS`** (`95.9%` of `12.93 TFLOPS` peak, up `+7.6%` from `11.522` on `2.3`); Mem BW `366.32 GB/s`.
+  - MLX Vulkan `4096³` (10 iters): **`10.846` FP32** (`+6.5%`), **`11.335` FP16** (`+4.4%`, `95.0%` of `matmad8_agx3` ceiling), **`11.623` BF16 NN** (`+5.8%`), **`6.823` BF16 NT** (`+6.0%`).
+  - Under-load `agx_stats`: `utilisation_status: valid`, `util_device_percent: 99`, `pstate_status: valid`, `pstate: 10`, `achieved_frequency_hz: 1578000000`, `busy_ns: 758175703`, `utilisation_source: firmware-statistics-tag-0x13`, `utilisation_samples: 2`, `agx_stats_healthy: true` (`#3767` + `#3775` verified live on hardware).
+- **Root-causing and fixing the 4th `lab test` failure (`hardware.drivers`, 14 unclaimed nodes):**
+  - On unmodified `lab 0.2.3` with Bluetooth back on (`44 pass, 4 fail, 41 skip`), the 4 failures were `packages.repositories` (OMS-67), `display.notch-strip` (OMS-62), `benchmark.h264-encode` (OMS-63), and `hardware.drivers` (300 claimed, 14 unclaimed).
+  - Inspecting all 14 unclaimed nodes against Linux 7.3 kernel source proved all 14 are intentionally unbound by design:
+    1. `apple,t6041-cluster-pwrgate` (1 node, `/power-gate@50282c000`, compatible `apple,cluster-pwrgate`): initialized via `early_initcall(apple_cluster_pwrgate_init)` in `drivers/soc/apple/apple-cluster-pwrgate.c` (`CONFIG_APPLE_CLUSTER_PWRGATE=y`, explicitly unclaimed because registers are shared with sleep code).
+    2. `apple,t6041-display-power` (2 nodes, `/display-power@502800000` and `/display-power@5048a9c14`): consumed via `of_parse_phandle(..., "apple,display-power", 0)` in `drivers/gpu/drm/apple/dcp.c` for host-driven T6041 suspend-to-RAM.
+    3. `cache` (3 nodes, `/l2-cache-cluster0..2`): ARM64 L2 cache descriptor nodes at DT root (outside `/cpus`), consumed by `drivers/base/cacheinfo.c`.
+    4. `apple,t6041-pmgr-pwrstate` (8 nodes, `dcs_24`..`dcs_31`, all carrying `apple,auto-managed` without `apple,always-on`): fused-off DRAM channels on the 36 GiB / 384-bit binned J616c die, where `apple_pmgr_ps_probe()` (`drivers/pmdomain/apple/pmgr-pwrstate.c:1063-1071`) returns `-ENODEV` (`auto-managed domain %s is off at boot, skipping`).
+  - Added `patches/omarchy-m-test-hardware-drivers-t6041.patch` against `omacom/omarchy-maclab` `d868832` (updating `cli/omarchy_m_test/inventory.py` and `cli/tests/test_inventory.py`), verified cleanly standalone (`974/974` CLI tests) and stacked forward and reverse with all six earlier `omarchy-m-test` patches (`1,009/1,009` CLI tests, `check_boundary.py` clean, zero golden diff).
+  - Running the full 7-patch `omarchy-m-test --unattended --dry-run` quietly on `7.3.0-1-3.1-ARCH` flipped **all 4 original failures + `gpu.mlx` to `PASS`** (**49 pass, 1 fail, 39 skip**): `packages.repositories` `PASS`, `hardware.drivers` `PASS` (`300 claimed, 19 by design, 0 unclaimed`), `display.notch-strip` `PASS`, `benchmark.h264-encode` `PASS` (`197 fps`), `gpu.mlx` `PASS` (`Device(gpu, 0)`, sum `2097152`), `network.bluetooth` `PASS`, `power.idle-draw` `PASS` (`9.9 W`). The lone remaining fail is `input.auto-keyboard-light` (`omarchy-brightness-keyboard-auto isn't installed`), exposed by OMS-66's `apple::kbd_backlight` discovery fix and awaiting OMS-66's `omacom/omarchy` PR.
+
 ### 9.118 Deep sleep #2 hang in `410000000.iommu` fixed (`apcie_sys_gp` auto-PM) and external display + USB-C dock verified across consecutive deep sleeps (OMS-77, 2026-12-07)
 
 Tested the upstream deep-sleep, external-display, and USB-C stack on the 16-inch 32-core J616c (`Mac16,5`, `apple,j616c`, macOS 27.2 `26B123` stub, Stage 1 `aura 1.0.0b17`, Stage 2 `aura 1.0.0b18-gbddf4541` from edge's `aura 1.0.0b18.r20261203-2` package upgraded via `omarchy update` on `2026-12-07`, continuing the unpinned package-owned Stage 2 line from `1.0.0b17.r20261129-1` in `9.96`):
@@ -3082,3 +3443,185 @@ Tested the upstream deep-sleep, external-display, and USB-C stack on the 16-inch
     - 2/2 consecutive deep sleeps with active fixed HDMI (`3a2e00000.dcp`, `dcp_fixed_hdmi_reconnect: DP2HDMI HPD connected:1` back cleanly after both wakes).
     - `systemctl --failed`: 0 failed units.
   - Opened standalone PR `aurora-silicon/linux#5004` (`e80cc2dc2c71` on `main` `403bd959de38`, adding `apcie_wake_late`/`gp_late` wake-timeout reporting on top of `f6433abb81a6`) with a compiled host regression test (`tools/asahi/t6041-sleep-apcie-auto-tests.{c,py}`, registered in `tools/asahi/run-host-tests.py`: 7/7 passing including `--ref 403bd959de38` and 5 mutations `no-save-wake`, `no-clk-wake`, `no-clear-poll`, `wrong-order`, `wake-gp-order`; 0 `checkpatch.pl --strict` errors/warnings), mirrored as `patches/linux-t6041-sleep-wake-auto-apcie.patch`. Open PR `aurora-silicon/linux#4741` (`d91a8dd583`) also adds a save-side `t6041_ps_clear_auto()` call on `ps_apcie_sys_gp`/`ps_apcie_phy_sw` and a wake-side call on `ps_apcie_sys_gp` alongside its broader T6041 auto-PM/idle-power DT changes (defining `t6041_ps_clear_auto()` as `void` vs `#5004`'s `int`), so whichever PR lands second will rebase onto the other. Exact-head `e80cc2dc2c71` boot and consecutive deep-sleep hardware row on J616c is still pending.
+
+### 9.123 GPU-zone `sustainable-power = <48000>` under 10 min of GPU load on the J616c (OMS-69, 2026-12-10)
+
+`aurora-silicon/linux#4071` (draft, `6e39bd6eb580`) carries 9.106's DT fix. RyanTheTide's batched regression run (2026-12-08) was clean on `J413`, `J616s` and `Neo`, but the T6041 it targets isn't in the lab, so this is the first run on a J614c/J616c.
+
+- **Method:** the J616c ran `linux-aurora` `7.3.0-1-4.4` (without #4071) in its Hyprland session. Instead of booting a new DTB, `sustainable_power` on `thermal_zone18..21` (`gpu0..3-thermal`) was written through sysfs (root, gone at reboot). `power_allocator` compares `tzp->sustainable_power` with its own copy on every pass and re-estimates its PID constants when it changes, so this is what the DT property does after bind. Load: `vkmark --size 1920x1080` looped for 600 s, `vkmark` installed for the test and removed after. A logger sampled every 2 s: the four GPU zone temperatures, `sustainable_power`, `k_po`/`k_pu`, `cur_state` of the zones' cooling devices (`cpufreq-cpu0`, `-cpu1`, `-cpu9`, the three CPU clusters) and each cluster's `scaling_cur_freq`. Both runs started from about 52 °C.
+- **Baseline (`0`):** idle shows `k_po=0 k_pu=0`. At t=92 s, the first pass above 90 °C, the zones estimate `sustainable_power=5694`, `k_po=530`, `k_pu=1060`: 9.106's minimum-OPP sum, now seen live. During the first spike (t=92–112 s, peak 105.2 °C) all three clusters drop to their deepest state within 6 s (`cur_state` 17/6/17; cpu0 and cpu9 at 1.8 GHz, cpu1 at 1.02 GHz) and are back at full clock by t=114 s. A second spike (t=222–232 s, 101.8 °C) throttles to 4.1 GHz. CPU throttled for about 32 s in total.
+- **With `48000`:** at t=93 s the zones re-estimate `k_po=4468`, `k_pu=8936`, as 9.106 predicted. The CPU clusters are never throttled (`cur_state` 0 throughout; lowest clocks 4.1/2.59/4.51 GHz, cpufreq's own choice).
+- **Comparison (600 s each):**
+
+  | | `0` (estimated `5694`) | `48000` |
+  | --- | --- | --- |
+  | GPU zone peak / mean | 105.2 / 76.1 °C | 104.4 / 75.7 °C |
+  | Time at or above 90 / 101 °C | about 44 / 8 s | about 44 / 6 s |
+  | CPU throttled | about 32 s, to 1.8/1.02/1.8 GHz | 0 s |
+  | vkmark scores (5 rounds) | 17784–20183 | 17302–19565 |
+  | Below the 118 °C critical trip by | about 13 °C | about 14 °C |
+
+- **Reading:** GPU temperatures are the same in both runs; the spikes follow vkmark's scene changes, not the CPU clocks. Under GPU-only load the estimated 5.7 W budget throttles the CPUs hard for no thermal gain, and 48 W stops that. #4071 behaves as intended on the J616c.
+- **Not covered:** a long combined CPU and GPU load, the case the 48 W budget matters for. The GPU itself is not a cooling device on these zones, so its peaks above the 101 °C trip are the same with or without #4071.
+- **Glitch:** two of about 1,200 temperature reads in the `48000` run came back empty (gpu0 at t=575 s, gpu1 at t=585 s, both at about 70 °C during cool-down). That's a sensor read glitch, not #4071's doing.
+
+### 9.119 Firmware 27.2 opaque-X (`0x4f`) measurement on J616c and T6041 DPMS/sleep resend fix (OMS-95, 2026-12-11)
+
+Measured `omacom/linux-aurora#620` (`carry/4715-fw27-xrgb-offer`, carrying `aurora-silicon/linux#4715` on intake `5a097faf8d8d`) on the J616c (`Mac16,5`, T6041, macOS 27.2 `26B123` firmware, Stage 1 `aura 1.0.0b17`, Stage 2 `aura 1.0.0b18-gbddf4541`) using Scott Jones's prebuilt `linux-aurora 7.3.0.aurora13pr620-1` (`7.3.0-13pr620-1-ARCH`, sha256 `60347986d7556cf6bf76d4db003400ed7d62a760ca6745445138fb694b603c69`):
+
+- **Baseline before `#620` (`linux-aurora 7.3.0.aurora1-4.5`):** `modetest -M apple -p` showed internal `eDP-1` primary plane `35` advertising alpha-only formats (`AB4H AR30 AR24 AB24 NV12 NV16 NV24 P010 P210 P030 P230`, no `XR24`/`XB24`).
+- **On `7.3.0-13pr620-1-ARCH`:**
+  - **Boot (PASS):** `dmesg | grep "opaque X property"` logged `[    0.893362] apple-dcp 402e00000.dcp: opaque X property 0x4f set` with no `refused`. `modetest -M apple -p` confirmed internal `eDP-1` primary plane `35` offered `XR24` and `XB24` (`AB4H AR30 XR24 AR24 XB24 AB24 NV12 NV16 NV24 P010 P210 P030 P230`). Both the internal display (`eDP-1`, `3456x2234@120Hz`, tested in both 10-bit `ARGB2101010` and 8-bit `XRGB8888` with pure truecolor R/G/B/cyan/white blocks) and an external USB-C display (`DP-2`, `602e00000.dcp`, `2560x1440@59.95Hz`, `ARGB8888`) looked normal, and login/passphrase input worked normally. External `t6041-dcpext` primary planes (`61`, `74`, `87`, `100`) stayed alpha-only and did not emit `opaque X property`, matching `iomfb_v27_opaque_x_id()`'s `panel_identity != NULL` gate.
+  - **DPMS off/on gap caught on T6041:** after `hyprctl dispatch 'hl.dsp.dpms("off")'` -> 2 s -> `"on"`, `402e00000.dcp` powered down DISP0 and warm-restarted RTKit (`[  318.730998] apple-dcp 402e00000.dcp: RTKit: Initializing (protocol version 12)`, `IOMFB: power off -> on`), but `opaque X property 0x4f set` did **not** re-fire (`dmesg` retained only the single boot line). In `drivers/gpu/drm/apple/dcp.c`, `dcp_s2r_warm_restart()` and `dcp_s2r_light_running()` call `iomfb_opaque_x_restarted(dcp)`, whereas T6041's wake path (`dcp_t6041_start_internal_hw()` -> `apple_rtkit_power_cycled_return()` -> `dcp_t6041_display_poweron()`, shared by J614c, J616c, J614s, and J616s via `apple,sleep-host-stop`) called `iomfb_v27_idle_cache_reset(dcp)` without calling `iomfb_opaque_x_restarted(dcp)`, leaving `opaque_x_state` stuck at `IOMFB_OPAQUE_X_READY` across DPMS/s2idle/sleep restarts.
+  - Posted the J616c hardware report on `omacom/linux-aurora#620`.
+- **Upstream fix (`aurora-silicon/linux#5580`, `0d48d02a9a86` on `main` `9339a405c7e7`, mirrored in `patches/linux-t6041-opaque-x-restart.patch`):**
+  - Calls `iomfb_opaque_x_restarted(dcp)` alongside `iomfb_v27_idle_cache_reset(dcp)` in `dcp_t6041_start_internal_hw()`, and before `iomfb_pause_presentation(dcp, false)` in `dcp_t6041_stop_dev()`'s `err_unwind` when `!external && powered_off`.
+  - Adds KUnit case `dcp_t6041_start_internal_hw_resets_opaque_x` in `drivers/gpu/drm/apple/dcp_t6041_wake_test.c` (`apple-dcp-t6041-wake`: 6/6 passed; full `dcp-display` KUnit suite on `ARCH=arm64 LLVM=1`: 455 passed, 1 skipped, 0 failed).
+  - Built exact-head test kernel `linux-aurora 7.3.0.aurora13oms95-1` (`7.3.0-13oms95-1-ARCH`, sha256 `3e082492299eb8cad821243fffb14318b610d2b85adf20ef4a95dd0fd52b4721`, headers `251cb686e56fd5e70139e54a05de5fdfb6273f20a01f5810cb2682d955fe2e07`) natively on the J616c (`~/build/oms95-opaque-x`).
+  - Live verification on J616c (`7.3.0-13oms95-1-ARCH`): `eDP-1` primary plane `35` advertises `XR24`/`XB24`, `systemctl --failed` shows `0 loaded units listed.`, and `dmesg | grep "opaque X property"` logs `0x4f set` at boot and after 2/2 consecutive DPMS off/on cycles with no `refused`:
+    ```
+    [    0.890251] apple-dcp 402e00000.dcp: opaque X property 0x4f set
+    [   37.990875] apple-dcp 402e00000.dcp: opaque X property 0x4f set
+    [   52.275461] apple-dcp 402e00000.dcp: opaque X property 0x4f set
+    ```
+  - Opened [aurora-silicon/linux#5580](https://github.com/aurora-silicon/linux/pull/5580) (`fix/t6041-opaque-x-restart` at `0d48d02a9a86`) and cross-linked it on `omacom/linux-aurora#620`.
+
+### 9.120 macOS 27.2 camera parity investigation: ANE MLVNR, AVE MCTF (#5685), uncropped active frame (#5686), lens distortion (#5687), H17 FES auto-adjust + histogram + 1080p60, and PipeWire userspace stack (OMS-100, 2026-12-12)
+
+Root-caused the remaining camera quality gap between Omarchy Linux (`7.3.0-11-1.1-ARCH`, `apple,j616c`, T6041, macOS 27.2 `26B123` firmware, `IMX958`) and native macOS 27.2 on the same MacBook Pro 16-inch M4 Max (`m4-max-16`), verified three open upstream camera PRs at their exact heads, ran two isolated clean-room H17 ISP hardware ablations, produced two minimal zero-`module_param` kernel patches plus a `camera-denoise` board-profile patch, and upgraded the userspace PipeWire + browser stack on `m4-max-16`:
+
+- **Native macOS 27.2 reference vs Linux baseline & ANE MLVNR (`ispane-j616c.afpp`):**
+  - Captured a lossless 45-frame `1920x1080` NV12 (`420v`, 30.0 fps) reference clip natively under macOS 27.2 on the same Mac (stored privately outside git): `Y mean=98.9` (`p5..p95 = 29..166`, `clip>=230 = 0.00%`), median temporal noise `Y=0.46 / U=0.00 / V=0.00`, `lap_var=13.3`, dark specks `0`, warm neutral white balance `R/G=1.188, B/G=0.815`.
+  - Installed `/usr/lib/firmware/apple/ispane-j616c.afpp` (9,480,576 B, sha256 `7a5d4f27e594b852…`, extracted from macOS 27.2 `26B123` on the same Mac; undo: `sudo rm /usr/lib/firmware/apple/ispane-j616c.afpp`) on `m4-max-16`. Upstream extraction still awaits `omacom/omarchy-pkgs#3141`.
+  - Measured `1920x1080` NV12 on `7.3.0-11-1.1-ARCH` in daylight before and after MLVNR:
+    - Without `ispane-j616c.afpp` (`gain=755`): `tY=4.54 / tU=1.36 / tV=1.83`, `lap_var=468.6`, dark specks `~4,836`.
+    - With `ispane-j616c.afpp` (`ANE endpoint set`, `gain=854`): `tY=0.67 / tU=0.40 / tV=0.46`, `lap_var=52.5`, dark specks `~168`, `R/G=1.032, B/G=0.887` (still cooler/flatter and softer/noisier than native macOS).
+
+- **Exact-head hardware verification of open `aurora-silicon/linux` camera PRs on `m4-max-16`:**
+  - **`aurora-silicon/linux#5685` (`14c8b2b89666`, T6041 `26B123` AVE MCTF, build `b1212-155522-c1d0`, jobs `j1212-155521-2251` and `j1212-164238-4a8a`):** both hardware MCTF V4L2 M2M nodes registered cleanly (`/dev/video20` on `283100000.video-codec`, `/dev/video22` on `285100000.video-codec`, sysfs name `apple-ave-mctf`, `VIDIOC_QUERYCAP` card `Apple AVE MCTF`). `aurora-camera-denoise-bench -b ave 1920x1080` (90 frames, `strength=1.00`): `latency_ms p50=9.87, p95=10.42, max=10.60` (~99 fps), `cpu_ms_per_frame=0.39 ms` (`1.2%` CPU at 30 fps vs `9.4%` CPU NEON, 8× lower CPU). On live settled camera frames (`gain=1610, exp=300, 30.6 fps`): `RAW tY=0.70, p90=1.43, lap=33.0` -> `+AVE MCTF tY=0.64, p90=1.30, lap=30.8` (`psnr_y=30.08, psnr_c=46.70, ssim_y=0.9822`), 0 AVE/DART/IOMMU errors. (Note: `m4-max-16` did not come back on reboot out of `j1212-164238-4a8a` and needed a power cycle; `j1212-163756-e611` on the same AVE MCTF code had rebooted cleanly in 36 s.)
+  - **`aurora-silicon/linux#5686` (`e1dc7173ca55`, uncropped `3040x2880` active sensor frame, build `b1212-155522-e373`, job `j1212-162527-5874`):** `test-pr5686-uncropped` PASS: `3040x2880` NV12 streamed 45 frames at `31.15 fps` (`sizeimage=13271040`, 64-byte aligned stride `3072`, `597196800` B exact), `1920x1080` NV12 at `29.85 fps`, `camera.isp PASS`, `camera.frames PASS`, 0 ISP/DART errors.
+  - **`aurora-silicon/linux#5687` (`808b3ec082d3`, factory `distortion_data` sysfs, build `b1212-155523-3407`, job `j1212-163833-125c`):** **3/3 PASS (`outcome: pass`)** (`boot-health PASS`, `test-pr5687-distortion PASS`, `omarchy-m-test PASS`): `apple-isp 580000000.isp: ch 0: factory distortion data cached (ver 0xc306, 4376 bytes)`, `/sys/devices/platform/580000000.isp/distortion_data` readable (4,376 B, 214 non-zero bytes), `1920x1080` NV12 `29.64 fps`, 0 ISP errors.
+
+- **Clean-room H17 ISP hardware ablations (Round-1 `j1212-163756-e611` and Round-2 `j1212-165407-3e5a`):**
+  - Round-1 (`7.3.0-laba697cd3d-9c34`, afternoon light, 27 cases) tested clean-room H17 firmware feature switches individually and cumulatively with zero copied tuning tables. Fourteen individual bits (`SIF_FMT`, `SIFR_HR`, `LTM`, `SEMANTIC`, `CPP`, `CAR`, `TNR_FUSION1`, `TNR_HIGH`, `MBNR_NOCHROMA`, `BODY_FD`, `CHROMA_OFF`, `PREVIEW3`, `AWB_TSTAB`, `AWB_CS`) produced negligible standalone change (`R/G 1.007..1.024, B/G 0.890..0.920, gain 1833..1959`). Enabling `CISP_CMD_CH_FES_OUTPUT_SIZE_AUTO_ADJUST_ENABLE` (`0x0903`) + `CISP_CMD_CH_HISTOGRAM_ENABLE` (`0x0a0f`) immediately snapped white balance warm (`R/G 1.007 -> 1.094`, `B/G 0.902 -> 0.851`), dropped gain (`1912 -> 1681`), lifted shadows (`p5 33 -> 43`), and doubled Laplacian variance (`31.5 -> 57.0` at `0xc0`, `36.2` at `0x80`).
+  - Round-1 also caught that `.desk_view = true` fails on T6041 `26B123` (`IO: failed to send OPCODE 0x0a42 ... desk view setup refused: -62`), so `.desk_view` must stay off on `apple_isp_hw_t6041`.
+  - Round-2 (`7.3.0-labc72e47d0-9dff`, dusk indoor light, `skip=60` 2 s settle, 22 cases) split `0x0903` (`FES_AUTO`) from `0x0a0f` (`HISTOGRAM`) and measured frame-to-frame noise `dfY` separately from AE drift `tY`:
+    - `0x0a0f` alone matched baseline identically (`gain=2377`, `exp=400`, `p5=24`, `dfY=0.70`, `lap=22.7`, `specks=100`).
+    - `0x0903` alone drove the entire transformation: lifted shadows (`p5 24 -> 30`), removed the blue cast (`B/G 0.963 -> 0.931`), held exposure at `300` (30 ms), and doubled optical sharpness (`lap 23.3 -> 49.4` at `0xc0`; `15.0 -> 28.8` at `0x80`).
+    - Adding `0x0a0f` on top of `0x0903` consistently reduced AE gain by ~108 counts (`2770 -> 2663` at `0xc0`, `2851 -> 2742` at `0x80`) and trimmed temporal variance (`tY 3.01 -> 2.70`).
+    - Keeping neutral `0x80` sharpness (`ISP_DEFAULT_SHARPNESS`) instead of boosting to `0xc0` once `0x0903` is active remained sharper than the old `0xc0` baseline (`lap 28.6 vs 23.3`) while cutting `dfY` by 16% (`0.89 -> 0.75`), `p90df` by 19% (`1.55 -> 1.25`), and dark ringing specks by 73% (`815 -> 221`).
+    - Chaining hardware AVE MCTF (`aurora-camera-denoise-bench -b ave`) onto the H17 output lowered `dfY 0.75 -> 0.58`, `p90df 1.23 -> 0.83` (-33%), and specks `350 -> 222` (-37%) at `9.85 ms` p50 / `0.38 ms` CPU/frame (`1.2%` CPU at 30 fps) with identical `Y`, `R/G`, and `B/G`.
+    - Note on `AWB_RGB_COLORSPACE_SET` (`0x831d`): `isp-v4l2.c` advertises `V4L2_COLORSPACE_REC709` (`BT.709`), so setting Display-P3 (`1`) without changing V4L2 colorimetry would mismatch primaries; left untouched.
+
+- **Clean zero-`module_param` kernel patches & exact-head verification (`j1212-173926-899e`, `j1212-174425-b7a7`):**
+  - Exported two independent `git format-patch` commits off `aurora-silicon/linux` `main` (`c68151e69afd`), both passing `scripts/checkpatch.pl --strict` (`0 errors, 0 warnings, 0 checks`), `tools/aurora-fwabi/isp-fw-gen.py --check`, and all `tools/asahi/isp-*.py` host tests (not yet sent upstream):
+    - `patches/linux-h17-isp-fes-auto-adjust.patch` (`ff039795719e`): enables `0x0903` before crop setup and non-fatal `0x0a0f` on start for H17 NV12 capture (leaving P010 and legacy untouched), keeps `ISP_DEFAULT_SHARPNESS` (`0x80`) on MLVNR, and updates `isp-cam-test.c` + `tools/asahi/isp-preview-flow-tests.py`.
+    - `patches/linux-t6041-isp-fps60.patch` (`8454e1461d19`): sets `.fps60 = true` on `apple_isp_hw_t6041` and updates `MODULE_PARM_DESC(fps60, ...)`.
+  - Same-evening apples-to-apples comparison on `m4-max-16` (`1920x1080` NV12, `skip=60`, `count=50`, `exposure_dynamic_framerate=1`, 3 minutes apart in dim room light):
+
+    | Build | Gain | Exp / live fps | `y0->y1` (`p5..p95`) | `tY` | `dfY` / `p90df` | `dfU` / `dfV` | `R/G` / `B/G` | `lap_var` (sharpness) |
+    | --- | ---: | --- | --- | ---: | --- | --- | --- | --- |
+    | Stock `7.3.0-11-1.1-ARCH` | `2784` | `400` (`25.45 fps`) | `79.0->69.8` (`22..132`) | `3.27` | `0.78` / `1.23` | `0.36` / `0.40` | `0.940` / `0.982` | `22.0` (`0xc0`) |
+    | Clean stack `7.3.0-lab5d01a863-bb5c` (`j1212-173926-899e`) | **`2475`** | `400` (`25.44 fps`) | **`81.6->72.9` (`27..134`)** | **`2.65`** | **`0.60` / `0.99`** | **`0.27` / `0.33`** | **`0.986` / `0.944`** | **`25.0` (`0x80`)** |
+
+  - Multi-mode & 60 fps wall-clock verification (`j1212-174425-b7a7`, `test-oms100-clean`: **7/7 PASS**, 0 ISP errors in `dmesg`, `camera.isp PASS`, `camera.frames PASS`, restored cleanly to `7.3.0-11-1.1-ARCH`):
+    - `1920x1080` NV12 @ 30 fps (`dyn=0`): `30.12 fps` (`exp=300`, `bytes=155520000/155520000`)
+    - `1920x1080` NV12 @ 60 fps (`dyn=0`): **`60.07 fps`** (`exp=100`, `bytes=373248000/373248000`)
+    - `1280x720` NV12 @ 60 fps (`dyn=0`): **`59.97 fps`** (`exp=100`, `bytes=124416000/124416000`)
+    - `1920x1080` P010 @ 30 fps (`dyn=0`): `30.33 fps` (`bytes=186624000/186624000`)
+    - `3040x2880` NV12 @ 30 fps (`dyn=0`): `30.45 fps` (`bytes=398131200/398131200`)
+    - Return to `1920x1080` NV12 @ 30 fps (`dyn=1`): `25.82 fps` (`dfY=0.61`, `R/G=0.971, B/G=0.941`, `lap=24.9`).
+
+- **Userspace PipeWire denoise & browser integration on `m4-max-16`:**
+  - Upgraded `aurora-camera-denoise` from `0.1.0-9` (backup `/var/backups/aurora-camera-denoise-0.1.0-9.tar.zst`) to `0.1.0-14` from Aurora's official testing repo (sha256 `8547997ab29d2c154b5baaa50e356449d7ea08a73fffe8003b356298e9181a2f`). Logs switched from `board (no board data), enter gain >= 0` to `board sensor:imx958-uw, enter gain >= 3584, exit < 2816, noise 7.00/5.00`, and `wpctl status` now exposes a single PipeWire source (`MacBook Pro Camera`) with the raw V4L2 node hidden.
+  - Enabled `WebRtcPipeWireCamera` in `/home/clempe/.config/{brave,chrome,chromium}-flags.conf` (`.bak-oms100` backups preserved) so Chromium-family browsers route WebRTC capture through PipeWire (`aurora-camera-denoise`) instead of raw V4L2.
+  - Exported `patches/camera-denoise-j616c-j614c-boards.patch` against `aurora-silicon/camera-denoise` `3e9afc4` (`tests/test_config.c` PASS) and added read-only verifier `tools/j616c-camera-parity-check.sh` (5/5 offline tests PASS; 13/13 required checks PASS live on `m4-max-16`).
+
+
+### 9.121 Retraction of `0x0903` FES auto-adjust and deep low-light camera parity root-cause analysis on J616c (OMS-100, 2026-12-12)
+
+Live evening visual comparison on `m4-max-16` (low-light room, black garment, direct comparison against macOS 27.2 QuickTime on the same Mac) invalidated 9.120's `0x0903` FES auto-adjust patch and drove a systematic 38-case ISP + AVE MCTF + PipeWire root-cause probe (`7.3.0-laba62f4a0c-0d4f`, cached artifact `8a7e1f9714b927d6bee8466f7939042cd17707d6a129ebee62014618e845d7c7`, jobs `j1212-204913-0954` and `j1212-205631-2bb0`):
+
+- **Retraction of `patches/linux-h17-isp-fes-auto-adjust.patch` (`0x0903`):**
+  - On live low-light camera viewing, enabling `CISP_CMD_CH_FES_OUTPUT_SIZE_AUTO_ADJUST_ENABLE` (`0x0903`) introduced a 10-pixel vertical red artifact stripe on the right edge (`V=233`), milky highlight washout, and a ~10× increase in shadow histogram combing. Removed `patches/linux-h17-isp-fes-auto-adjust.patch` from this repo; pure `aurora-silicon/linux#5685` (`14c8b2b89666`, artifact `2a54a8a119a62bb76b6c8e14adbce6ac0d867f2696d084660ae6267d0bd674de`) remains the clean baseline.
+- **Confirmed healthy ISP stages on J616c (`7.3.0-laba62f4a0c-0d4f`, settled 140–180 frames in dim indoor light, `exp=29986 us` at 50 Hz / `33322 us` at 60 Hz):**
+  - **ISP TNR + ANE MLVNR (`ispane-j616c.afpp`):** turning TNR off without MLVNR increases dark frame-to-frame diff 4× (`dDk 2.65 -> 10.78`); enabling MLVNR on top of TNR cuts midtone noise 10.7× (`dMd 8.11 -> 0.76`), dark noise 3.7× (`dDk 2.71 -> 0.74`), and chroma temporal noise 7× (`dTU 1.488 -> 0.214`, `dTV 1.734 -> 0.228`), while converging to the same settled exposure/tone (`Y=104.2` vs `103.1`, `p5=42` vs `42`, `p95=148` vs `149`; earlier frame-40 brightness differences were AE/LTM convergence overshoot).
+  - **LTM (`0x2004` / `0x200a`):** LTM is already enabled by default (`mode=1, gamma=0`); `mode=0` crushes output flat (`Y 119.6 -> 81.5`, `span 116 -> 60`), while `gamma=2` deepens shadows (`p5 42 -> 27`) at the cost of darkening the entire frame (`Y 104.2 -> 62.9`).
+  - **Null ISP switches in dim light:** `MBNR` (`off`/`bypass`/`enableChroma=0`), `TNR HIGH` + `band0` modulation (threshold `30720` > `15200` gain), `CNR off`, `SIFR=0`, `YCCHISTOGRAM_ENABLE`, `LSC_STRENGTH_SET (-1.0)`, `CAMERA_CONTROL (3=1, 4=0)`, `PREVIEW_FRAME_RATE_SET` + `AE_INTEGRATION_TABLE_SET`, early `FD` start, `KNOB_MANUAL_CONTROL_DISABLE` (`0x0a14`), skipping `isp_setfile_unit_shading` / `isp_setfile_snf_radial`, fixed `15 fps` (`vFrSz=12390` still held `29986 us` exposure), and `3040x2880` (`stride=3072`) crop/2×2 downscale all produced equivalent settled dark-room output.
+  - **`AWB_RGB_COLORSPACE_SET` (`0x831d`):** `cs=1` narrowed overall `Cr`/`V` std by ~21% (`2.4 -> 1.9`) and `dTV` by 21% (`0.228 -> 0.179`) — consistent with Display P3 primaries vs Rec.709 (`V4L2_COLORSPACE_REC709`), so `cs=0` (default) remains correct for Rec.709 output.
+  - **`LCE_KNOB_SET` (`0x0a40`):** not a single `u32` scalar (sending `val=128` via `cmd_ch_u32` timed out ISP IPC with `-62` `-ETIME`).
+  - **`ISP_MLVNR_SHARPNESS` (`0xc0` vs `0x80`):** keeping `0xc0` (192) amplifies dark residual temporal jitter by +38% vs neutral `0x80` (128) (`dkT 0.95 -> 0.69`, `dDk 0.96 -> 0.81`, `sp 1.12 -> 0.87`).
+- **Root Cause 1 — Non-recursive 4-frame AVE MCTF (`#5685`) leaves ±1 LSB boiling, slow fog, and chroma flicker:**
+  - Direct `/dev/video21` (scaler) -> `/dev/video14` (`Apple AVE MCTF`) -> `/dev/video21` sweeps confirmed `#5685` works cleanly on T6041 `26B123` (zero DMA faults; on synthetic static `sigma=12` Gaussian noise, `strength=24, level=-1` cuts noise 63% from `sd=11.49/dT=12.99` to `sd=4.37/dT=4.77`, while `level > 24` falls back near passthrough).
+  - However, `#5685` uses the VideoToolbox 4-frame non-recursive FIR session (`delta POCs -1..-4`, slot 1 output never fed back as history). On settled post-MLVNR dark ISP frames (`dDk=0.775, dMd=0.809, d5=0.992, d15=1.169`), even **two chained passes** of `AVE MCTF` wipe out `>=2 LSB` spikes (`4.3% -> 0.2%`) but leave `45%–52%` of static dark pixels toggling `±1 LSB` every frame (`eq1=0.554`, sampled dark pixels 16/16 frames identical to raw ISP), barely touch slow 5–15 frame drift (`d5 0.992 -> 0.873`, `d15 1.169 -> 1.069`), and perform `0%` chroma temporal reduction (`dTU 0.226 -> 0.226`, `dTV 0.250 -> 0.249`).
+  - By contrast, static dark tiles in the macOS 27.2 reference (`raw.nv12`, where `BWTemporalFilterNode` runs with `lowLightBandingMitigationEnabled`) lock `97.3%–98.9%` of pixels at `0` frame-to-frame diff (`d1=0.011..0.027`, `d5=0.059..0.125`, chroma `~0.01`) while keeping full sharpness (`sp=1.16..1.31`).
+- **Root Cause 2 — H17 `V4L2_CID_GAIN` 8× under-report and `aurora-camera-denoise` double-ML-denoise trap:**
+  - Hex dumps of H17 `meta sec3` (`off=0x1874`) on J616c decoded `+0x00` (`u32`) exposure us (`29986`), `+0x04` (`u16`) sensor analog gain Q8 (`aGain`, saturates at `+0x3c = 0x0800 = 8.0×`), `+0x06` (`u16`) overflow digital gain Q8 (`dGain`, `0x0104` in moderate light, `0x0794` in dim evening), and `+0x08` (`u16`) ISP gain Q8 (`0x0100`).
+  - `isp_meta_read_exposure()` in `drivers/media/platform/apple/isp/isp-v4l2.c` currently reads `+0x06` alone (`1861..1940`), under-reporting total sensor gain `((u64)aGain * dGain) >> 8` (`14,288..15,520`, verified with `hr_total_gain=1`) by up to 8× once `aGain` saturates.
+  - Live PipeWire testing on `m4-max-16` revealed a critical interaction: `aurora-camera-denoise`'s `[sensor:imx958-uw]` profile sets `enter-gain = 3584` to launch its half-resolution `h16g-960x540` ANE UNet (trained on MacBook Neo without ISP MLVNR). When triggered on top of J616c's active ISP ANE MLVNR (`mode = on`), `ave_plus_ane` halves spatial sharpness (`sp 0.92 -> 0.45`) and nearly doubles histogram combing (`cAll 0.019 -> 0.031`). Fixing `isp-v4l2.c`'s gain report therefore requires coordinating with `aurora-camera-denoise` so boards running native ISP ANE MLVNR do not stack `h16g-960x540` on top. Likewise, `aurora-camera-denoise`'s `cpu` backend (`denoise_cpu.c`) achieves strong temporal lock (`dDk=0.11, dMd=0.07, dTU=0.042`) via its 12-bit recursive history, but its unconditional `tfloor` in `pass_spatial_y` blurs static scenes down to `sp=0.33`.
+- **Root Cause 3 — Black-shirt contour bands and lifted shadow floor:**
+  - After MLVNR removes high-frequency sensor grain, 8-bit `NV12` shadows quantize into flat plateaus (`cSh=0.037`) whose `±1` LSB edges crawl frame-to-frame; in addition, settled Linux dim-room frames sit higher in the shadows (`p5=41..42, p50=99..104, p95=144..148, span=103..106`) than native macOS (`p5=29, p50=103, p95=166, span=137`). In a blind A/B/C viewing test on `eDP-1`, lowering the shadow floor (Option B, `range=0` decoded as limited) made the black-shirt contour layers disappear visually while `mpv --deband` on lifted `range=1` (Option C) did not (though Option B itself is unshippable because it clips highlights `236..255` and crushes `0..15`).
+- **Clean-room post-MCTF stabilizer prototype verified offline on `m4-max-16` (pending live visual A/B/C):**
+  - Chaining a 4-thread zero-blur 12-bit (`8.4` fixed-point) motion-adaptive recursive temporal stabilizer (3×3 `|d|` + 5×5 `|sum d|` motion reset, zero spatial blur) with static 64×64 Interleaved Gradient Noise (IGN) sub-LSB dithering after `#5685` AVE MCTF (`~6.2 ms/frame` at 1080p NV12) improved settled dim-room captures from `dDk=0.598, dMd=0.593, d5=0.859, dTU=0.215, dTV=0.240, eq1=0.542` to **`dDk=0.173` (3.5×), `dMd=0.108` (5.5×), `d5=0.383` (2.2×), `dTU=0.039 / dTV=0.044` (5.5×), `eq1=0.895`**, with zero ghosting on a synthetic moving dark-on-dark test (`Y=38` block crossing `Y=28` background at 12 px/frame). Adding a smooth 12-bit shadow-toe curve (`Y=16 -> 16.0`, `Y=42 -> 35.1`, `Y>=120` identity, zero highlight clipping or black crushing) deepened `p5 41 -> 34` (`span 103 -> 110`). Staged `/tmp/oms100-abc-live.sh` on the held probe kernel for live visual A/B/C comparison when Allan returns.
+
+### 9.122 Hypervisor-guided H17 ISP parity, live visual sign-off, and clean upstream-ready kernel series (OMS-100, 2026-12-13)
+
+After live visual comparison against native macOS 27.2 showed the userspace stabilizer alone still did not match macOS's warm skin tone, highlight rolloff under direct lighting, and clean shadows, we booted macOS 27.2 (`26B123`) as a 16-core `FEAT_NV2` guest under `aura` (`SPTM_VIRT=1 AURACTL=1 LAB_PROXY=1`), traced the hardware ISP and AVE command rings over `auractl-dcc`, cleanly restored Full Security + FileVault + Omarchy (removing `/boot/efi/aura-boot-lab.macho`), documented the reproducible workflow in `docs/sptm-virt-j616c-runbook.md` (with all extracted guest blobs and traces kept privately outside git), isolated every pipeline delta on `m4-max-16`, obtained visual sign-off against native macOS 27.2 in both natural light and direct overhead lighting, and distilled the result into a clean, zero-knob upstream-ready kernel series:
+
+- **What the hardware command comparison and targeted ablations proved:**
+  - **Right-edge UV stripe root-caused strictly to `0x0903` (`CISP_CMD_CH_FES_OUTPUT_SIZE_AUTO_ADJUST_ENABLE`) on cropped output:** isolated ablation (`j1213-123546-23d1`, build `b1213-123546-1b69`) showed toggling `0x0903` alone drove right-edge chroma error from `edgeUV=5.2/2.5` to `39.6/23.9`, while streaming full uncropped `3040x2880` with `0x0903` enabled (`j1213-125509-e4da`) produced `edgeUV=1.6/1.0`. macOS streams uncropped `3040x2880` safely with `0x0903`; Linux V4L2 apps stream cropped `1920x1080` and must keep `0x0903` off.
+  - **MLVNR `enter_gain=0` must remain always-on when ANE is up:** gating ISP MLVNR at `enter_gain=3584` (`j1213-125509-e4da`, `05_parity_m1_pw_ave`) caused heavy grain (`dY=1.385, eq0=24.0%`) on Linux `1920x1080` + AVE MCTF, confirming Linux should keep `enter_gain=0` whenever the ANE endpoint is active.
+  - **Missing H17 ISP configuration across three layers drove the visual gap:**
+    1. *Noise reduction, sharpening, and MBNR:* keeping neutral `0x80` sharpness (`ISP_DEFAULT_SHARPNESS`) with MLVNR (instead of `0xc0`), sending RNF (`0x0a3d`, `0x14` B), sharpness (`0x0a09=0x80`), and LCE (`0x0a40`, `0x14` B) inside manual knob control (`0x0a13`/`0x0a14`), enabling MBNR (`0x0a3a` with `enable_chroma=0`, `0x0a3b` `0x20`-byte neutral config) with YCC histogram disable (`0x0a38`) and backend lookahead (`0x0a15`, `0x2c` B), and enabling H17 TNR (`0xc100` `unk_10=1` + `0xc120=1`).
+    2. *Tone mapping, highlight recovery, and semantic AWB:* LTM gamma (`0x200a=0`) and mode (`0x2004=1`), HDRC disable (`0x0a48=0`), Rec.709 AWB RGB colorspace (`0x831d=0`), CAR (`0x0164=1`), ANE-gated semantic video (`0x0b17=1`) and semantic AWB (`0x0b18=1`, skipped in Desk View), CPP (`0x0a4b=1`), auto LSC strength (`0x0a4c=0xbf800000`), 30 fps highlight recovery (`0x1008(1)`, `0x1005(0,1)`, `0x1007(0)`, `0x1006(0)`), AWB temporal stabilizer (`0x8327=1`), stats controls (`0x0411=1`/`0x040f=1`), and post-start histogram (`0x0a0f=1`).
+    3. *Face/body detection and face-aware AE:* H17 AE gain cap (`0x020c=0x6000`), integration table (`0x0240=4`, `0xd4` B), FD scene metering (`0x820e`), metering mode 3 (`0x8206=3`), exposure bias (`0x0204`), stability (`16/8`), 2-way speed (`0x0243=0x1c1c`), `0x0255=1`, `0x0242(1, 0x7a120)`, post-start `0x820e`/`0x8206` refresh, body detection (`0x5006=1`, `0x0249=1`), and face detection lifecycle (`0x0d03(10,0,1)`, `0x0d05=1`, pre-start `0x0d00` `0xc` B, stop-capture `0x0d01` + `0x0d04` `0xc` B). Because skin-tone semantic AWB and face-weighted AE engage when a subject is in frame, empty-room runs alone could not reveal their full effect.
+
+- **Live hardware ablation and visual parity sign-off on `m4-max-16`:**
+  - Subject-in-frame ablation (`j1213-125509-e4da`): pairing the full H17 ISP configuration (`[B]`) with `aurora-camera-denoise` hardware `Apple AVE MCTF` (`temporal ave, low light ane`) cut static wall temporal noise **36%** vs stock (`dY 0.215 -> 0.138`, `eq0 79.2% -> 86.2%`, `le1 = 100.0%`), aligned white balance (`U 124.0 -> 125.0, V 128.8 -> 128.5`, matching native macOS daytime `125.5 / 128.9`), lifted face brightness (`137.6 -> 140.6`) and dark shirt detail, with clean right edge (`edgeUV 5.1/1.7`).
+  - Live interactive 30.00 fps Wayland preview (`videoconvert ! waylandsink sync=false`, 0 dropped frames, 60 scaler IRQs/s through hardware AVE MCTF; `j1213-131917-355d`) followed by matched natural-light and direct-overhead-lights-on snapshots on both Omarchy Linux (`[B]`) and native macOS 27.2 (kept privately outside git): confirmed matching skin warmth, overhead glare rolloff, and deep blacks, with lower spatial noise under direct lighting (`wall/shirt hf 0.61/0.37` vs macOS `0.75/0.89`). Allan signed off on `[B]` as visual parity.
+
+- **Clean upstream-ready kernel commit series & final hardware verification:**
+  - Stripped all temporary debug `module_param`s on `allanclempe/linux` (`oms100-hr-ae`, head `6cf62bb85d907416c26a2badac8647279fb32c09` above `aurora-silicon/linux` `main` `c68151e69afd`): `#5685` AVE MCTF (`381cfb88df6c`) + `linux-t6041-isp-fps60.patch` (`60be22c71fbe`) + 3 standalone clean-room H17 ISP parity commits (`d3409dc858fb`, `7a645660519f`, `6cf62bb85d90`), exported as `patches/linux-h17-isp-camera-parity.patch` (verified `git am` directly onto `c68151e69afd` and stacked with `linux-t6041-isp-fps60.patch`). Optional newer H17 commands warn non-fatally on rejection so older H17 firmware revisions keep working; legacy (`!h17`) and `P010` paths are untouched.
+  - **Static & unit verification:** `scripts/checkpatch.pl --strict` **0 errors, 0 warnings, 0 checks** on all 5 commits; `ARCH=arm64 LLVM=1 W=1` **0 warnings**; `kunit.py` arm64 LLVM builds clean for both ISP and AVE; UML KUnit (`CONFIG_RANDSTRUCT_NONE=y`) `apple-isp-camera` **41/41 PASS** (`apple-isp-ane` 3/3, `apple-isp-hw` 6/6, `apple-isp-sharedmalloc` 9/9, `apple-isp-v4l2` 17/17, `apple-isp-ipc-layout` 6/6; only 2 UML-only `NO_IOMEM` DAPF cases); all 6 `tools/asahi/{ave-pm,ave-probe-pm,isp-preview-flow,isp-preview,isp-privacy-owner,isp}-tests.py` PASS.
+  - **Final clean hardware boot on `m4-max-16` (`j1213-143351-0bce`, build `b1213-143351-4334`, `7.3.0-lab6cf62bb8-729a`):**
+    - `ISP module params`: only `fps60` (zero temporary debug knobs); both `apple-ave-mctf` nodes registered (`/dev/video14`, `/dev/video20`); `ANE endpoint set`, `isp_2224_01XX.dat`, and `per-module LSC 19x17 (8-bit)` active.
+    - `test-final-clean` **PASS**: raw `1080p30` (`29.92 fps`, `edgeUV=1.1/1.0`), raw `1080p60 -> 1080p30` (`60.11 fps`, `edgeUV=5.2/4.6`, clean return to `30.000 fps`), and PipeWire `aurora_camera_denoise` hardware AVE MCTF (`283100000.video-codec` `+558` IRQs, `521000000.scaler` `+182` IRQs across 90 frames, `Y=107.6, p5/50/95=33/118/182, clip=0.00%, dY=0.483, eq0=54.1%, le1=98.1%, dU=0.347, dV=0.294, edgeUV=1.2/1.4`), with **0 ISP/AVE/ANE warnings or errors** in `dmesg`.
+    - `omarchy-m-test`: `PASS` on `camera.isp`, `camera.frames`, `ane.enabled`, `engines.ane`, and `benchmark.h264-encode` (`202 fps`); machine rebooted cleanly back to known-good `7.3.0-11-1.1-ARCH`.
+  - **Upstream status (`2026-12-13`):**
+    - Opened and **merged** [aurora-silicon/linux#6002](https://github.com/aurora-silicon/linux/pull/6002) (`a2231751fc1b`, `feat/t6041-isp-fps60`, exact head `8be51d807b34` on `main` `60bfc2d08a87`, exact-head J616c run `j1213-150538-44f8`: `59.63 fps` 1080p60, `60.08 fps` 720p60, `29.95 fps` 1080p30, `ANE endpoint set`, `0` ISP errors; approved by `RyanTheTide` and `DjDeveloperr`).
+    - `aurora-silicon/camera-denoise#31` merged (2026-12-12) with generic `[of:apple,center-stage]` DT pre-probe fallback (explicitly covering J614c/J616c), superseding `patches/camera-denoise-j616c-j614c-boards.patch`; `aurora-silicon/linux#5686` and `#5687` also merged into `main`.
+    - Scrubbed the H17 ISP parity series on `main` (`efaeacb1b225`) to satisfy Aurora's provenance policy and `#5688`'s review feedback: dropped `0x0a15` (`be_lasetting`, measured ~0 difference in `j1213-122914-5893`) and unnamed opcodes (`0x040f`, `0x0411`, `0x0242`, `0x0255`), replaced raw `mbnr_cfg` words with named `band_weights[10]=0x80` and `band_enable[5]=1`, started face detection (`0x0d00`) after privacy approval and before `CH_START` with full unwind on `CH_START` failure, and added `isp_test_h17_ae_and_lifecycle` (including failed `CH_START` unwind) and `isp_test_h17_p010_and_legacy_unchanged`. Verified at exact head `7b8b1e61a713` (`checkpatch --strict` 0/0/0, `ARCH=arm64 LLVM=1 W=1 KCFLAGS="-Werror"` 0 warnings, `run-host-tests.py --only isp` 45/45, UML KUnit `apple-isp-camera` 43/43, J616c run `j1213-163253-87c4`: 2 raw 1080p30 start/stop cycles, 1080p60 at `60.10 fps` -> 1080p30, PipeWire `dY=0.157, eq0=84.3%, le1=100.0%, dU=0.046, dV=0.052, edgeUV=0.7/0.7`, `0` ISP/ANE warnings or errors), refreshed `patches/linux-h17-isp-camera-parity.patch`, and opened [aurora-silicon/linux#6007](https://github.com/aurora-silicon/linux/pull/6007) (relating to `#5688`). Kept `m4-max-16` lease held as requested.
+
+### 9.124 Limine UKI rebuilds on modprobe.d, udevd, and cryptsetup updates (OMS-102, 2026-12-16)
+
+On Limine-booted Apple Silicon Macs ([omacom/omarchy-pkgs#2196](https://github.com/omacom/omarchy-pkgs/issues/2196)), `limine-mkinitcpio-hook` installs two PostTransaction initramfs hooks: `90-mkinitcpio-apple-install.hook` (from mkinitcpio 42's `mkinitcpio-install.hook`) rebuilds `/boot/initramfs-*.img`, while `/etc/pacman.d/hooks/90-mkinitcpio-install.hook` (from upstream `limine-entry-tool`) triggers `limine-mkinitcpio-install` to rebuild the Limine UKI on the ESP. Upstream `limine-entry-tool` `1.41.0` stops its first `[Trigger]` block at `usr/bin/lvm` and misses seven first-block `Path` targets that mkinitcpio 42 watches (`usr/lib/systemd/systemd-udevd`, `usr/bin/mdadm`, `usr/bin/pdata_tools`, `usr/lib/libcryptsetup.so`, `usr/lib/libp11-kit.so`, `usr/lib/libpcsclite.so`, `usr/lib/modprobe.d/`). Confirmed in `limine-entry-tool` `1.41.0`'s `limine-mkinitcpio-install` (`collect_kernels()`) that any path target outside `usr/lib/modules/*` sets `rebuild_all=true` and rebuilds every kernel's UKI. An earlier draft PR ([omacom/omarchy-pkgs#2324](https://github.com/omacom/omarchy-pkgs/pull/2324)) remained stuck at `pkgrel=2`, hardcoded the targets, failed `tests/limine-mkinitcpio-hook.sh`'s hook diff check, and lacked hardware validation.
+
+- **Fix (`patches/omarchy-pkgs-limine-uki-hook-targets.patch`, against `omacom/omarchy-pkgs` `07d329e520d9`):**
+  - `pkgbuilds/limine-mkinitcpio-hook/PKGBUILD`: adds `_sync_mkinitcpio_targets()` under `if [[ $CARCH == aarch64 ]]` after `_device_tree_targets()`, dynamically syncing all first-block `Path` targets from `mkinitcpio-install.hook` (excluding `vmlinuz`) into `90-mkinitcpio-install.hook`, keeping `boot/dtbs/*` and `usr/lib/systemd/boot/hwids/*` immediately after `usr/lib/firmware/*`, asserting each synced target appears exactly once and `vmlinuz` does not appear, and bumping `pkgrel` (`2 -> 3`). `x86_64` remains byte-for-byte unchanged.
+  - `tests/limine-mkinitcpio-hook.sh`: checks the synced target set on `aarch64`, keeps `x86_64` unchanged, updates `modprobe` expectations for `aarch64`, and adds transaction replay cases for `modprobe.d` Install/Remove, `systemd-udevd`, `libcryptsetup.so`, `libp11-kit.so`, and `mdadm`.
+  - **Offline verification:** `bash tests/limine-mkinitcpio-hook.sh` **10/10 PASS** in default fixture mode and **10/10 PASS** with `LIMINE_ENTRY_TOOL_SRC` pointed at a real `limine-entry-tool` tag `1.41.0` checkout (`shellcheck` clean).
+- **Live hardware verification on `m1-pro` (`apple,j314s`, `7.3.0-14-1-ARCH`, Limine active, ESP 224 MiB free):**
+  - Built a harmless comment-only `oms102-modprobe-probe 1.0-1` package owning `/usr/lib/modprobe.d/oms102-probe.conf` and built the patched `limine-mkinitcpio-hook 1.41.0-3` `aarch64` package natively with `makepkg`. Pre-test UKI `/boot/efi/EFI/Linux/omarchy_linux-aurora.efi` sha256: `143d9b05a4fd2c76a1b69609aad1d16290e91eae92ee943fff976ba3e24b6e21` (backed up before testing).
+  - **Red test (stock `limine-mkinitcpio-hook 1.41.0-2`):** installing `oms102-modprobe-probe` ran only `90-mkinitcpio-apple-install.hook` (`Updating linux initcpios under /boot (Apple Silicon)...`), updating `/boot/initramfs-linux-aurora.img` (`ff5201fc...` -> `c34add35...`, containing `usr/lib/modprobe.d/oms102-probe.conf`), while `90-mkinitcpio-install.hook` did not run, UKI sha256 stayed `143d9b05a4fd2c76a1b69609aad1d16290e91eae92ee943fff976ba3e24b6e21`, and `objcopy --only-section=.initrd` + `lsinitcpio` confirmed `oms102-probe` was absent from the UKI.
+  - **Green test (patched `limine-mkinitcpio-hook 1.41.0-3`):** installing `oms102-modprobe-probe` ran both `90-mkinitcpio-apple-install.hook` and `90-mkinitcpio-install.hook` in order, rebuilding the UKI to sha256 `7ffda8a8eb90aea3273697dfcb40fab6438d44a33cb20e605fcc427111130059` with `usr/lib/modprobe.d/oms102-probe.conf` present in `.initrd` (`lsinitcpio`). Removing `oms102-modprobe-probe` ran both hooks in order again, removing `oms102-probe` from `.initrd` and restoring the UKI bit-for-bit to `143d9b05a4fd2c76a1b69609aad1d16290e91eae92ee943fff976ba3e24b6e21`.
+  - **Clean revert:** reinstalled cached stock `limine-mkinitcpio-hook 1.41.0-2`, verified `cmp -s` matched the pre-test UKI backup byte-for-byte (`143d9b05a4fd2c76a1b69609aad1d16290e91eae92ee943fff976ba3e24b6e21`), and removed all temporary probe/build/backup files.
+
+### 9.125 M1 iMac speakersafetyd skips incomplete profiles without crash-looping (OMS-103, 2026-12-16)
+
+On M1 iMacs (`apple,j456` and `apple,j457`, [omacom/omarchy#22520](https://github.com/omacom/omarchy/issues/22520)), `speakersafetyd` 3.0.0 ships `/usr/share/speakersafetyd/apple/j456.conf` and `j457.conf` with `# NO VISENSE! TODO` and no `visense_pcm` key under `[Globals]`. Because `omarchy-mac/lib/speaker-safety-profile` previously accepted any existing `$profiles/$maker/$model.conf`, systemd launched `speakersafetyd.service` on boot and the daemon panicked (`Globals/visense_pcm: Missing key`) in a crash-loop until `start-limit-hit` while speakers stayed locked by the kernel anyway.
+
+- **Fix (`patches/omarchy-mac-pkgs-speakersafetyd-visense-check.patch`, against `omacom/omarchy-mac-pkgs` `40841a48f508`):**
+  - `omarchy-mac/lib/speaker-safety-profile`: after confirming `$profiles/$maker/$model.conf` exists and is readable (logging a distinct `unreadable profile` message if `-f` holds but `-r` fails), parses the INI file in pure Bash (`profile_has_visense_pcm()`) to require a valid non-negative integer `visense_pcm` under `[Globals]` (case-sensitive section/key matching `speakersafetyd`'s `Ini::new_cs()` and `parse_int::<usize>`, stripping `#` and `;` full-line and inline comments, last-key-wins, handling `=` and `:` separators, optional whitespace, CRLF, and missing trailing newline). When missing or invalid, prints one clear stderr line (`speaker-safety-profile: skipping <path>: missing [Globals]/visense_pcm; speakers remain locked by kernel`) and exits `1` so systemd skips `speakersafetyd.service` cleanly and `speaker-protection-select` never runs; avoids hard-coding `j456`/`j457` so M1 iMacs auto-recover once upstream completes the profile (`omarchy-mac-pkgs#86`).
+  - `omarchy-mac/vendor/systemd/system/speakersafetyd.service.d/50-omarchy-mac-profile.conf` and `omarchy-mac/README.md`: updated to reflect the loadable-profile check and reference `omarchy-mac-pkgs#86`.
+  - `omarchy-mac/test/speaker-safety-test.sh`: updated existing fixtures to include `[Globals]` + `visense_pcm = 2`, added `j456`/`j457` fixtures matching the shipped profiles plus INI parser edge cases (commented `#`/`;` keys, wrong section, empty value, empty file, wrong-case `[GLOBALS]`/`VISENSE_PCM`, inline-comment-only and non-integer values, duplicate last-key-wins overrides, unreadable profile, `:` separator, inline comments on headers/values, CRLF, missing trailing newline, extra whitespace), and added a section-aware corpus check (with explicit `if`/`else` and no silent skips) when `/usr/share/speakersafetyd/apple/` is present.
+  - **Offline verification:** `bash omarchy-mac/test/speaker-safety-test.sh` (9/9 assertions), `bash omarchy-mac/test/systemd-test.sh`, `bash omarchy-mac/test/all` (100% PASS), `.github/scripts/check-scope`, and `.github/scripts/check-architecture-gates` all passed cleanly.
+- **Read-only live lab verification across 5 Macs and all 26 shipped profiles:**
+  - Ran the patched `speaker-safety-profile` from `/tmp` (without modifying system packages or stopping `speakersafetyd`, cleaning up `/tmp/oms103*` on exit) against live `/proc/device-tree` and `/usr/share/speakersafetyd` on five Apple Silicon Macs, comparing exit codes with installed `/usr/lib/omarchy-mac/speaker-safety-profile`:
+    - `apple,j313` (M1 Air): `orig_rc=0`, `new_rc=0` (empty stderr)
+    - `apple,j314s` (M1 Pro): `orig_rc=0`, `new_rc=0` (empty stderr)
+    - `apple,j604` (M4 MBP 14"): `orig_rc=0`, `new_rc=0` (empty stderr)
+    - `apple,j700` (MacBook Neo, no profile): `orig_rc=1`, `new_rc=1` (empty stderr)
+    - `apple,j616c` (M4 Max MBP 16"): `orig_rc=0`, `new_rc=0` (empty stderr)
+  - Corpus sweep on `apple,j314s` across all 26 shipped profiles in `/usr/share/speakersafetyd/apple/*.conf` via `OMARCHY_MAC_SPEAKER_TREE`: `24/26` passed (`rc=0`, empty stderr) and only `j456.conf` and `j457.conf` were rejected (`rc=1`, single stderr line `missing [Globals]/visense_pcm; speakers remain locked by kernel`).
+
+

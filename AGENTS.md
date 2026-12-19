@@ -52,12 +52,15 @@ row below. A task whose fix lives only on the Mac isn't done.
 | `aquamarine 0.16.0-1.4` built on the Mac and installed by hand: edge's `-1.2` plus omarchy-pkgs#2739's patch 0005 (allocate the alpha variant when the scanout plane lacks XRGB8888); without it Hyprland crash-loops on `format XR24 isn't supported by primary backend`. Replaced `-1.3` (#2739's own base), 2026-11-28 | derivation installs it from `PKGS`, pinned and held, and checks the fallback and `showsAdoptedPicture`; in the 2.3.22 acceptance install (JOURNEY 9.69). Upstream: #2739, or a kernel fix that offers XRGB8888 on T6041 firmware 27 (JOURNEY 9.61, 9.64, 9.65) | OMS-30 |
 | `hyprland 0.57.2-9.2` built on the Mac and installed by hand (replacing `-9.1`, 9.66): edge's `-9` plus `patches/hyprland-alpha-variant-buffer-present.patch`, so `ensureBufferPresent` keeps the frame just rendered when aquamarine's fallback gives one of the monitor's own swapchain buffers in the alpha variant (without it, typed text flickers back and forth); with edge's `omarchy-hyprland-titlebars 0.4.0-6`, and `IgnorePkg = linux-aurora aquamarine hyprland hyprpm omarchy-hyprland-titlebars` so `omarchy update` keeps the patched packages, 2026-11-28 | derivation installs it from `PKGS`, pins edge's titlebars `0.4.0-6` and writes the `IgnorePkg` holds; in the 2.3.22 acceptance install (JOURNEY 9.69). Upstream: omacom/omarchy-pkgs#3854 (JOURNEY 9.62, 9.64, 9.65, 9.66) | OMS-30 |
 | `/etc/omarchy-mac-boot/owner-boot-chain` created by hand, so `omarchy update` passes with the pinned Stage 2 (the boot check accepts only a package-owned `M1N1=`), 2026-11-28 | derivation ships it again (JOURNEY 9.62); in the 2.3.22 acceptance install (JOURNEY 9.69) | OMS-30 |
-| `linux-aurora 7.3.0.aurora1-2.3` installed by hand (`pacman -U`): OMS-53's `2.2` plus `patches/linux-t6041-26b123-32core-ane.patch`, admitting the 32-core J616C's 27.2 (26B123) Neural Engine preload; without it the ANE refuses its firmware (`matches none of 6 firmware profiles`), 2026-11-30 | derivation installs `2.3` itself from the `PKGS` input, pinned and held, and checks the GPU image, the encoder's and ANE's 27.2 builds and the DCP sleep fix in its modules; not yet run (it needs the Mac in macOS) (JOURNEY 9.100). Upstream: aurora-silicon/linux#3690 | OMS-47 |
+| `linux-aurora 7.3.0.aurora1-2.3` installed by hand (`pacman -U`): OMS-53's `2.2` plus `patches/linux-t6041-26b123-32core-ane.patch`, admitting the 32-core J616C's 27.2 (26B123) Neural Engine preload; without it the ANE refuses its firmware (`matches none of 6 firmware profiles`), 2026-11-30 | superseded in the derivation by `7.3.0.aurora1-3.1` (OMS-51, JOURNEY 9.118); upstream aurora-silicon/linux#3690 merged (JOURNEY 9.100) | OMS-47 |
+| `linux-aurora 7.3.0.aurora1-3.1` staged natively on the J616c (OMS-57 trial): `aurora-silicon/linux` `main` `db6da7821954` (carrying merged `#3496`, `#3596`, `#3670`, `#3687`, `#3688`, `#3690`, `#3767`/`#3775`, `#3212`, `#3770`, `#3895`, `#3903`, `#3907`) plus CLPC platform profiles without ACPI (built via `#2549`, now merged upstream as `aurora-silicon/linux#3995`) and `patches/linux-t6041-dcp-afk-name-fallback.patch` (OMS-59, `#3768` + T6041), 2026-12-02 | derivation installs `7.3.0.aurora1-3.1` (and matching `linux-aurora-headers`) from `PKGS`, pinned by SHA-256 and held in `IgnorePkg`, and verifies all 9 kernel/module/DTB invariants via `verify_kernel_tree` (including `#3767`/`#3775` in `aurora.ko`, `#3995` in `vmlinuz`/`build/.config`/`build/System.map`/`t6041-j616c.dtb`, and OMS-59 `apple_dcp_hw_t6041.afk_name_fallback` via `.BTF`/`.rodata` in `appledrm.ko`); OMS-69 and OMS-70 belong to a future `3.2` rebuild or upstream intake; derivation not yet run (needs macOS) (JOURNEY 9.104, 9.118) | OMS-51 |
 | #210's `select-speaker-volume-unlock` and its speakersafetyd drop-in installed by hand in `/usr/lib/omarchy-mac/` and `/etc/systemd/system/speakersafetyd.service.d/`: aurora main's kernel (since linux#3479) needs root to select the speaker interface, or speakersafetyd panics on every start, 2026-11-29 | derivation installs `tools/image/select-speaker-volume-unlock` at `/usr/local/lib/omarchy-j616c/` with `tools/image/60-j616c-speaker-volume-unlock.conf`; test `tools/tests/select-speaker-volume-unlock-test.sh`. Drop both once an omarchy-mac release ships omacom/omarchy-mac-pkgs#210 (JOURNEY 9.72, 9.92) | OMS-48 |
 | Aurora's `aurora-touchid-rearm` installed and `-auth optional pam_aurora_touchid.so` added after the last auth line of `system-auth` and `omarchy-lock-password`, so the password re-arms Touch ID after a lockout, 2026-11-21 | `omarchy-mac 0.2.12-1` now depends on Omarchy's `aurora-touchid-rearm 20261128-1` (root-only `0600` socket, `root-callers-only.patch`, boot-wait unit omitted) and wires `sudo`/`polkit-1` via `lib/touchid-pam`. Lock-screen `omarchy-apply-lock` wiring was declined upstream in `omacom/omarchy#20367` because `aurora-touchid-rearm` intentionally remains root-only (`0600`); `patches/omarchy-mac-pkgs-touchid-rearm-pam.patch` (merged upstream as `omacom/omarchy-mac-pkgs#249`) extends `lib/touchid-pam` to the remaining local root login stacks (`greetd` serving `omarchy-login`, and console `login`) without exposing `sshd` via `system-auth`; check with `tools/touchid-rearm-check.sh` (JOURNEY 9.49, 9.112) | OMS-40 |
 | containerd run under `userpages 4k` (drop-in `containerd.service.d/50-user4k.conf`), so x86 container libraries map on the 16 KiB kernel, 2026-11-25 | derivation installs `tools/image/containerd-user4k.conf`; in the 2.3.22 acceptance install, where the drop-in and the binfmt rule are in force; an x86 container not yet run there (JOURNEY 9.53) | OMS-41 |
 | Patched static `qemu-x86_64` (47-bit layout, Linux AIO, real `trapno`) installed as `/usr/local/bin/qemu-x86_64-oms41`, named by an `/etc/binfmt.d/qemu-x86_64-static.conf` override, so SQL Server 2022 containers start, 2026-11-25; replaced the same day by `qemu-user-static` and `-binfmt` `1:11.1.3-1` built from omacom/omarchy-pkgs#3505, override removed (JOURNEY 9.55) | derivation installs the two packages, the pinned `QEMU_PKGS` input, and checks the package's own rule is the one in force; in the 2.3.22 acceptance install, where the drop-in and the binfmt rule are in force; an x86 container not yet run there (JOURNEY 9.55). Since 2026-11-26 the input is built from #3505 (source build, `1002`), #3602 (`1000`) and #3603 (`1001`) merged, after review; installed on the Mac the same day; `node:22` and SQL Server 2022 run through binfmt (JOURNEY 9.56). Drop the input once omarchy's repo publishes all three | OMS-41 |
 | `linux-aurora 7.3.0.aurora1-4.5` (`d9189590c749909c9e51b79618d5423385f5b8d29590655cb3d79d9d0e3ebbc7`) built natively on the J616c and installed by hand (`pacman -U`, after `4.3`/`4.4` and diagnostic `4.41`–`4.43`): `aurora-silicon/linux` `main` `5a5a613b6553` + `#4907` + `#4741`'s AMCC/DCS `t6041_ps_clear_auto`/`PS_AUTO_STATE` hunks + `t6041_apcie_wake_auto()` / `t6041_gp_pcie_clk()` APCIe auto-PM wake, fixing the deterministic deep sleep #2 hang in `410000000.iommu` (`pcie_dart`), 2026-12-07 | not in `tools/derive-j616c-image` yet (still pins `7.3.0.aurora1-2.3`); standalone fix sent upstream as `aurora-silicon/linux#5004` (`e80cc2dc2c71`, mirrored in `patches/linux-t6041-sleep-wake-auto-apcie.patch`), pending an exact-head J616c hardware run and upstream merge into edge (JOURNEY 9.118) | OMS-77 |
+| `/usr/lib/firmware/apple/ispane-j616c.afpp` (9,480,576 B, sha256 `7a5d4f27e594b852…`, extracted from macOS 27.2 `26B123` on the same Mac) installed by hand so `apple-isp` activates ANE MLVNR (`ANE endpoint set`), 2026-12-12 (undo: `sudo rm /usr/lib/firmware/apple/ispane-j616c.afpp`) | not in installer/image yet: `omacom/omarchy-pkgs#3141` (keep `ispane-*.afpp` in `aurora-fwextract`) is still open upstream; check with `tools/j616c-camera-parity-check.sh` (JOURNEY 9.120) | OMS-100 |
+| `aurora-camera-denoise 0.1.0-14` installed by hand from Aurora's official testing repo (upgrading `0.1.0-9`, backup `/var/backups/aurora-camera-denoise-0.1.0-9.tar.zst`) so WirePlumber hides the raw V4L2 camera node and `boards.conf` matches `[sensor:imx958-uw]`, plus `WebRtcPipeWireCamera` added to `~/.config/{brave,chrome,chromium}-flags.conf` (`.bak-oms100` backups), 2026-12-12 | not in image yet: `omacom/omarchy-pkgs#2084` (package `aurora-camera-denoise` in `[omarchy]`) is still open upstream, and `aurora-silicon/camera-denoise#31` merged generic `[of:apple,center-stage]` pre-probe fallback (superseding `patches/camera-denoise-j616c-j614c-boards.patch`); kernel ISP/MCTF improvements live in merged `aurora-silicon/linux#5686`, `#5687`, and `#6002` (`patches/linux-t6041-isp-fps60.patch`, `a2231751fc1b`), open `#5685` (AVE MCTF), and open `#6007` (`patches/linux-h17-isp-camera-parity.patch`, provenance-clean 3-commit H17 ISP parity series verified at exact head `7b8b1e61a713` in `j1213-163253-87c4`; relates to `#5688`; `linux-h17-isp-fes-auto-adjust.patch` retracted after catching a right-edge red stripe on cropped `1920x1080`, JOURNEY 9.121, 9.122); check with `tools/j616c-camera-parity-check.sh` (JOURNEY 9.120, 9.121, 9.122) | OMS-100 |
 
 ## Where things are
 
@@ -79,13 +82,36 @@ row below. A task whose fix lives only on the Mac isn't done.
 - `tools/touchid-probe.sh` checks Touch ID's state on the Mac without loading anything. With
   `--load` it attaches the Secure Enclave read-only (no xART writes, no keybag) and reports how far
   the driver got (JOURNEY 9.73). Run it at the Mac with sudo, and reboot after `--load`.
+- `tools/j616c-camera-parity-check.sh` (offline tests in `tools/tests/j616c-camera-parity-check-test.sh`)
+  is a read-only check of the J616c camera stack: `isp_2224_01XX.dat` and `ispane-j616c.afpp`
+  firmware, `imx958-uw` sensor and `distortion_data` sysfs, ISP/AVE MCTF/scaler V4L2 nodes,
+  `aurora-camera-denoise` AVE backend + `boards.conf` + WirePlumber raw-node hiding, browser
+  `WebRtcPipeWireCamera` flags, and advertised modes/60 fps (OMS-100, JOURNEY 9.120).
+- `docs/sptm-virt-j616c-runbook.md` documents building `aura` (`SPTM_VIRT=1 AURACTL=1 LAB_PROXY=1`),
+  booting macOS 27.2 (`26B123`) as a 16-core `FEAT_NV2` guest on the J616c for `auractl-dcc`
+  hardware trace capture, and cleanly restoring Full Security + FileVault + Omarchy afterward
+  (OMS-100, JOURNEY 9.122). Keep all guest images and raw traces strictly outside git.
 - `tools/esp-overwrite-same-size.py` replaces a same-size file on an unmounted FAT ESP in place.
   macOS 26.7.3 on this Mac can't mount any FAT volume, so this is how Stage 2 got onto the ESP.
 - `tools/derive-j616c-image` turns an edge image into the J616c image. On the OMS-30 branch it
   builds for a macOS 27.2 stub on omacom's edge stack (`[omarchy]` first, the exact builds pinned in
-  `EDGE_PINS`), with Stage 1 and 2 from aura `v1.0.0b17`; `docs/oms-30-image-plan.md` says what goes
-  in and why (JOURNEY 9.57). Its header has usage. The acceptance image (JOURNEY 9.34) came from the
-  earlier version on Aurora's stack (`AURORA_PINS`, Stage 2 from aura `94d8e6e4`, Aurora's trial).
+  `EDGE_PINS`), with Stage 1 and 2 from aura `v1.0.0b17` and `linux-aurora 7.3.0.aurora1-3.1`;
+  `docs/oms-30-image-plan.md` says what goes in and why (JOURNEY 9.57, 9.118). Its header has
+  usage; `--verify-kernel ROOT [KVER]` runs its kernel/module/DTB verification read-only. The
+  acceptance image (JOURNEY 9.34) came from the earlier version on Aurora's stack (`AURORA_PINS`,
+  Stage 2 from aura `94d8e6e4`, Aurora's trial).
+- `tools/j616c-holds-check.sh` audits `tools/derive-j616c-image` consistency, staged `3.1` package
+  SHA-256s (`--pkgs-dir`), live `pacman.conf` `IgnorePkg` holds vs `[omarchy]` edge versions, and
+  every J616c image workaround with its drop criterion (OMS-51, JOURNEY 9.118); host tests live in
+  `tools/tests/derive-j616c-image-test.sh`.
+- `tools/j616c-gpu-bench.sh` runs read-only reproducible GLES 3.2 FP32/BW and MLX Vulkan
+  FP32/FP16/BF16 GEMM microbenchmarks alongside warm `agx_stats`, `gpu_memory`, DT core-mask,
+  `platform-profile`, and power telemetry (`--json`, `--out`, `--dry-run`, `--mock-dir`); host tests
+  live in `tools/tests/j616c-gpu-bench-test.sh` (OMS-57, JOURNEY 9.119).
+- `docs/oms-57-audit-and-handoff.md` summarizes the `2026-12-02` J616c audit baseline, GPU roofline
+  and fixes, staged `linux-aurora 7.3.0.aurora1-3.1` receipt, all 18 stacked G-20 branches with
+  upstream PR routing, and the reversible host apply, verification, and rollback runbook (OMS-57,
+  JOURNEY 9.119).
 - `patches/j616c-installer.patch` is the installer work: J616c developer admission, the
   `raw-ctxr` Recovery boot mode for aura's raw Stage 1 (upstream's own `macho` mode serves other
   M4 Macs), the J616c's 27.2 (26B123) stub firmware and no other, and camera tuning collection on
@@ -118,6 +144,10 @@ row below. A task whose fix lives only on the Mac isn't done.
   `mmaptest.c` (a static x86-64 program) checks the guest layout cases from the PR's review (JOURNEY 9.56).
   Drop the backport block when moving to qemu 11.2.
   `aiotest.c` checks the AIO cases, and `aioharness.sh` hands it an address in QEMU's own memory.
+  `aiorace.c` (run through the harness with `PROG=./aiorace`) checks the two findings from omarchy-pkgs#3603's
+  review: a guest thread swapping a submitted iocb, and a retried read whose descriptor the guest
+  reused. `smallhost.c` checks omarchy-pkgs#3602's: a host that can't map past 2^47, stood in for with `-B`
+  (JOURNEY 9.101).
   The image no longer uses its binary: the same three fixes now ship as patches in omacom/omarchy-pkgs
   `qemu-user-static` (QEMU 11.1.3): #3505 (source build, `1002`), #3602 (`1000`) and #3603 (`1001`),
   merged for the derivation's input (JOURNEY 9.55, 9.56).
@@ -125,10 +155,10 @@ row below. A task whose fix lives only on the Mac isn't done.
   `VM_TMR_FIQ_ENA_EL2` writes on every core (refuses to stay loaded) and a tracefs script for a
   hanging 2-vCPU guest. Both run at the Mac with sudo.
 - `.agents/skills/sync-upstream-prs/` (linked from `.claude/skills/sync-upstream-prs`) is the
-  repo skill for auditing Allan's Omarchy/Aurora upstream PRs, handling CI/review feedback,
-  keeping PRs mergeable, syncing matching `patches/*.patch` files, and mirroring merged/closed
-  upstream PRs in this repo; its offline tests are in `tools/tests/sync-upstream-prs-test.sh`
-  (OMS-76).
+  repo skill for auditing Allan's Omarchy/Aurora upstream PRs, debating review suggestions and fix
+  paths with a cross-provider peer (Claude Opus / Gemini Neon) before pushing or replying, keeping
+  PRs mergeable, syncing matching `patches/*.patch` files, and mirroring merged/closed upstream
+  PRs in this repo; its offline tests are in `tools/tests/sync-upstream-prs-test.sh` (OMS-76).
 - After a reinstall, Allan's own setup of the Mac (remote access, git, the development tools) comes
   from a script kept on dev-machine-01 at
   `~/.local/share/omarchy-mac-setup/`, outside git: it carries credentials, so it is never
