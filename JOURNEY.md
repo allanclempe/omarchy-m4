@@ -3508,4 +3508,55 @@ On M1 iMacs (`apple,j456` and `apple,j457`, [omacom/omarchy#22520](https://githu
     - `apple,j616c` (M4 Max MBP 16"): `orig_rc=0`, `new_rc=0` (empty stderr)
   - Corpus sweep on `apple,j314s` across all 26 shipped profiles in `/usr/share/speakersafetyd/apple/*.conf` via `OMARCHY_MAC_SPEAKER_TREE`: `24/26` passed (`rc=0`, empty stderr) and only `j456.conf` and `j457.conf` were rejected (`rc=1`, single stderr line `missing [Globals]/visense_pcm; speakers remain locked by kernel`).
 
+### 9.126 M1 MacBook Pro 13" (J293) Omarchy baseline for the macOS comparison: idle power, storage, GPU compute (OMS-108, 2026-12-19)
 
+Goal: compare Omarchy with macOS on the Lab's `m1-baseline-13` (MacBook Pro 13" M1 2020, `j293`, 4 E + 4 P cores, 8-core GPU, 500 GB SSD, Lab-owned) and fix what trails. The Mac's macOS runner is not enrolled (`lab compare --macos` refuses), so this entry is the Omarchy side only; the macOS report comes later (a Maintainer runs `lab macos enroll m1-baseline-13`, then someone runs the printed line in macOS at the Mac). The stack: `linux-aurora 7.3.0.aurora18-2` (`7.3.0-18-2-ARCH`), `mesa-aurora`/`vulkan-aurora 1:27.0.0_devel.20261215`, `aura 1.0.0b21`, captured as Lab package set `oms108-m1-stock`.
+
+- **Baseline (`lab compare` j1219-171025-94d4, `bench-3` extended tier, side A current and side B the same stack as a candidate, so A/B is the noise floor):** every metric agreed within 0–5% except MotionMark (316 vs 417, +31.7% on identical stacks: too noisy on this Mac to judge a fix by).
+
+  | Metric | A | B |
+  | --- | ---: | ---: |
+  | CoreMark one core / all cores | 30,621 / 165,769 | 30,611 / 165,008 |
+  | 7-Zip MIPS | 44,451 | 44,662 |
+  | fio seq read / write (MB/s) | 2,054 / 2,737 | 1,958 / 2,734 |
+  | fio 4K rand read / write (kIOPS) | 267.7 / 42.6 | 267.2 / 42.6 |
+  | STREAM triad / copy (GB/s) | 54.1 / 57.2 | 53.6 / 57.2 |
+  | Speedometer / JetStream | 25.3 / 374 | 25.2 / 370 |
+  | H.264 1080p / HEVC 4K decode (fps) | 466.9 / 122.6 | 466.6 / 122.6 |
+  | llama.cpp prompt GPU / gen GPU / gen CPU (tok/s) | 204.1 / 20.4 / 21.9 | 204.1 / 20.4 / 21.7 |
+  | Idle power, screen on (W) | 4.89 | 4.96 |
+  | 1080p playback / all-core load energy (J) | 50.7 / 403 | 51.6 / 416 |
+  | clpeak (OpenCL), MLX, neural engine | no_driver, no_build, no_build | same |
+
+  For scale, the Lab's macOS 27.2.1 figures for the M1 Pro (`j314s`, same P-core and clock) are CoreMark one core 31,586 (Omarchy here is at 97%) and idle 0.98 W.
+- **Idle power (4.9–5.7 W PSTR):** CPU idle is healthy (`apple_idle` driver, the `CPU PD` state holds about 97% of idle time). The breakdown, measured with `lab exec` on the stock system and every change restored:
+
+  | State (balanced profile unless named) | PSTR |
+  | --- | ---: |
+  | `performance` profile (the power-profiles-daemon default on AC) | 5.78 W |
+  | `balanced` (what `bench-3` sets) | 5.52 W |
+  | owe paused (`kill -STOP owe-render`) | 4.56 W |
+  | owe paused, Wi-Fi `power_save on` | 4.17 W |
+  | owe paused, `tiny-dfr` (Touch Bar) stopped | 4.55 W |
+
+  - The theme's wallpaper is a looping video (`catppuccin-latte` `loops/1-color-fade.mp4`, H.264 1536×1024 at 24 fps) that `owe 0.2.21-4` plays with mpv. Pausing it drops GPU firmware interrupts from 224/s and DCP interrupts from 96/s to 0, and PSTR by **1.0 W**. owe already draws only when mpv reports a new frame (AVD interrupts run at 24.5/s, the video's rate) with `profile=fast` and bilinear scaling, so this is the cost of an animated wallpaper (decode, mpv render, Hyprland recompositing 2560×1600 24 times a second, the DCP flip), not a pacing bug. A product decision, not changed here.
+  - Wi-Fi power save is off on AC by Omarchy's policy (`/etc/NetworkManager/conf.d/omarchy-wifi-powersave.conf`, `wifi.powersave = 2`, to avoid latency spikes; battery turns it on): **0.39 W** on this Mac. Also a policy decision.
+  - Open question: with the lid open (`SW_LID` open), PSTR does not follow the panel backlight: `apple-panel-bl` at 0, 50% and 100% of 509 read 5.508, 5.512 and 5.505 W, although each write reaches the DCP (10–15 DCP interrupts and `actual_brightness` follows). Both DCPs log `IOMFB: Could not find Backlight service` at boot. Either the J293's brightness writes don't reach the panel's LED driver, or PSTR leaves the backlight rail out. Someone at the Mac must look. `bench-3` sets 50% brightness on both systems, so this decides whether the idle comparison with macOS is fair.
+  - Remaining with owe paused: about 4.2–4.6 W with the CPU quiet (136 IPI plus timer interrupts per second, nothing above 0.1% CPU). Power domains left on include `dispext_cpu0`/`dispext_fe` (the external-display DCP, nothing connected) and `venc_sys`. Not split further yet; the macOS figure for this Mac decides whether it is a gap.
+- **Storage, `aurora-silicon/linux#5628`** (batched ARM64 AES-XTS and per-P-core dm-crypt workers, approved, waiting on hardware rows): built for the M1 by `lab build` from its base (`0739ec41`, build `b1219-182442-0131`, `7.3.0-lab0739ec41-f4b9`) and its head (`30c07645`, `b1219-182443-8f61`, `7.3.0-lab30c07645-f377`), and run back to back with `tools/lab-storage-bench.sh` (the `bench-3` fio arguments, Lab-pinned fio 3.43, a fresh fill each pass), jobs `j1219-184145-1f1d` and `j1219-184146-a4f6`. Means of three passes:
+
+  | `bench-3` storage | Base `0739ec41` | #5628 `30c07645` | Change |
+  | --- | ---: | ---: | ---: |
+  | Sequential read (1M QD1) | 2,028 MB/s | 2,292 MB/s | +13.0% |
+  | Sequential write (1M QD1) | 2,558 MB/s | 2,614 MB/s | +2.2% |
+  | Random 4K read (32 jobs) | 241.8 kIOPS | 248.3 kIOPS | +2.7% |
+  | Random 4K write (32 jobs) | 45.6 kIOPS | 50.9 kIOPS | +11.6% (p50 150 → 55 µs) |
+  | Sequential read after the random writes (not in `bench-3`) | 618 MB/s | 561 MB/s | −9.2% |
+
+  The pinned `kcryptd_pc` workers run on `cpu4–7` only: the 2/3-of-peak threshold keeps the M1's E-cores (`cpu_capacity` 459) out, as designed. Both jobs show "timed out" because the Lab's default script limit is 5 minutes; all three passes completed and the scratch files were removed (the script now documents `--script-timeout 20m`).
+- **Storage, copy-on-write fragmentation:** 30 s of `bench-3`'s random 4K writes leave the 8 GiB file in about 1.5 million extents, and the same sequential read then runs at 597–645 MB/s instead of 1,943–2,075 MB/s (3.3× slower), on every kernel tried. `bench-3` fills once and runs its sequential tests first, so it never sees this; a database or VM image on Omarchy's btrfs root would. APFS overwrites unshared blocks in place. `tools/lab-storage-frag-bench.sh` (stock kernel, `j1219-185907-7873`): `autodefrag` gives nothing back (618–626 MB/s), as expected since it ignores direct I/O.
+  - `chattr +C` gives nothing back under fio either (625–628 MB/s), and a trace (`j1219-192546-53aa`) shows the `+C` file going from 2–4 extents to about 65,000 after 5 s of a single fio writer and to 663,000–775,000 after 5 s of 32, whether fio preallocates (`--fallocate=native`) or not (`none`). A plain `dd` overwrite (`oflag=direct conv=notrunc`, one writer, 200 random 4K blocks) of a `+C` file on the same root kept its 50 extents, and 32 concurrent `dd` writers inside a 512 MiB `+C` file added none. So `+C` does keep a file in place for ordinary writers, and something in fio's write path still makes btrfs copy. Not explained yet; `filefrag` before and after is the check.
+  - No snapper timeline snapshots run on this Mac (`TIMELINE_CREATE="no"`, one snapshot from 2026-12-18), so a snapshot taken mid-run is not the cause.
+- **GPU compute (OpenCL):** `bench-3`'s clpeak reports `no_driver` because Omarchy installs no OpenCL runtime on a Mac. `[omarchy]` builds one, `opencl-aurora` (Rusticl from the `mesa-aurora` build). `tools/lab-opencl-probe.sh` unpacks it and `spirv-llvm-translator` into a temporary root (pacman 7 downloads as `alpm`, so the cache directory must be its own) and runs the Lab's pinned clpeak 3.0.5 (`j1219-192545-11a1`): `Apple M1 (G13G B1)`, 8 compute units at 1,278 MHz, global memory bandwidth 56.7–59.1 GB/s, single precision 2.45–2.48 TFLOPS (about 95% of the 8-core GPU's 2.6 TFLOPS). It runs the same under `RUSTICL_ENABLE=asahi`, which `bench-3` sets, and `aurora`: Aurora's Mesa keeps an `asahi` alias for its `aurora` driver. Rusticl warns that Mesa's patched libclc is missing. Installing it costs about 27 MB, since Clang and LLVM are already on the Mac for Mesa. `patches/omarchy-apple-opencl.patch` adds `opencl-aurora` to Omarchy's Apple package list, with a migration for installed Macs (not sent upstream).
+- **Not looked at yet:** llama.cpp generation on the GPU (20.4 tok/s) is slower than on the CPU (21.9 tok/s), although generation is memory-bound and the GPU reaches 59 GB/s in clpeak; MLX and the neural engine have no Omarchy build (`no_build`).
+- **Next:** the macOS report for this Mac, which turns these figures into ratios; #5628's M1 rows on the PR (with the −9% fragmented read); the J293 backlight check at the Mac.

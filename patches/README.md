@@ -372,3 +372,21 @@ bash omarchy-mac/test/all
 ```
 
 To change it, apply it to a branch at `15d39e346bbdcaee07451f2d30286c1899afb2e3`, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 15d39e346bbdcaee07451f2d30286c1899afb2e3 HEAD > patches/omarchy-mac-pkgs-speakersafetyd-visense-check.patch`.
+
+## omarchy-apple-opencl.patch
+
+Omarchy installs no OpenCL runtime on Apple Silicon, so OpenCL programs find no platform and the Mac Lab's `clpeak` benchmarks report `no_driver` on every Mac, while macOS ships OpenCL with the OS. Omarchy's own `[omarchy]` repo already builds one: `opencl-aurora`, Mesa's Rusticl split from the same `mesa-aurora` build. On the M1 MacBook Pro 13" (`m1-baseline-13`, Lab job `j1219-192545-11a1`, unpacked to a temporary root, nothing installed) the Lab's pinned clpeak 3.0.5 found `Apple M1 (G13G B1)` and measured 59.1 GB/s global memory bandwidth and 2.48 TFLOPS single precision, about 95% of the 8-core GPU's peak, under both `RUSTICL_ENABLE=asahi` (what the Lab sets; Aurora's Mesa keeps the `asahi` alias) and `aurora`. It costs about 27 MB on a Mac: `opencl-aurora` (21.7 MiB) and `spirv-llvm-translator` (5.3 MiB); Clang and LLVM are already there for Mesa (JOURNEY 9.126, OMS-108).
+
+- `install/omarchy-aarch64-apple.packages`: adds `opencl-aurora` with the other removable Apple defaults. It stays out of `omarchy-mac`'s dependencies, which hold only what a Mac cannot work without.
+- `migrations/1797673201.sh`: installs it once on Apple Silicon Macs set up before, as the other package migrations do.
+
+Apply against `omacom/omarchy` (`quattro`):
+
+```
+git clone https://github.com/omacom/omarchy && cd omarchy
+git checkout 9623d416d69cca1d4c3429ab9a5e3a58e4eb9f17
+git apply /path/to/omarchy-m4/patches/omarchy-apple-opencl.patch
+bash -n migrations/1797673201.sh
+```
+
+To change it, apply it to a branch at `9623d416d69cca1d4c3429ab9a5e3a58e4eb9f17`, commit there, and regenerate it with `git -c diff.mnemonicPrefix=false diff 9623d416d69cca1d4c3429ab9a5e3a58e4eb9f17 HEAD > patches/omarchy-apple-opencl.patch`.
