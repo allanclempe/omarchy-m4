@@ -1,0 +1,109 @@
+diff --git a/mac-manual/content/12-hardware.md b/mac-manual/content/12-hardware.md
+index cc3e36d..a4e6e8a 100644
+--- a/mac-manual/content/12-hardware.md
++++ b/mac-manual/content/12-hardware.md
+@@ -53,7 +53,7 @@ This is the status on the reference Macs. <span class="status ok">works</span> i
+ 
+ | Area | Status | Notes |
+ | --- | --- | --- |
+-| Apple GPU | <span class="status ok">works</span> | Mesa `vulkan-asahi`, hardware acceleration. A desktop on `llvmpipe` means something is wrong; run `omarchy-mac-gpu-check` to see why it fell back to CPU rendering and get a copyable report snippet. When a session starts on `llvmpipe` or `softpipe`, Omarchy also shows one desktop notice per boot pointing to `omarchy-mac-gpu-check`. |
++| Apple GPU | <span class="status ok">works</span> | Mesa `vulkan-asahi`, hardware acceleration. A desktop on `llvmpipe` means something is wrong; run `omarchy-mac-gpu-check` to see why it fell back to CPU rendering and get a copyable report snippet. When a session starts on `llvmpipe` or `softpipe`, Omarchy also shows one desktop notice per boot pointing to `omarchy-mac-gpu-check`. GTK4 apps default to OpenGL (`GSK_RENDERER=gl`) via `/usr/lib/systemd/user-environment-generators/60-omarchy-mac-gsk-renderer` to avoid a GTK4 Vulkan swapchain crash under memory pressure; to choose another renderer, name it (such as `GSK_RENDERER=vulkan`, GTK's own first choice on Wayland, which still falls back if Vulkan fails) in `~/.config/environment.d/` or `~/.config/uwsm/env`, or mask `/etc/systemd/user-environment-generators/60-omarchy-mac-gsk-renderer` to `/dev/null` system-wide to turn the default off entirely (effective on the next login). |
+ | Internal display, brightness | <span class="status ok">works</span> | The panel includes the strip beside the notch (via `appledrm`'s `show_notch` parameter on older kernels, or `/sys/class/drm/card*-eDP-*/notch` where the driver exposes runtime notch control on Linux 7.3+ kernels) |
+ | Keyboard, backlight, trackpad | <span class="status ok">works</span> | Drivers loaded early, so they work at the passphrase prompt. The backlight follows the ambient light sensor. On the 13-inch M1 MacBook Pro (`MacBookPro17,1`, validated in [omacom/omarchy-mac-pkgs#95](https://github.com/omacom/omarchy-mac-pkgs/issues/95)) and expected on the 13-inch M2 MacBook Pro (`Mac14,7`), `tiny-dfr` (when installed) drives the Touch Bar with media keys first and adaptive brightness. See [Keyboard and trackpad]({{page:keyboard}}). |
+ | Wi-Fi, Bluetooth | <span class="status ok">works</span> | NetworkManager with the iwd backend. Wi-Fi on BCM4378, BCM4387 and BCM4388 chips recovers after resume. Wi-Fi 6E Macs join on 2.4 and 5 GHz: a 6 GHz join passes no traffic with the current firmware. On the MacBook Neo's MT7932, NetworkManager rather than iwd reconnects, so a connect the firmware rejects is retried. |
+diff --git a/omarchy-mac/README.md b/omarchy-mac/README.md
+index 352c386..69f63a8 100644
+--- a/omarchy-mac/README.md
++++ b/omarchy-mac/README.md
+@@ -75,6 +75,10 @@ The desktop keyboard migration runs `omarchy-mac-setup-keyboard` on upgraded Mac
+ 
+ It is a stopgap for two WirePlumber bugs: [#1028](https://gitlab.freedesktop.org/pipewire/wireplumber/-/work_items/1028) (hide-parent never unhides a removed parent's id) and [#1029](https://gitlab.freedesktop.org/pipewire/wireplumber/-/work_items/1029) (removing a create-filter parent crashes or wedges WirePlumber). Exit criterion: remove the watchdog, its unit and its wants link once the WirePlumber that Macs install from Arch Linux ARM or asahi-alarm carries the fixes for both, and logging out and back in no longer wedges audio on an M1 and an M2.
+ 
++## GTK4 renderer default
++
++GTK 4.24 defaults to the Vulkan renderer, which segfaults in `vkAcquireNextImageKHR(VK_NULL_HANDLE)` after `vkCreateSwapchainKHR` fails with `VK_ERROR_OUT_OF_DEVICE_MEMORY` under Mesa's Honeykrisp/Borealis memory reserve on low-memory Macs ([omacom/omarchy#17932](https://github.com/omacom/omarchy/issues/17932); upstream GTK `gdk/gdkvulkancontext.c:1198-1224` continues to acquire after failed swapchain recreation, and the M1/M2 kernel backend lacks the reclaim flag from aurora-silicon/linux#3685 / aurora-silicon/mesa#1416). `omarchy-mac` ships a vendor systemd user-environment generator (`/usr/lib/systemd/user-environment-generators/60-omarchy-mac-gsk-renderer` -> `/usr/lib/omarchy-mac/gsk-renderer-env`) that emits `GSK_RENDERER=gl` on Apple Silicon (`omarchy-hw-apple-silicon`) whenever `GSK_RENDERER` is not already set, so both Hyprland-launched and D-Bus-activated GTK4 apps inherit OpenGL without modifying `omacom/omarchy` core. Naming a renderer (for example `GSK_RENDERER=vulkan`, GTK's own first choice on Wayland, which still falls back if Vulkan fails) in `~/.config/environment.d/` (read earlier by `30-systemd-environment-d-generator`), `~/.config/uwsm/env*` (imported by `omarchy-system-session`), or Hyprland config overrides the default; note that `environment.d` rejects empty values and selecting `vulkan` re-exposes the swapchain crash under memory pressure. To turn the default off entirely across upgrades and let GTK choose on its own, mask `/etc/systemd/user-environment-generators/60-omarchy-mac-gsk-renderer` to `/dev/null`. Changes take effect on the next login. Remove the generator once upstream GTK handles failed swapchain recreation cleanly and the fix reaches Arch Linux ARM.
++
+ ## Software-rendering GPU diagnostic
+ 
+ `omarchy-mac-gpu-check` diagnoses why an Apple Silicon Mac is rendering on the CPU (`llvmpipe` or `softpipe`) instead of the Apple GPU. It gates on `omarchy-hw-apple-silicon`, probes the session's GL renderer through `omarchy-hw-software-rendering --print`, inspects `/proc/cmdline`, `/proc/device-tree/chosen`, `/etc/m1n1.conf` (as an on-disk hint), the device-tree GPU node, `/sys/class/drm` and `/dev/dri`, and boot kernel logs (`journalctl -b -k`, falling back to `dmesg`), and prints both concrete next steps (including any kernel-logged `aurora.g15_accept_text_prefix=0x...` refusal hint) and a compact report snippet for filing issues. `--json` emits the structured diagnosis. It exits `0` when hardware GPU acceleration is active (or on non-Apple hardware) and `1` on fallback or when no Apple GPU render device is active.
+diff --git a/omarchy-mac/lib/gsk-renderer-env b/omarchy-mac/lib/gsk-renderer-env
+new file mode 100755
+index 0000000..503077c
+--- /dev/null
++++ b/omarchy-mac/lib/gsk-renderer-env
+@@ -0,0 +1,9 @@
++#!/bin/bash
++# Default GTK4 to OpenGL on Apple Silicon until upstream GTK handles failed
++# Vulkan swapchain recreation cleanly (omacom/omarchy#17932).
++if omarchy-hw-apple-silicon >/dev/null 2>&1; then
++  if [[ ! -v GSK_RENDERER ]]; then
++    printf 'GSK_RENDERER=gl\n'
++  fi
++fi
++exit 0
+diff --git a/omarchy-mac/test/gsk-renderer-env-test.sh b/omarchy-mac/test/gsk-renderer-env-test.sh
+new file mode 100755
+index 0000000..403d7f6
+--- /dev/null
++++ b/omarchy-mac/test/gsk-renderer-env-test.sh
+@@ -0,0 +1,52 @@
++#!/bin/bash
++set -euo pipefail
++source "$(dirname -- "${BASH_SOURCE[0]}")/base-test.sh"
++
++stage=$(mktemp -d)
++work=$(mktemp -d)
++trap 'rm -rf "$stage" "$work"' EXIT
++"$ROOT/install" "$stage"
++
++helper="$stage/usr/lib/omarchy-mac/gsk-renderer-env"
++gen="$stage/usr/lib/systemd/user-environment-generators/60-omarchy-mac-gsk-renderer"
++[[ -x $helper && ! -L $helper ]] || fail 'gsk-renderer-env helper is staged executable'
++[[ -L $gen ]] || fail 'user-environment-generator symlink is staged'
++[[ $(readlink "$gen") == "../../omarchy-mac/gsk-renderer-env" ]] || fail 'generator points at gsk-renderer-env'
++[[ ! -e $stage/etc/profile.d/60-omarchy-mac-gsk-renderer.sh ]] || fail 'no /etc/profile.d drop-in is staged'
++pass 'gsk-renderer-env helper and vendor generator symlink are staged without /etc files'
++
++bash -n "$helper"
++pass 'gsk-renderer-env passes bash syntax check'
++
++mkdir -p "$work/bin-apple" "$work/bin-other" "$work/bin-empty"
++printf '#!/bin/bash\nexit 0\n' >"$work/bin-apple/omarchy-hw-apple-silicon"
++printf '#!/bin/bash\nexit 1\n' >"$work/bin-other/omarchy-hw-apple-silicon"
++chmod +x "$work/bin-apple/omarchy-hw-apple-silicon" "$work/bin-other/omarchy-hw-apple-silicon"
++
++run_helper() {
++  local bin_dir=$1
++  shift
++  env -i PATH="$bin_dir" "$@" "$helper"
++}
++
++# Off Apple Silicon -> emits nothing.
++out=$(run_helper "$work/bin-other")
++[[ -z $out ]] || fail 'non-Apple host emits no GSK_RENDERER' "$out"
++
++# Missing detector -> fails open and emits nothing (never falls back to host PATH).
++out=$(run_helper "$work/bin-empty")
++[[ -z $out ]] || fail 'missing detector fails open and emits nothing' "$out"
++pass 'non-Apple hosts and missing detector emit nothing'
++
++# On Apple Silicon without a pre-set value -> emits GSK_RENDERER=gl.
++out=$(run_helper "$work/bin-apple")
++[[ $out == "GSK_RENDERER=gl" ]] || fail 'Apple Silicon defaults GSK_RENDERER to gl' "$out"
++pass 'Apple Silicon defaults GSK_RENDERER to gl when unset'
++
++# Inherited values win, including an empty value passed in by the environment.
++out=$(run_helper "$work/bin-apple" GSK_RENDERER=vulkan)
++[[ -z $out ]] || fail 'pre-set non-empty GSK_RENDERER is preserved' "$out"
++
++out=$(run_helper "$work/bin-apple" GSK_RENDERER=)
++[[ -z $out ]] || fail 'inherited empty GSK_RENDERER is preserved' "$out"
++pass 'existing GSK_RENDERER values (including an inherited empty value) win over the default'
+diff --git a/omarchy-mac/vendor/systemd/user-environment-generators/60-omarchy-mac-gsk-renderer b/omarchy-mac/vendor/systemd/user-environment-generators/60-omarchy-mac-gsk-renderer
+new file mode 120000
+index 0000000..a57c66b
+--- /dev/null
++++ b/omarchy-mac/vendor/systemd/user-environment-generators/60-omarchy-mac-gsk-renderer
+@@ -0,0 +1 @@
++../../omarchy-mac/gsk-renderer-env
+\ No newline at end of file
