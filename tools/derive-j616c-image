@@ -15,12 +15,17 @@
 #     alias (OMS-4); the titlebars plugin built for edge's Hyprland;
 #   - installs three patched builds from the PKGS input, each pinned by sha256,
 #     and holds them in pacman.conf's IgnorePkg (HOLDS) so omarchy update keeps
-#     them: linux-aurora 7.3.0.aurora1-2.3 (aurora-silicon/linux 37a19f92,
-#     which carries #1954, #2233, the 32-core J616c's 26B123 GPU image (#3496)
-#     and the encoder's 27.2 build (#3596), plus OMS-53's T6041 deep-sleep
-#     patches (#3670, #3687, #3688) and patches/linux-t6041-26b123-32core-ane.patch
-#     (#3690), the 32-core J616c's 27.2 Neural Engine preload; checked in its
-#     modules; OMS-47, JOURNEY 9.100);
+#     them: linux-aurora 7.3.0.aurora1-3.1 (aurora-silicon/linux main
+#     db6da7821954, carrying #1954, #2233, the 32-core J616c's 26B123 GPU image
+#     (#3496), the encoder's 27.2 build (#3596), OMS-53's T6041 deep-sleep
+#     patches (#3670, #3687, #3688), the 32-core J616c's 27.2 Neural Engine
+#     preload (#3690), OMS-50's G17 tag-32 statistics admission and PSTATE_8MS
+#     telemetry (#3767, #3775), and merged fixes #3212, #3770, #3895, #3903,
+#     #3907, plus CLPC platform profiles without ACPI (merged upstream as
+#     aurora-silicon/linux#3995) and patches/linux-t6041-dcp-afk-name-fallback.patch
+#     (OMS-59, #3768 + T6041); OMS-69 and OMS-70 belong to a future 3.2 rebuild
+#     or upstream intake; checked in its modules, vmlinuz, headers and DTB;
+#     OMS-51, JOURNEY 9.118);
 #     aquamarine 0.16.0-1.4 (edge's 1.2 plus omarchy-pkgs#2739's alpha-variant
 #     scanout fallback: on firmware 27 the T6041 primary plane offers no
 #     XRGB8888, and stock aquamarine makes Hyprland crash-loop); and hyprland
@@ -99,10 +104,14 @@ declare -A EDGE_PINS=(
 # The patched builds from PKGS, and the versions they must install as. Held in
 # IgnorePkg (with hyprpm, Hyprland's split package, and the titlebars plugin
 # built for this Hyprland), so omarchy update keeps them until edge carries
-# the fixes; drop each hold with its package.
+# the fixes; drop each hold with its package (audited in OMS-51, JOURNEY 9.118).
+# omarchy-mac-boot and omarchy-mac (#209) merged upstream and shipped in edge
+# (20261129-3 / 0.2.12-1), alongside edge's aura 1.0.0b17.r20261202-2 and
+# aurora-userpages 7.3.0.aurora4-1: keep them here only while EDGE_PINS stays
+# on the 2026-11-28 tested snapshot, and drop all three on the next EDGE_PINS bump.
 declare -A PATCHED=(
-  [linux-aurora]=7.3.0.aurora1-2.3
-  [linux-aurora-headers]=7.3.0.aurora1-2.3
+  [linux-aurora]=7.3.0.aurora1-3.1
+  [linux-aurora-headers]=7.3.0.aurora1-3.1
   [aquamarine]=0.16.0-1.4
   [hyprland]=0.57.2-9.2
   [omarchy-mac-boot]=20261128-0.1
@@ -131,12 +140,13 @@ declare -A PKG_SHA256=(
   [qemu-user-static-$QEMU_VERSION-aarch64.pkg.tar.zst]=544e83b4586d99a56a5875b0de1e559750a14ab49d7056bc01a03daa94456fca
   [qemu-user-static-binfmt-$QEMU_VERSION-aarch64.pkg.tar.zst]=693bd474721d3c1edc9b96e8677081c4081a932ee925cb3136c5884a8768ab43
   [aurora-userpages-7.3.0.aurora1-41-aarch64.pkg.tar.xz]=4188aeac66a586b210d97e5b35a2edf0ab250939d1221b59bef296db69cd5f68
-  # JOURNEY 9.100: edge's linux-aurora recipe and config built natively on the J616c from
-  # aurora-silicon/linux 37a19f92 plus OMS-53's three sleep patches and the ANE patch, pkgrel 2.3.
-  [linux-aurora-7.3.0.aurora1-2.3-aarch64.pkg.tar.xz]=2b58e274d6fdfe12be2e6fc81ecd13b0580f3abc9a93c1ab5eb7122c87354817
+  # OMS-51 / JOURNEY 9.118: edge's linux-aurora recipe and config built natively on the
+  # J616c from aurora-silicon/linux main db6da7821954 plus CLPC platform
+  # profiles without ACPI (#3995) and OMS-59 (#3768 + T6041 DCP AFK name fallback), pkgrel 3.1.
+  [linux-aurora-7.3.0.aurora1-3.1-aarch64.pkg.tar.xz]=1fe7c524b9c9b7395bf252d4aafc76a08d53d4c8ce79b3ec4109946b408c1afc
   # Its headers, from the same build: edge's image ships linux-aurora-headers, which must
   # match the kernel (DKMS), and edge's -1 would keep its old module directory.
-  [linux-aurora-headers-7.3.0.aurora1-2.3-aarch64.pkg.tar.xz]=4ced2369c0daae8639ebc84e538ac238ba1f35d9d9840159b9feb25e0c8cd408
+  [linux-aurora-headers-7.3.0.aurora1-3.1-aarch64.pkg.tar.xz]=be7716055d0ffcd0aaf74cecb6f35d2ade74a5d882eaf32586c4fb82b6cbea3f
   # JOURNEY 9.64: built natively on the J616c from the edge recipes plus the patches.
   [aquamarine-0.16.0-1.4-aarch64.pkg.tar.xz]=5d52ab0ce1aa42e3210163885e2f32017e0c164a55cad6fe3d862db3d6dd237b
   [hyprland-0.57.2-9.2-aarch64.pkg.tar.xz]=bf3b315315da783e3f6fccab0e348ae7e593c4cf0a1a2501426a9ed504beab64
@@ -209,17 +219,346 @@ loop() {  # loop VAR FILE: attach FILE and name its device in VAR. Not in a
 
 in_chroot() { chroot "$T" /usr/bin/env -i PATH=/usr/bin:/usr/sbin HOME=/root LC_ALL=C "$@"; }
 
+# find_module ROOT RELEASE MODULE: print the first matching .ko* path.
+find_module() {
+  local file
+  file=$(ls "$1/usr/lib/modules/$2/kernel/$3".ko* 2>/dev/null | head -1)
+  [[ -n $file ]] || return 1
+  printf '%s\n' "$file"
+}
+
+# module_stream FILE: write an uncompressed kernel module to stdout.
+module_stream() {
+  case $1 in
+    *.zst) zstd -dcq "$1" ;;
+    *.xz) xz -dc "$1" ;;
+    *.gz) gzip -dc "$1" ;;
+    *) cat "$1" ;;
+  esac
+}
+
 # module_has RELEASE MODULE STRING: the kernel module (plain or compressed) contains STRING.
 module_has() {
   local file
-  file=$(ls "$T/usr/lib/modules/$1/kernel/$2".ko* 2>/dev/null | head -1)
-  [[ -n $file ]] || return 1
-  case $file in
-    *.zst) zstd -dcq "$file" ;;
-    *.xz) xz -dc "$file" ;;
-    *.gz) gzip -dc "$file" ;;
-    *) cat "$file" ;;
-  esac | LC_ALL=C grep -acF -- "$3" | grep -qv "^0$"
+  file=$(find_module "$T" "$1" "$2") || return 1
+  module_stream "$file" | LC_ALL=C grep -acF -- "$3" | grep -qv "^0$"
+}
+
+# verify_aurora_stats_and_telemetry MODULE_FILE: verify OMS-50 (#3767 tag-32
+# statistics admission for v26b123 in Rings::drain_report, and #3775 PSTATE_8MS
+# telemetry protocol on BUILD_26B123.variant) in aurora.ko (plain or compressed).
+verify_aurora_stats_and_telemetry() {
+  python3 - "$1" <<'PY'
+import gzip, lzma, struct, subprocess, sys
+
+path = sys.argv[1]
+if path.endswith(".zst"):
+    data = subprocess.check_output(["zstd", "-dcq", path])
+elif path.endswith(".xz"):
+    with lzma.open(path, "rb") as f:
+        data = f.read()
+elif path.endswith(".gz"):
+    with gzip.open(path, "rb") as f:
+        data = f.read()
+else:
+    with open(path, "rb") as f:
+        data = f.read()
+if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+    raise SystemExit("not an ELF64 little-endian module")
+
+e_shoff = struct.unpack_from("<Q", data, 40)[0]
+e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+def shdr(i):
+    return struct.unpack_from("<IIQQQQIIQQ", data, e_shoff + i * e_shentsize)
+shstr_off = shdr(e_shstrndx)[4]
+
+secs = {}
+by_idx = {}
+for i in range(e_shnum):
+    h = shdr(i)
+    end = data.index(b"\0", shstr_off + h[0])
+    name = data[shstr_off + h[0] : end].decode(errors="replace")
+    entry = {"idx": i, "name": name, "type": h[1], "off": h[4], "size": h[5], "link": h[6], "info": h[7], "entsize": h[9]}
+    secs[name] = entry
+    by_idx[i] = entry
+
+symtab = secs.get(".symtab")
+strtab = secs.get(".strtab")
+if not symtab or not strtab:
+    raise SystemExit("aurora.ko lacks .symtab/.strtab")
+
+def get_sym(idx):
+    off = symtab["off"] + idx * symtab["entsize"]
+    st_name, _, _, st_shndx, st_value, st_size = struct.unpack_from("<IBBHQQ", data, off)
+    end = data.index(b"\0", strtab["off"] + st_name)
+    name = data[strtab["off"] + st_name : end].decode(errors="replace")
+    return name, st_shndx, st_value, st_size
+
+# 1. #3767: InitData::statistics_types() in Rings::drain_report must check both
+# self.m5 and self.v26b123 (two distinct LDRB offsets from x2 = &InitData) when
+# choosing between 0x1_5fff_0000 and 0x5fff_0000.
+drain_code = None
+sym_count = symtab["size"] // symtab["entsize"]
+for i in range(sym_count):
+    name, shndx, val, sz = get_sym(i)
+    if name.endswith("5Rings12drain_report") and shndx in by_idx and sz >= 16:
+        sec = by_idx[shndx]
+        drain_code = data[sec["off"] + val : sec["off"] + val + sz]
+        break
+if drain_code is None:
+    raise SystemExit("aurora.ko lacks Rings::drain_report symbol")
+
+insns = [struct.unpack_from("<I", drain_code, off)[0] for off in range(0, len(drain_code) - (len(drain_code) % 4), 4)]
+mov5fff = [idx for idx, w in enumerate(insns) if (w & 0x7fffffe0) == 0x52abffe0]
+if not mov5fff:
+    raise SystemExit("Rings::drain_report lacks STATISTICS_TYPES (0x5fff0000) mask")
+lo = max(0, min(mov5fff) - 6)
+hi = min(len(insns), max(mov5fff) + 6)
+has_m5_hi = any((insns[idx] & 0xffffffe0) == 0xf2c00020 for idx in range(lo, hi))
+if not has_m5_hi:
+    raise SystemExit("Rings::drain_report lacks m5::STATISTICS_TYPES (0x1_5fff_0000) upper bit")
+x2_offsets = {
+    (insns[idx] >> 10) & 0xfff
+    for idx in range(lo, hi)
+    if (insns[idx] & 0xffc00000) == 0x39400000 and ((insns[idx] >> 5) & 31) == 2
+}
+if len(x2_offsets) < 2:
+    raise SystemExit(
+        f"Rings::drain_report checks only {len(x2_offsets)} InitData flag(s) "
+        f"({sorted(x2_offsets)}); missing #3767 self.v26b123 tag-32 admission"
+    )
+
+# 2. #3775: BUILD_26B123.variant carries Protocol::PSTATE_8MS
+# (util_period_ticks = 192000, reports_pstate = true).
+needle = b"macOS 27.2 (26B123, iBoot mBoot-20457.41.3)"
+pstate_8ms = struct.pack("<QB", 192000, 1)
+ro = secs.get(".rodata")
+rela = secs.get(".rela.rodata")
+if not ro or not rela:
+    raise SystemExit("aurora.ko lacks .rodata/.rela.rodata")
+ro_bytes = data[ro["off"] : ro["off"] + ro["size"]]
+str_pos = ro_bytes.find(needle)
+if str_pos < 0:
+    raise SystemExit("aurora.ko lacks BUILD_26B123 name string")
+
+rmap = {}
+for roff in range(rela["off"], rela["off"] + rela["size"], rela["entsize"]):
+    r_offset, r_info, r_addend = struct.unpack_from("<QQq", data, roff)
+    _, sym_shndx, sym_val, _ = get_sym(r_info >> 32)
+    rmap[r_offset] = (sym_shndx, sym_val + r_addend)
+
+build_hits = [off for off, (sh, tgt) in rmap.items() if sh == ro["idx"] and tgt == str_pos]
+if not build_hits:
+    raise SystemExit("aurora.ko lacks BUILD_26B123 .rodata relocation")
+
+pstate_ok = False
+for h in build_hits:
+    if h + 40 > len(ro_bytes):
+        continue
+    name_len = struct.unpack_from("<Q", ro_bytes, h + 8)[0]
+    if name_len != len(needle):
+        continue
+    var_rel = rmap.get(h + 32)
+    if not var_rel or var_rel[0] != ro["idx"]:
+        continue
+    var_off = var_rel[1]
+    if var_off < 0 or var_off + 96 > len(ro_bytes):
+        continue
+    if pstate_8ms in ro_bytes[var_off : var_off + 96]:
+        pstate_ok = True
+        break
+
+if not pstate_ok:
+    raise SystemExit("BUILD_26B123.variant lacks Protocol::PSTATE_8MS (aurora-silicon/linux#3775)")
+PY
+}
+
+# verify_appledrm_t6041_afk_fallback MODULE_FILE: verify OMS-59 (#3768/#3815
+# plus T6041 opt-in): struct apple_dcp_hw_data defines afk_name_fallback in .BTF
+# and apple_dcp_hw_t6041 sets it to 1 in .rodata.
+verify_appledrm_t6041_afk_fallback() {
+  python3 - "$1" <<'PY'
+import gzip, lzma, struct, subprocess, sys
+
+path = sys.argv[1]
+if path.endswith(".zst"):
+    data = subprocess.check_output(["zstd", "-dcq", path])
+elif path.endswith(".xz"):
+    with lzma.open(path, "rb") as f:
+        data = f.read()
+elif path.endswith(".gz"):
+    with gzip.open(path, "rb") as f:
+        data = f.read()
+else:
+    with open(path, "rb") as f:
+        data = f.read()
+if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] != 1:
+    raise SystemExit("not an ELF64 little-endian module")
+
+e_shoff = struct.unpack_from("<Q", data, 40)[0]
+e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 58)
+def shdr(i):
+    return struct.unpack_from("<IIQQQQIIQQ", data, e_shoff + i * e_shentsize)
+shstr_off = shdr(e_shstrndx)[4]
+
+secs = {}
+by_idx = {}
+for i in range(e_shnum):
+    h = shdr(i)
+    end = data.index(b"\0", shstr_off + h[0])
+    name = data[shstr_off + h[0] : end].decode(errors="replace")
+    entry = {"idx": i, "name": name, "type": h[1], "off": h[4], "size": h[5], "link": h[6], "info": h[7], "entsize": h[9]}
+    secs[name] = entry
+    by_idx[i] = entry
+
+btf_sec = secs.get(".BTF")
+symtab = secs.get(".symtab")
+strtab = secs.get(".strtab")
+if not btf_sec or not symtab or not strtab:
+    raise SystemExit("appledrm.ko lacks .BTF/.symtab/.strtab")
+
+btf = data[btf_sec["off"] : btf_sec["off"] + btf_sec["size"]]
+magic, _, _, hdr_len, type_off, type_len, str_off, str_len = struct.unpack_from("<HBBIIIII", btf, 0)
+if magic != 0xeb9f:
+    raise SystemExit(f"unexpected .BTF magic {magic:#x}")
+btf_str = btf[hdr_len + str_off : hdr_len + str_off + str_len]
+
+def btf_str_offset(name_b):
+    if btf_str.startswith(name_b + b"\0"):
+        return 0
+    idx = btf_str.find(b"\0" + name_b + b"\0")
+    return idx + 1 if idx >= 0 else None
+
+s_rel = btf_str_offset(b"apple_dcp_hw_data")
+f_rel = btf_str_offset(b"afk_name_fallback")
+if s_rel is None or f_rel is None:
+    raise SystemExit("appledrm.ko .BTF lacks apple_dcp_hw_data.afk_name_fallback (OMS-59)")
+
+struct_size = None
+bit_off = None
+pos = hdr_len + type_off
+end = pos + type_len
+while pos < end:
+    name_off, info, size_type = struct.unpack_from("<III", btf, pos)
+    pos += 12
+    kind = (info >> 24) & 0x1f
+    vlen = info & 0xffff
+    kflag = (info >> 31) & 1
+    if kind == 4:  # BTF_KIND_STRUCT
+        members = []
+        for m in range(vlen):
+            mname_off, _, moff = struct.unpack_from("<III", btf, pos + m * 12)
+            members.append((mname_off, (moff & 0xffffff) if kflag else moff))
+        if name_off >= s_rel:
+            base = name_off - s_rel
+            for mname_off, mbit in members:
+                if mname_off == base + f_rel:
+                    struct_size = size_type
+                    bit_off = mbit
+                    break
+        if bit_off is not None:
+            break
+        pos += vlen * 12
+    elif kind in (5, 15):  # UNION, DATASEC
+        pos += vlen * 12
+    elif kind in (1, 14, 18):  # INT, VAR, DECL_TAG
+        pos += 4
+    elif kind == 3:  # ARRAY
+        pos += 12
+    elif kind in (6, 13):  # ENUM, FUNC_PROTO
+        pos += vlen * 8
+    elif kind == 19:  # ENUM64
+        pos += vlen * 12
+    elif kind in (0, 2, 7, 8, 9, 10, 11, 12, 16, 17):
+        pass
+    else:
+        raise SystemExit(f"unsupported BTF kind {kind}")
+
+if struct_size is None or bit_off is None or bit_off % 8 != 0:
+    raise SystemExit("appledrm.ko .BTF lacks byte-aligned apple_dcp_hw_data.afk_name_fallback")
+byte_off = bit_off // 8
+
+t6041 = None
+for off in range(symtab["off"], symtab["off"] + symtab["size"], symtab["entsize"]):
+    st_name, _, _, st_shndx, st_value, st_size = struct.unpack_from("<IBBHQQ", data, off)
+    if st_shndx not in by_idx:
+        continue
+    name_end = data.index(b"\0", strtab["off"] + st_name)
+    name = data[strtab["off"] + st_name : name_end].decode(errors="replace")
+    if name == "apple_dcp_hw_t6041":
+        sec = by_idx[st_shndx]
+        t6041 = data[sec["off"] + st_value : sec["off"] + st_value + st_size]
+        break
+
+if t6041 is None:
+    raise SystemExit("appledrm.ko lacks apple_dcp_hw_t6041 symbol")
+if len(t6041) != struct_size or byte_off >= len(t6041):
+    raise SystemExit(f"apple_dcp_hw_t6041 size {len(t6041)} does not match BTF struct size {struct_size}")
+if t6041[byte_off] != 1:
+    raise SystemExit(f"apple_dcp_hw_t6041.afk_name_fallback is {t6041[byte_off]}, expected 1 (OMS-59)")
+PY
+}
+
+# verify_kernel_tree ROOT [KVER]: read-only verification of all J616c 27.2
+# kernel, module, headers, and DTB requirements (OMS-30, 47, 48, 50, 51, 53, 58, 59).
+verify_kernel_tree() {
+  local T=$1 kver=${2:-} aurora_ko appledrm_ko vmlinuz kconfig smap dtb
+  [[ -d $T/usr/lib/modules ]] || fail "$T has no usr/lib/modules"
+  if [[ -z $kver ]]; then
+    kver=$(ls "$T/usr/lib/modules" | grep -- '-ARCH$' | sort -V | tail -1)
+  fi
+  [[ $kver == 7.3.* ]] || fail "unexpected kernel release ${kver:-none}"
+  dtb=$T/usr/lib/modules/$kver/dtbs/t6041-j616c.dtb
+  [[ -f $dtb ]] || fail "the kernel has no t6041-j616c.dtb"
+  # aurora-silicon/linux#1954 (the 27.2 ANE profile names its firmware build) and
+  # #2233 (the computed spatial noise filter): Aurora's 7.3.0.aurora1-41 has neither.
+  module_has "$kver" drivers/accel/ane/ane_t6021 26B123 ||
+    fail "the kernel's ANE driver has no 27.2 (26B123) profile: it predates aurora-silicon/linux#1954"
+  module_has "$kver" drivers/media/platform/apple/isp/apple-isp isp_setfile_snf_radial ||
+    fail "the kernel's ISP driver has no computed noise filter: it predates aurora-silicon/linux#2233"
+  module_has "$kver" drivers/gpu/drm/asahi/aurora "26B123 for T6041 (normalized loaded image, 32-core J616C)" ||
+    fail "the kernel's GPU driver does not admit the 32-core J616c's 26B123 image (aurora-silicon/linux#3496)"
+  # The encoder's 27.2 build, by its TEXT CRC 05baded1 as the module stores it (little endian).
+  module_has "$kver" drivers/media/platform/apple/ave/apple-ave $'\xd1\xde\xba\x05' ||
+    fail "the kernel's encoder driver does not admit the J616c's 27.2 firmware (aurora-silicon/linux#3596)"
+  module_has "$kver" drivers/accel/ane/ane_t6021 "H16 27.2 26B123 J616C 32-core" ||
+    fail "the kernel's ANE driver does not admit the 32-core J616c's 27.2 preload (aurora-silicon/linux#3690)"
+  module_has "$kver" drivers/gpu/drm/apple/appledrm "T6041 S2R: down by the host stop, own suspend skipped" ||
+    fail "the kernel's DCP driver lacks the T6041 firmware 27 sleep fix (aurora-silicon/linux#3687)"
+  # OMS-50: G17 Primary Statistics tag-32 admission (#3767) and PSTATE_8MS telemetry (#3775).
+  aurora_ko=$(find_module "$T" "$kver" drivers/gpu/drm/asahi/aurora) ||
+    fail "the kernel has no aurora GPU module"
+  verify_aurora_stats_and_telemetry "$aurora_ko" ||
+    fail "the kernel's GPU driver lacks OMS-50 tag-32 statistics / PSTATE_8MS telemetry (#3767, #3775)"
+  # CLPC platform profiles built without ACPI (aurora-silicon/linux#3995), plus J616c DT High Power mode.
+  vmlinuz=$T/usr/lib/modules/$kver/vmlinuz
+  [[ -s $vmlinuz ]] || fail "the kernel has no vmlinuz at ${vmlinuz#$T}"
+  python3 - "$vmlinuz" <<'PY' || fail "vmlinuz lacks CLPC platform-profile support (aurora-silicon/linux#3995)"
+import gzip, sys
+raw = open(sys.argv[1], "rb").read()
+if raw.startswith(b"\x1f\x8b"):
+    raw = gzip.decompress(raw)
+ok = b"devm_platform_profile_register" in raw and b"apple_clpc_profile_probe" in raw
+raise SystemExit(0 if ok else 1)
+PY
+  kconfig=$T/usr/lib/modules/$kver/build/.config
+  [[ -f $kconfig ]] || fail "kernel headers lack build/.config for CLPC check"
+  grep -qxF 'CONFIG_ACPI_PLATFORM_PROFILE=y' "$kconfig" &&
+    grep -qxF 'CONFIG_APPLE_CLPC=y' "$kconfig" ||
+    fail "kernel .config lacks CONFIG_ACPI_PLATFORM_PROFILE=y / CONFIG_APPLE_CLPC=y (aurora-silicon/linux#3995)"
+  smap=$T/usr/lib/modules/$kver/build/System.map
+  [[ -f $smap ]] || fail "kernel headers lack build/System.map for CLPC check"
+  grep -Eq '[[:space:]]devm_platform_profile_register$' "$smap" &&
+    grep -Eq '[[:space:]]apple_clpc_profile_probe$' "$smap" ||
+    fail "kernel System.map lacks devm_platform_profile_register / apple_clpc_profile_probe (aurora-silicon/linux#3995)"
+  LC_ALL=C grep -aqF -- "apple,high-power-mode" "$dtb" ||
+    fail "t6041-j616c.dtb lacks apple,high-power-mode for CLPC High Power mode (#3995)"
+  # OMS-59 (#3768/#3815 + T6041): internal T6041 DCP AFK init-prop name fallback.
+  appledrm_ko=$(find_module "$T" "$kver" drivers/gpu/drm/apple/appledrm) ||
+    fail "the kernel has no appledrm module"
+  verify_appledrm_t6041_afk_fallback "$appledrm_ko" ||
+    fail "the kernel's DCP driver lacks apple_dcp_hw_t6041.afk_name_fallback (OMS-59, patches/linux-t6041-dcp-afk-name-fallback.patch)"
+  log "kernel $kver, with the 32-core J616c's GPU image, stats/telemetry (#3767/#3775), encoder and ANE 27.2 builds, DCP sleep and AFK fallback, and CLPC platform profiles"
 }
 
 container() {
@@ -326,7 +665,7 @@ container() {
     grep -qF 'enable --force greetd.service' "$T/usr/lib/omarchy/mac-first-boot/omarchy-mac-first-boot" ||
       fail "the runtime ships greetd, but omarchy-mac-boot's first boot enables only SDDM (omarchy-mac-pkgs#209)"
   fi
-  # The patched kernel's release (7.3.0-1-2.3-ARCH) differs from edge's, and the upgrade
+  # The patched kernel's release (7.3.0-1-3.1-ARCH) differs from edge's, and the upgrade
   # leaves edge's module directory behind holding only files no package owns (depmod's
   # output). Remove such a directory; one a package still owns stops the build below.
   local mdir owned
@@ -356,23 +695,7 @@ container() {
   [[ $kver == 7.3.* ]] || fail "unexpected kernel release $kver"
   [[ $(ls "$T/usr/lib/modules") == "$kver" ]] ||
     fail "more than one kernel is installed: $(ls "$T/usr/lib/modules" | tr '\n' ' '); owners: $(in_chroot pacman -Ql | grep ' /usr/lib/modules/[^/]*/.' | sed 's|^\([^ ]*\) /usr/lib/modules/\([^/]*\)/.*|\1 \2|' | sort -u | tr '\n' ';')"
-  [[ -f $T/usr/lib/modules/$kver/dtbs/t6041-j616c.dtb ]] || fail "the kernel has no t6041-j616c.dtb"
-  # aurora-silicon/linux#1954 (the 27.2 ANE profile names its firmware build) and
-  # #2233 (the computed spatial noise filter): Aurora's 7.3.0.aurora1-41 has neither.
-  module_has "$kver" drivers/accel/ane/ane_t6021 26B123 ||
-    fail "the kernel's ANE driver has no 27.2 (26B123) profile: it predates aurora-silicon/linux#1954"
-  module_has "$kver" drivers/media/platform/apple/isp/apple-isp isp_setfile_snf_radial ||
-    fail "the kernel's ISP driver has no computed noise filter: it predates aurora-silicon/linux#2233"
-  module_has "$kver" drivers/gpu/drm/asahi/aurora "26B123 for T6041 (normalized loaded image, 32-core J616C)" ||
-    fail "the kernel's GPU driver does not admit the 32-core J616c's 26B123 image (aurora-silicon/linux#3496)"
-  # The encoder's 27.2 build, by its TEXT CRC 05baded1 as the module stores it (little endian).
-  module_has "$kver" drivers/media/platform/apple/ave/apple-ave $'\xd1\xde\xba\x05' ||
-    fail "the kernel's encoder driver does not admit the J616c's 27.2 firmware (aurora-silicon/linux#3596)"
-  module_has "$kver" drivers/accel/ane/ane_t6021 "H16 27.2 26B123 J616C 32-core" ||
-    fail "the kernel's ANE driver does not admit the 32-core J616c's 27.2 preload (patches/linux-t6041-26b123-32core-ane.patch)"
-  module_has "$kver" drivers/gpu/drm/apple/appledrm "T6041 S2R: down by the host stop, own suspend skipped" ||
-    fail "the kernel's DCP driver lacks the T6041 firmware 27 sleep fix (aurora-silicon/linux#3687)"
-  log "kernel $kver, with the 32-core J616c's GPU image, the encoder's and ANE's 27.2 builds and the DCP sleep fix"
+  verify_kernel_tree "$T" "$kver"
 
   log "checking the audio stack and starting speakersafetyd on the J616"
   grep -q '^\[Speaker/' "$T/usr/share/speakersafetyd/apple/j616.conf" 2>/dev/null ||
@@ -621,8 +944,16 @@ PY
   log "done"
 }
 
-if [[ ${1:-} == --in-container ]]; then
-  container
-else
-  host "$@"
-fi
+case ${1:-} in
+  --in-container)
+    container
+    ;;
+  --verify-kernel)
+    shift
+    (($# >= 1 && $# <= 2)) || fail "usage: $0 --verify-kernel ROOT [KVER]"
+    verify_kernel_tree "$@"
+    ;;
+  *)
+    host "$@"
+    ;;
+esac

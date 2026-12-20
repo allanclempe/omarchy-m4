@@ -1,14 +1,17 @@
-# Omarchy on the MacBook Pro 16" M4 Max (J616c)
+# Omarchy on Apple Silicon: MacBook Pro 16" M4 Max (J616c) & 14" M5 Pro (J714s)
 
-Bringing [Omarchy](https://github.com/omacom/omarchy) (Arch Linux ARM and Hyprland) up on the
-MacBook Pro 16-inch with M4 Max: Mac16,5, board J616c, chip T6041. One of these Macs runs Omarchy
-end to end today, as a daily machine, installed from this build.
+Bringing [Omarchy](https://github.com/omacom/omarchy) (Arch Linux ARM and Hyprland) up on Apple
+Silicon MacBook Pros:
+- **MacBook Pro 16" M4 Max** (`Mac16,5`, board `J616c`, chip `T6041`) — running end to end as a
+  daily machine (`JOURNEY.md`).
+- **MacBook Pro 14" M5 Pro** (board `J714s`, chip `T6050`) — baseline bring-up, upgrade tooling,
+  and build ownership (`JOURNEY-M5.md`).
 
 This is bring-up work, not a release. The public installer
 ([omacom/omarchy-mac-installer](https://github.com/omacom/omarchy-mac-installer)) doesn't offer any
-M4 Mac yet, and nothing here is on Omarchy's stock edge channel. The goal is an official, stable
-Omarchy release for this Mac. The bar for that: a fresh install from this build boots to a working
-desktop with no hand steps, through install, first boot and the first `omarchy update`.
+M4 or M5 Mac yet, and nothing here is on Omarchy's stock edge channel. The goal is an official,
+stable Omarchy release for these Macs. The bar for that: a fresh install from the build boots to a
+working desktop with no hand steps, through install, first boot and the first `omarchy update`.
 
 ## Status (2026-11-16)
 
@@ -83,11 +86,37 @@ Updates rebuild Stage 2, and Aurora's trial boot tries each rebuild once before 
    Aurora's `bootchain.py` for the image instead. Sent upstream as
    [omacom/omarchy-mac-pkgs#150](https://github.com/omacom/omarchy-mac-pkgs/pull/150).
 
+## MacBook Pro 14" M5 Pro (J714s) — Status (2026-12-09)
+
+Tracked in [`JOURNEY-M5.md`](JOURNEY-M5.md). Hardware: 15-core Apple M5 Pro (`T6050`),
+`Apple M5 Pro (G17S B1)` Vulkan 1.4.363, 24 GB unified memory, 1 TB NVMe, macOS 27.2 stub,
+installed from `betizzel/omarchy-m5` Release 11 and updated via the signed `[omarchy-m5]` repo
+(`linux-aurora 7.3.0.aurora17.v272-28`, `m1n1-aurora 1.6.1.aurora25.v272-1` with SLC on,
+`uboot-aurora 2026.07.aurora6.j714s3-1`, `omarchy-aurora-firmware 20261014.j714s16-5`,
+`hyprland-m5 0.57.2-5`).
+
+- **Baseline `lab test --dry-run --skip network,power,sleep` (`2026-12-09`, `lab 0.2.16`):**
+  46 pass, 11 fail (6 test-tool gaps for Zink / `speakerguardd-v2` / lazy H17 ANE / notch strip,
+  5 real gaps), 32 skip. Benchmarks: **vkmark 15,353**, **glmark2 4,989**, **NVMe 11,303 MB/s
+  read / 7,615 MB/s write** (LUKS2+btrfs), **VA-API H.264 454 fps / HEVC 432 fps**, **`apple-ave`
+  H.264 encode 102 fps**.
+- **Works:** all 15 CPU cores, Vulkan 1.4 + OpenGL 4.6 (Zink) two-card DCP Hyprland desktop at
+  `3024x1964@120`, zero-copy VA-API H.264/HEVC decode (`apple-avd`), hardware H.264 encode
+  (`apple-ave`), camera capture (`apple-isp` 1080p), speakers (`speakerguardd-v2`) and microphones,
+  Apple N1 Wi-Fi/BT (`apple_centauri_t6050`), fans/thermal/lid-angle/ALS sensors, and boot-package
+  protection (`m5-boot-guard` + `96-omarchy-j714s-boot-ctxr.hook`).
+- **Open gaps:** `camera.image` visual quality, auto keyboard backlight, motion sensor, deep sleep
+  pinned to `s2idle` (`aurora-silicon/linux#3419`), `hyprland-m5` rebuild for `hyprgraphics 0.8.0-1`
+  (`betizzel/omarchy-m5#43`, audited by [`tools/j714s-upgrade-check.sh`](tools/j714s-upgrade-check.sh)),
+  and `omarchy 4.6+` (`greetd`/`sway`) two-card DCP display wiring.
+
 ## What's here
 
 | Path | What it is |
 | --- | --- |
-| [`JOURNEY.md`](JOURNEY.md) | The running log: what was tried, what broke and why, with the evidence. Start at section 9. |
+| [`JOURNEY.md`](JOURNEY.md) | The M4 Max (`J616c`) running log: what was tried, what broke and why, with the evidence. Start at section 9. |
+| [`JOURNEY-M5.md`](JOURNEY-M5.md) | The M5 Pro (`J714s`) running log: hardware baseline, two-card DCP display, boot chain and guards, `omarchy update` audit, and open work. |
+| [`tools/j714s-upgrade-check.sh`](tools/j714s-upgrade-check.sh) | Read-only upgrade safety and readiness audit for the M5 Pro (`J714s`): checks `m5-boot-guard`, `boot-ctxr` hook, `IgnorePkg`, `hyprland-m5` SONAME/plugin ABI holds, `greetd` display readiness, and `pacman -Sup`. Offline tests in `tools/tests/j714s-upgrade-check-test.sh`. |
 | [`j616c-boot-fix.html`](j616c-boot-fix.html) | The write-up for the Omarchy and Aurora teams: root causes, test log, asks per team. |
 | [`tools/derive-j616c-image`](tools/derive-j616c-image) | Turns an Omarchy edge image into the J616c image for a macOS 27.2 stub: omacom's edge kernel, Mesa, boot scripts, Touch ID and audio at pinned builds, Stage 1 and 2 from aura `v1.0.0b17`, and the x86 container support. Usage is in its header; [`docs/oms-30-image-plan.md`](docs/oms-30-image-plan.md) says what goes in and why. |
 | [`patches/j616c-installer.patch`](patches/j616c-installer.patch) | Installer changes: J616c admission, the `raw-ctxr` Stage 1 mode the J616c uses, its 27.2 (26B123) stub firmware, and camera tuning collection on every Mac. Applies to omacom/omarchy-mac-installer at `e0aa53fd`. |

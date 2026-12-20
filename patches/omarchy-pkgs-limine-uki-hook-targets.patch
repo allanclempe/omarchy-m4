@@ -1,0 +1,279 @@
+diff --git a/pkgbuilds/limine-mkinitcpio-hook/PKGBUILD b/pkgbuilds/limine-mkinitcpio-hook/PKGBUILD
+index 57e078aa..9e657e77 100644
+--- a/pkgbuilds/limine-mkinitcpio-hook/PKGBUILD
++++ b/pkgbuilds/limine-mkinitcpio-hook/PKGBUILD
+@@ -3,7 +3,7 @@ _pkgname="limine-entry-tool"
+ pkgname="limine-mkinitcpio-hook"
+ _gradle_version=9.7.1
+ pkgver=1.41.0
+-pkgrel=2
++pkgrel=3
+ pkgdesc="Install kernels for the Limine bootloader."
+ arch=('x86_64' 'aarch64')
+ url="https://gitlab.com/Zesko/limine-entry-tool"
+@@ -90,6 +90,7 @@ package() {
+ 	if [[ $CARCH == aarch64 ]]; then
+ 		_apple_silicon_hooks
+ 		_device_tree_targets
++		_sync_mkinitcpio_targets
+ 	fi
+ }
+ 
+@@ -111,6 +112,107 @@ _device_tree_targets() {
+ 	done
+ }
+ 
++# Print the Target entries of the first [Trigger] block when it is Type = Path.
++_first_path_trigger_targets() {
++	awk '
++		/^\[Trigger\]$/ { block++; next }
++		/^\[/ { if (block == 1) exit }
++		block == 1 && /^Type = / { type = substr($0, 8); next }
++		block == 1 && /^Target = / { targets[++n] = substr($0, 10) }
++		END {
++			if (type != "Path" || n == 0) exit 1
++			for (i = 1; i <= n; i++) print targets[i]
++		}
++	' "$1"
++}
++
++# Limine's kernel hook ships an older subset of mkinitcpio's path triggers,
++# omitting modprobe.d, systemd-udevd, cryptsetup/smartcard libraries, mdadm
++# and pdata_tools. Sync the first-block Path targets from
++# mkinitcpio-install.hook into 90-mkinitcpio-install.hook on aarch64 so any
++# transaction that triggers 90-mkinitcpio-apple-install.hook also rebuilds
++# the Limine UKI. limine-mkinitcpio-install rebuilds every kernel's UKI for
++# any target outside usr/lib/modules; only the first [Trigger] block is
++# synced, so kernel detection stays on modules.builtin (never vmlinuz).
++_sync_mkinitcpio_targets() {
++	local kernel_hook="$pkgdir/etc/pacman.d/hooks/90-mkinitcpio-install.hook"
++	local mac_source="$srcdir/mkinitcpio-install.hook"
++	local -a wanted=() existing=() final_targets=() missing=()
++	local -A have=() count=()
++	local target
++
++	mapfile -t wanted < <(_first_path_trigger_targets "$mac_source")
++	if ((${#wanted[@]} == 0)); then
++		echo "$mac_source: no first-block Path Target entries found" >&2
++		return 1
++	fi
++
++	mapfile -t existing < <(_first_path_trigger_targets "$kernel_hook")
++	if ((${#existing[@]} == 0)); then
++		echo "$kernel_hook: no first-block Path Target entries found" >&2
++		return 1
++	fi
++	for target in "${existing[@]}"; do
++		have[$target]=1
++	done
++
++	for target in "${wanted[@]}"; do
++		[[ $target == *vmlinuz* ]] && continue
++		if [[ -z ${have[$target]+x} ]]; then
++			missing+=("$target")
++		fi
++	done
++
++	if ((${#missing[@]} > 0)); then
++		local tmp="${kernel_hook}.tmp"
++		local insert
++		insert=$(printf 'Target = %s\n' "${missing[@]}")
++		SYNC_TARGETS="$insert" awk '
++			BEGIN { in_first = 0; seen = 0; inserted = 0; insert = ENVIRON["SYNC_TARGETS"] }
++			/^\[Trigger\]$/ && !seen {
++				seen = 1
++				in_first = 1
++				print
++				next
++			}
++			in_first && (/^\[/ || /^[[:space:]]*$/) {
++				printf "%s\n", insert
++				inserted = 1
++				in_first = 0
++			}
++			{ print }
++			END {
++				if (in_first && !inserted) {
++					printf "%s\n", insert
++					inserted = 1
++				}
++				if (!inserted) exit 1
++			}
++		' "$kernel_hook" >"$tmp" || {
++			rm -f "$tmp"
++			echo "$kernel_hook: failed to insert synced targets into first [Trigger] block" >&2
++			return 1
++		}
++		mv "$tmp" "$kernel_hook"
++	fi
++
++	mapfile -t final_targets < <(_first_path_trigger_targets "$kernel_hook")
++	for target in "${final_targets[@]}"; do
++		count[$target]=$(( ${count[$target]:-0} + 1 ))
++	done
++	for target in "${wanted[@]}"; do
++		[[ $target == *vmlinuz* ]] && continue
++		[[ ${count[$target]:-0} == 1 ]] || {
++			echo "$kernel_hook: expected one first-block 'Target = $target'" >&2
++			return 1
++		}
++	done
++	if grep -q '^Target = .*vmlinuz' "$kernel_hook"; then
++		echo "$kernel_hook: unexpected vmlinuz target" >&2
++		return 1
++	fi
++}
++
+ # An Apple Silicon Mac boots GRUB until Omarchy activates Limine, and keeps
+ # the kernel and initramfs that mkinitcpio's presets install under /boot
+ # after that too (GRUB, the boot check and the snapshot tools read them).
+diff --git a/tests/limine-mkinitcpio-hook.sh b/tests/limine-mkinitcpio-hook.sh
+index 51a6a087..306e3052 100755
+--- a/tests/limine-mkinitcpio-hook.sh
++++ b/tests/limine-mkinitcpio-hook.sh
+@@ -473,12 +473,17 @@ limine_kernel=$'limine-mkinitcpio-remove pre\n  usr/lib/modules/7.0.0-asahi/modu
+ stock_kernel=$'mkinitcpio install\n  usr/lib/modules/7.1.0-asahi/vmlinuz'
+ limine_firmware=$'limine-mkinitcpio-install\n  usr/lib/firmware/brcm/fixture.bin'
+ stock_firmware=$'mkinitcpio install\n  usr/lib/firmware/brcm/fixture.bin'
++limine_modprobe=$'limine-mkinitcpio-install\n  usr/lib/modprobe.d/'
+ stock_modprobe=$'mkinitcpio install\n  usr/lib/modprobe.d/'
+ 
+ declare -A want=(
++  [kernel/x86]=$limine_kernel
++  [firmware/x86]=$limine_firmware
++  [modprobe/x86]=''
++  [limine/x86]='limine-install'
+   [kernel/other]=$limine_kernel
+   [firmware/other]=$limine_firmware
+-  [modprobe/other]=''
++  [modprobe/other]=$limine_modprobe
+   [limine/other]='limine-install'
+   [kernel/mac-dormant]=$stock_kernel
+   [firmware/mac-dormant]=$stock_firmware
+@@ -486,20 +491,20 @@ declare -A want=(
+   [limine/mac-dormant]=''
+   [kernel/mac-active]=$'limine-mkinitcpio-remove pre\n  usr/lib/modules/7.0.0-asahi/modules.builtin\nlimine-mkinitcpio-remove post\n'"$stock_kernel"$'\nlimine-mkinitcpio-install\n  usr/lib/modules/7.1.0-asahi/modules.builtin'
+   [firmware/mac-active]=$stock_firmware$'\n'$limine_firmware
+-  [modprobe/mac-active]=$stock_modprobe
++  [modprobe/mac-active]=$stock_modprobe$'\n'$limine_modprobe
+   [limine/mac-active]=''
+ )
+ want[kernel/mac-marker-only]=${want[kernel/mac-dormant]}
+ 
+ for name in kernel firmware modprobe limine; do
+   got=$(replay x86_64 x86 "$name")
+-  [[ $got == "${want[$name/other]}" ]] || fail "x86_64: $name transaction runs upstream's hooks" "$got"
++  [[ $got == "${want[$name/x86]}" ]] || fail "x86_64: $name transaction runs upstream's hooks" "$got"
+   for m in generic-aarch64 qualcomm; do
+     got=$(replay aarch64 "$m" "$name")
+-    [[ $got == "${want[$name/other]}" ]] || fail "aarch64 $m: $name transaction runs as on x86_64" "$got"
++    [[ $got == "${want[$name/other]}" ]] || fail "aarch64 $m: $name transaction runs aarch64 Limine hooks" "$got"
+   done
+ done
+-pass "x86_64, generic aarch64 and Snapdragon transactions run Limine's hooks as upstream ships them"
++pass "x86_64 runs upstream's hooks; generic aarch64 and Snapdragon run Limine's hooks with synced triggers"
+ 
+ for m in mac-dormant mac-marker-only mac-active; do
+   for name in kernel firmware modprobe limine; do
+@@ -511,16 +516,94 @@ done
+ pass "a dormant Mac defers to mkinitcpio's own hook; an active Mac also writes Limine's entries after it"
+ 
+ # ---------------------------------------------------------------------------
+-# Device trees and hardware IDs: a package that brings only these reaches the
+-# UKIs on aarch64 through Limine's kernel hook, installed or removed. x86_64
+-# keeps upstream's hook, and a Mac that has not activated Limine its own.
++# Device trees, hardware IDs and synced mkinitcpio path triggers: a package
++# that brings only these reaches the UKIs on aarch64 through Limine's kernel
++# hook, installed, upgraded or removed. x86_64 keeps upstream's hook, and a
++# Mac that has not activated Limine runs only its own mkinitcpio hook.
+ arm_hook=$PKG_ARM/etc/pacman.d/hooks/90-mkinitcpio-install.hook
+-diff <(grep -v '^Exec = ' "$upstream_hook/etc/pacman.d/hooks/90-mkinitcpio-install.hook") \
+-  <(grep -v -e '^Exec = ' -e '^Target = boot/dtbs/\*$' -e '^Target = usr/lib/systemd/boot/hwids/\*$' "$arm_hook") >/dev/null ||
+-  fail "aarch64's Limine kernel hook is upstream's with the gate and two targets added"
++upstream_install_hook=$upstream_hook/etc/pacman.d/hooks/90-mkinitcpio-install.hook
++first_path_targets() {
++  awk '
++    /^\[Trigger\]$/ { block++; next }
++    /^\[/ { if (block == 1) exit }
++    block == 1 && /^Type = / { type = substr($0, 8); next }
++    block == 1 && /^Target = / { targets[++n] = substr($0, 10) }
++    END {
++      if (type != "Path" || n == 0) exit 1
++      for (i = 1; i <= n; i++) print targets[i]
++    }
++  ' "$1"
++}
++mapfile -t mac_first_targets < <(first_path_targets "$RECIPE/mkinitcpio-install.hook")
++((${#mac_first_targets[@]} > 0)) || fail "mkinitcpio-install.hook defines first-block Path targets"
++mapfile -t arm_first_targets < <(first_path_targets "$arm_hook")
++((${#arm_first_targets[@]} > 0)) || fail "aarch64's Limine kernel hook defines first-block Path targets"
++mapfile -t upstream_first_targets < <(first_path_targets "$upstream_install_hook")
++((${#upstream_first_targets[@]} > 0)) || fail "upstream's Limine kernel hook defines first-block Path targets"
++
++declare -A arm_first_count=() upstream_first_have=()
++for target in "${arm_first_targets[@]}"; do
++  arm_first_count[$target]=$((${arm_first_count[$target]:-0} + 1))
++done
++for target in "${upstream_first_targets[@]}"; do
++  upstream_first_have[$target]=1
++done
++
++added_lines=('Target = boot/dtbs/*' 'Target = usr/lib/systemd/boot/hwids/*')
++for target in "${mac_first_targets[@]}"; do
++  [[ $target == *vmlinuz* ]] && continue
++  [[ ${arm_first_count[$target]:-0} == 1 ]] ||
++    fail "aarch64's Limine kernel hook includes first-block 'Target = $target' once"
++  if [[ -z ${upstream_first_have[$target]+x} ]]; then
++    added_lines+=("Target = $target")
++  fi
++done
++! grep -q '^Target = .*vmlinuz' "$arm_hook" || fail "aarch64's Limine kernel hook keeps modules.builtin, not vmlinuz"
++diff <(grep -v '^Exec = ' "$upstream_install_hook") \
++  <(grep -v '^Exec = ' "$arm_hook" | grep -vFx -f <(printf '%s\n' "${added_lines[@]}")) >/dev/null ||
++  fail "aarch64's Limine kernel hook is upstream's with the gate, dtb/hwid and synced mkinitcpio targets added"
+ [[ $(sed -n '/^Target = usr\/lib\/firmware\/\*$/{n;p;n;p;}' "$arm_hook") == $'Target = boot/dtbs/*\nTarget = usr/lib/systemd/boot/hwids/*' ]] ||
+   fail "the device tree and hardware ID targets follow the firmware target"
+-pass "aarch64's Limine kernel hook also watches device trees and hardware IDs"
++pass "aarch64's Limine kernel hook watches device trees, hardware IDs and synced mkinitcpio path targets"
++
++transaction modprobe-install \
++  'Install Path usr/lib/modprobe.d/' \
++  'Install Path usr/lib/modprobe.d/probe.conf' \
++  'Install Package modprobe-probe'
++transaction modprobe-remove \
++  'Remove Path usr/lib/modprobe.d/' \
++  'Remove Path usr/lib/modprobe.d/probe.conf' \
++  'Remove Package modprobe-probe'
++transaction udev 'Upgrade Path usr/lib/systemd/systemd-udevd' 'Upgrade Package systemd'
++transaction cryptsetup-lib 'Upgrade Path usr/lib/libcryptsetup.so' 'Upgrade Package cryptsetup'
++transaction p11-kit 'Upgrade Path usr/lib/libp11-kit.so' 'Upgrade Package libp11-kit'
++transaction mdadm 'Upgrade Path usr/bin/mdadm' 'Upgrade Package mdadm'
++
++declare -A synced_target=(
++  [modprobe-install]='usr/lib/modprobe.d/'
++  [modprobe-remove]='usr/lib/modprobe.d/'
++  [udev]='usr/lib/systemd/systemd-udevd'
++  [cryptsetup-lib]='usr/lib/libcryptsetup.so'
++  [p11-kit]='usr/lib/libp11-kit.so'
++  [mdadm]='usr/bin/mdadm'
++)
++for name in modprobe-install modprobe-remove udev cryptsetup-lib p11-kit mdadm; do
++  target=${synced_target[$name]}
++  got=$(replay x86_64 x86 "$name")
++  [[ -z $got ]] || fail "x86_64: $name transaction runs no hook" "$got"
++  for m in generic-aarch64 qualcomm; do
++    got=$(replay aarch64 "$m" "$name")
++    [[ $got == $'limine-mkinitcpio-install\n  '"$target" ]] ||
++      fail "aarch64 $m: $name transaction rebuilds the UKIs" "$got"
++  done
++  got=$(replay aarch64 mac-dormant "$name")
++  [[ $got == $'mkinitcpio install\n  '"$target" ]] ||
++    fail "mac-dormant: $name transaction runs only mkinitcpio's hook" "$got"
++  got=$(replay aarch64 mac-active "$name")
++  [[ $got == $'mkinitcpio install\n  '"$target"$'\nlimine-mkinitcpio-install\n  '"$target" ]] ||
++    fail "mac-active: $name transaction runs mkinitcpio's hook then Limine's" "$got"
++done
++pass "on aarch64 modprobe.d (install/remove), udevd, cryptsetup, p11-kit and mdadm rebuild the UKIs; x86_64 stays upstream"
+ 
+ dtb=boot/dtbs/linux-omarchy/qcom/x1e80100-fixture.dtb
+ hwid=usr/lib/systemd/boot/hwids/aa64/linux-omarchy/x1e80100-fixture.json

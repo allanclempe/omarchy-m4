@@ -1,9 +1,13 @@
-# Omarchy on the MacBook Pro 16" M4 Max
+# Omarchy on Apple Silicon: MacBook Pro 16" M4 Max (J616c) & 14" M5 Pro (J714s)
 
 This repo belongs to Allan Clempe (GitHub `allanclempe`), a member of the Omarchy M team, which
-brings Omarchy (Arch Linux ARM + Hyprland) to Apple silicon Macs. The goal is an **official,
-stable Omarchy release for the M4 Max**: MacBook Pro 16-inch, `Mac16,5`, board J616c, chip T6041.
-Every M4 Mac is still refused by the public installer (omacom/omarchy-mac-installer).
+brings Omarchy (Arch Linux ARM + Hyprland) to Apple silicon Macs. It tracks two machines and their
+builds toward **official, stable Omarchy releases**:
+
+- **MacBook Pro 16" M4 Max:** `Mac16,5`, board `J616c`, chip `T6041` (`JOURNEY.md`).
+- **MacBook Pro 14" M5 Pro:** board `J714s`, chip `T6050` (`JOURNEY-M5.md`).
+
+Every M4 and M5 Mac is still refused by the public installer (omacom/omarchy-mac-installer).
 
 As of 2026-11-29 the J616c runs Omarchy on its macOS 27.2 (26B123) stub, installed from the OMS-30
 build (app 2.3.22) with **zero hand steps** through install, first boot, a cold boot and the first
@@ -54,29 +58,106 @@ row below. A task whose fix lives only on the Mac isn't done.
 | containerd run under `userpages 4k` (drop-in `containerd.service.d/50-user4k.conf`), so x86 container libraries map on the 16 KiB kernel, 2026-11-25 | derivation installs `tools/image/containerd-user4k.conf`; in the 2.3.22 acceptance install, where the drop-in and the binfmt rule are in force; an x86 container not yet run there (JOURNEY 9.53) | OMS-41 |
 | Patched static `qemu-x86_64` (47-bit layout, Linux AIO, real `trapno`) installed as `/usr/local/bin/qemu-x86_64-oms41`, named by an `/etc/binfmt.d/qemu-x86_64-static.conf` override, so SQL Server 2022 containers start, 2026-11-25; replaced the same day by `qemu-user-static` and `-binfmt` `1:11.1.3-1` built from omacom/omarchy-pkgs#3505, override removed (JOURNEY 9.55) | derivation installs the two packages, the pinned `QEMU_PKGS` input, and checks the package's own rule is the one in force; in the 2.3.22 acceptance install, where the drop-in and the binfmt rule are in force; an x86 container not yet run there (JOURNEY 9.55). Since 2026-11-26 the input is built from #3505 (source build, `1002`), #3602 (`1000`) and #3603 (`1001`) merged, after review; installed on the Mac the same day; `node:22` and SQL Server 2022 run through binfmt (JOURNEY 9.56). Drop the input once omarchy's repo publishes all three | OMS-41 |
 | `linux-aurora 7.3.0.aurora1-4.5` (`d9189590c749909c9e51b79618d5423385f5b8d29590655cb3d79d9d0e3ebbc7`) built natively on the J616c and installed by hand (`pacman -U`, after `4.3`/`4.4` and diagnostic `4.41`–`4.43`): `aurora-silicon/linux` `main` `5a5a613b6553` + `#4907` + `#4741`'s AMCC/DCS `t6041_ps_clear_auto`/`PS_AUTO_STATE` hunks + `t6041_apcie_wake_auto()` / `t6041_gp_pcie_clk()` APCIe auto-PM wake, fixing the deterministic deep sleep #2 hang in `410000000.iommu` (`pcie_dart`), 2026-12-07 | not in `tools/derive-j616c-image` yet (still pins `7.3.0.aurora1-2.3`); standalone fix sent upstream as `aurora-silicon/linux#5004` (`e80cc2dc2c71`, mirrored in `patches/linux-t6041-sleep-wake-auto-apcie.patch`), pending an exact-head J616c hardware run and upstream merge into edge (JOURNEY 9.118) | OMS-77 |
-| `/usr/lib/firmware/apple/ispane-j616c.afpp` (9,480,576 B, sha256 `7a5d4f27e594b852…`, extracted from macOS 27.2 `26B123` on the same Mac) installed by hand so `apple-isp` activates ANE MLVNR (`ANE endpoint set`), 2026-12-12 (undo: `sudo rm /usr/lib/firmware/apple/ispane-j616c.afpp`) | not in installer/image yet: `omacom/omarchy-pkgs#3141` (keep `ispane-*.afpp` in `aurora-fwextract`) is still open upstream; check with `tools/j616c-camera-parity-check.sh` (JOURNEY 9.120) | OMS-100 |
-| `aurora-camera-denoise 0.1.0-14` installed by hand from Aurora's official testing repo (upgrading `0.1.0-9`, backup `/var/backups/aurora-camera-denoise-0.1.0-9.tar.zst`) so WirePlumber hides the raw V4L2 camera node and `boards.conf` matches `[sensor:imx958-uw]`, plus `WebRtcPipeWireCamera` added to `~/.config/{brave,chrome,chromium}-flags.conf` (`.bak-oms100` backups), 2026-12-12 | not in image yet: `omacom/omarchy-pkgs#2084` (package `aurora-camera-denoise` in `[omarchy]`) is still open upstream, and `aurora-silicon/camera-denoise#31` merged generic `[of:apple,center-stage]` pre-probe fallback (superseding `patches/camera-denoise-j616c-j614c-boards.patch`); kernel ISP/MCTF improvements live in merged `aurora-silicon/linux#5686`, `#5687`, and `#6002` (`patches/linux-t6041-isp-fps60.patch`, `a2231751fc1b`), open `#5685` (AVE MCTF), and open `#6007` (`patches/linux-h17-isp-camera-parity.patch`, provenance-clean 3-commit H17 ISP parity series verified at exact head `7b8b1e61a713` in `j1213-163253-87c4`; relates to `#5688`; `linux-h17-isp-fes-auto-adjust.patch` retracted after catching a right-edge red stripe on cropped `1920x1080`, JOURNEY 9.121, 9.122); check with `tools/j616c-camera-parity-check.sh` (JOURNEY 9.120, 9.121, 9.122) | OMS-100 |
 
 ## Where things are
 
-- `JOURNEY.md` is the running log and the single source of truth for what happened and why. Read
-  section 9 onward before acting on the boot chain. Add new findings as the next numbered section
-  (`### 9.N Title (date)`). Record corrections there, never by rewriting history.
+- `JOURNEY.md` is the running log and the single source of truth for the M4 Max (`J616c`). Read
+  section 9 onward before acting on the J616c boot chain. Add new findings as the next numbered
+  section (`### 9.N Title (date)`). Record corrections there, never by rewriting history.
+- `JOURNEY-M5.md` is the running log and single source of truth for the M5 Pro (`J714s`, `T6050`):
+  hardware baseline, two-card DCP display setup, boot chain and `m5-boot-guard`, `omarchy update`
+  blockers, and build ownership. Add new findings as `### M5.N Title (date)`.
+- `tools/j714s-upgrade-check.sh` is a read-only upgrade readiness and safety audit for the M5 Pro
+  (`J714s`): verifies `m5-boot-guard`, `update-boot-ctxr`, M5 boot package tags, `IgnorePkg`
+  coverage, `hyprland-m5` SONAME/plugin ABI holds, `greetd` two-card DCP display readiness, and
+  `pacman -Sup` dry-run resolution, `[omarchy-m5]` repo ordering, and `omarchy-aurora-firmware` file
+  overlaps (`--print-fix` emits backup/edit/undo commands). Offline tests:
+  `tools/tests/j714s-upgrade-check-test.sh` (50 cases).
+- `tools/j714s-gpu-bench.sh` is a read-only Apple Silicon (M5 Pro `J714s` / M4 Max `J616c`) GPU
+  performance audit and optional live Vulkan microbenchmark helper (sysfs telemetry, Borealis
+  `driverID=35` and `DRM_ASAHI_BIND_CACHED` pure `DEVICE_LOCAL` detection, `omarchy-m-test`
+  `gpu-benchmark` Borealis readiness, plus `--run-bench` / `--ab-weak-barrier` SSBO and atomic
+  barrier chains and `--with-vkmark`). Offline tests: `tools/tests/j714s-gpu-bench-test.sh`.
+- `tools/lid-suspend-check.sh` is a read-only lid-close suspend readiness and diagnostics audit for
+  Apple Silicon Macs running Omarchy (`SW_LID` input device, `logind` effective lid policy including
+  Omarchy 4.6.1+'s `HandleLidSwitchExternalPower=ignore` vs `OnExternalPower`, Hyprland Apple SMC
+  lid bindings, `mem_sleep`, blocking inhibitors, installed `omarchy-m-test` `sleep.py` status, and
+  boot journal suspend/resume history). Offline tests: `tools/tests/lid-suspend-check-test.sh`
+  (67 checks).
+- `tools/j714s-camera-check.sh` is a read-only camera quality and live preview readiness audit for
+  M5 Pro (`J714s`, `T6050`) and IMX958 Apple Silicon Macs (`apple-isp` video node, DT `preset0` +
+  `apple,mlvnr-sensor-config` + `apple,ane`, non-empty setfiles and `ispane-<board>.afpp` firmware,
+  V4L2 formats/`face_detection` control, kernel NVM LSC/MLVNR log, `mpv`/`camera.py` `--no-config`,
+  and opt-in `--probe-frames` FPS, temporal RMS, Laplacian sharpness, 1D DFT Nyquist power, and
+  center/corner RGB ratios). Offline tests: `tools/tests/j714s-camera-check-test.sh` (65 checks).
+- `tools/j714s-motion-check.sh` is a read-only AOP motion-sensor audit for M5 Pro (`J714s`, `T6050`)
+  and Apple Silicon Macs (sensors AOP DT node skipping `-aop2`, `accel`/`gyro` DT subnodes from
+  `aurora-silicon/linux#4441`, Stage 2 calibration handoff or Aura `#306` readiness in `m1n1.bin`,
+  `aop_motion` OF compatibles, AOP platform subdevice bindings, IIO accelerometer gravity and
+  gyroscope stillness, quaternion-only `aop-sensors-devmotion6` with opt-in `--probe-devmotion`,
+  and installed `omarchy-m-test` `hwread.py`/`sensors.py` status). Offline tests:
+  `tools/tests/j714s-motion-check-test.sh` (55 checks).
+- `tools/als-kbd-backlight-check.sh` is a read-only ambient-light keyboard-backlight readiness audit
+  for Apple Silicon Macs (`J714s` M5 Pro, `J616c` M4 Max, M1–M5): inspects IIO ALS lux/colour
+  temperature and expected `#142` curve, bare vs prefixed `*kbd_backlight*` LED and `brightnessctl`,
+  both `omarchy-brightness-keyboard-auto.service` (`omacom/omarchy-mac-pkgs#142`) and
+  `aurora-kbd-light.service` (`omacom/omarchy-maclab#91`), `wluma` screen-only status, `systemd --user`
+  session/lock/lid/`logind`/`flock` prerequisites, and installed `omarchy-m-test` compatibility
+  (`--require-auto-active`). Offline tests: `tools/tests/als-kbd-backlight-check-test.sh` (70 checks).
+- `tools/j714s-drivers-check.sh` is a read-only `hardware.drivers` and T6050 unclaimed Devicetree
+  node audit for M5 Pro (`J714s`, `T6050`) and Apple Silicon Macs: checks board identity,
+  `devices_deferred`, `apple,atc-handoff` phandle target statuses, `apple,*-cluster-pwrgate`
+  (`CONFIG_APPLE_CLUSTER_PWRGATE` + `/proc/kallsyms`), root DT `cache` nodes vs live `cacheinfo`,
+  Apple N1 `pci106b,1902` direct or sibling-`apple_centauri_t6050` ownership (with MSI IRQs and
+  `wlan*` health checks), `apple,mesa-fingerprint` + `apple,sep` `disabled` status (`#90` overlap),
+  full unexpected-unclaimed DT scan, and AST-verified `omarchy-m-test` `inventory.py` readiness
+  (`--require-patched-inventory`). Offline tests: `tools/tests/j714s-drivers-check-test.sh` (74 checks).
+- `tools/j714s-notch-check.sh` is a read-only `display.notch-strip` audit for M5 Pro (`J714s`,
+  `T6050`) and Apple Silicon Macs: checks board identity and DCP `apple,notch-height`, legacy
+  `appledrm` `show_notch` param vs Linux 7.3+ runtime interface, stale `modprobe.d` `show_notch`
+  options across kmod's search path (`omacom/omarchy-mac-pkgs#283`),
+  `/chosen/{aurora,asahi},show-notch` string handoff, live DRM `card*-eDP-*` `notch` sysfs
+  (`shown`/`hidden`) and preferred mode across two-card DCP, `display-cutouts.json` + Hyprland
+  `eDP-*` alignment, kernel boot log, and AST inspection of `omarchy-m-test` `scripts.py` +
+  sibling `checks.py` (`--require-patched-test`). Offline tests:
+  `tools/tests/j714s-notch-check-test.sh`.
+- `tools/j714s-wifi-check.sh` is a read-only, privacy-safe `network.wifi-first-join` and Apple N1
+  (`apple_centauri_t6050`) readiness audit for M5 Pro (`J714s`, `T6050`) and Apple Silicon Macs:
+  checks board identity, Wi-Fi driver (`apple_centauri_t6050`, `apple_centauri`, `brcmfmac`),
+  module `initstate` and holders (`btcentauri_t6050`), root-port DT warm-reset properties
+  (`apple,function-warm-reset` + `apple,warm-reset-writes`), kernel `aurora-silicon/linux#3955`
+  warm-reset-on-reload support in the running kernel's module binary (`.ko`/`.zst`/`.xz`/`.gz`),
+  associated frequency band (`>= 5000 MHz`, never printing SSIDs/BSSIDs/MACs/IPs) + `iwd`
+  `BandModifier6GHz=0.0` (`omacom/omarchy-mac-pkgs#101`), and AST inspection of `omarchy-m-test`
+  `changes.py` + sibling `network.py` (`--require-reload-ready`, `--require-patched-test`). Offline
+  tests: `tools/tests/j714s-wifi-check-test.sh`.
+- `tools/j714s-usbc-dock-check.sh` is a read-only, privacy-safe USB-C and docking-station readiness
+  audit for M5 Pro (`J714s`, `T6050`) and Apple Silicon Macs (`OMS-94`, `JOURNEY-M5 M5.24`): checks
+  board identity and `mem_sleep` mode, separates power-only MagSafe 3 (`port0`) from USB-C ports,
+  flags disabled Left-back `ATC0` / `/firmware/atc0-handoff` alongside `m1n1.bin` `aura#574` and
+  route-writer readiness, summarizes attached partner PD VID/PID and alt modes (`ff01` DisplayPort
+  vs `8087` Thunderbolt / `usb4`), checks `acio`/`thunderbolt-apple-nhi` on-demand domains, checks
+  external `DP-*`/`HDMI-A-*` connectors (flagging unlit displays and DP-alt-without-HPD dark
+  screens, plus Dell WD19 MST single-stream limits), probes `appledrm` (`.ko`/`.zst`/`.xz`/`.gz`)
+  for `dcp_typec_probe_dropped` (`aurora-silicon/linux#4516` in `appledrm`), checks
+  `rtl_nic/rtl8153b-2.fw` (`core/linux-firmware-realtek`) for `r8152` dock Ethernet, and runs a
+  count-only ordered kernel boot-log signature scan (`--require-all-ports`, `--require-dock-fixes`,
+  `--require-realtek-fw`, `--require-dock-display`). Offline tests:
+  `tools/tests/j714s-usbc-dock-check-test.sh`.
+- `tools/derive-j714s-image` and `docs/j714s-image-plan.md` are the M5 Pro (`J714s`) image overlay
+  derivation and verification scripts (matching `tools/derive-j616c-image` and
+  `docs/oms-30-image-plan.md`): installs `tools/image/60-aurora-m5-display.sh` and
+  `tools/image/20-aurora-m5-wait-for-display.conf`, writes `/etc/pacman.d/omarchy-m5.conf` above
+  `[omarchy]`, drops retired `[asahi-alarm]`, strips retired Release 11 holds while preserving
+  minimal M5 `IgnorePkg` holds, and verifies all J714s boot/display invariants (`--check`;
+  `--dry-run` prints planned actions only). Offline tests:
+  `tools/tests/derive-j714s-image-test.sh` (42 cases).
 - `j616c-boot-fix.html` is the team write-up: root causes, test log, asks per team.
 - `tools/wifi-reload-timing.sh` times Wi-Fi's rejoin after a `brcmfmac` reload, plain and with the
   radio off first, and reports whether the unload race hit (JOURNEY 9.26). Run it at the Mac with sudo.
 - `tools/touchid-probe.sh` checks Touch ID's state on the Mac without loading anything. With
   `--load` it attaches the Secure Enclave read-only (no xART writes, no keybag) and reports how far
   the driver got (JOURNEY 9.73). Run it at the Mac with sudo, and reboot after `--load`.
-- `tools/j616c-camera-parity-check.sh` (offline tests in `tools/tests/j616c-camera-parity-check-test.sh`)
-  is a read-only check of the J616c camera stack: `isp_2224_01XX.dat` and `ispane-j616c.afpp`
-  firmware, `imx958-uw` sensor and `distortion_data` sysfs, ISP/AVE MCTF/scaler V4L2 nodes,
-  `aurora-camera-denoise` AVE backend + `boards.conf` + WirePlumber raw-node hiding, browser
-  `WebRtcPipeWireCamera` flags, and advertised modes/60 fps (OMS-100, JOURNEY 9.120).
-- `docs/sptm-virt-j616c-runbook.md` documents building `aura` (`SPTM_VIRT=1 AURACTL=1 LAB_PROXY=1`),
-  booting macOS 27.2 (`26B123`) as a 16-core `FEAT_NV2` guest on the J616c for `auractl-dcc`
-  hardware trace capture, and cleanly restoring Full Security + FileVault + Omarchy afterward
-  (OMS-100, JOURNEY 9.122). Keep all guest images and raw traces strictly outside git.
 - `tools/esp-overwrite-same-size.py` replaces a same-size file on an unmounted FAT ESP in place.
   macOS 26.7.3 on this Mac can't mount any FAT volume, so this is how Stage 2 got onto the ESP.
 - `tools/derive-j616c-image` turns an edge image into the J616c image. On the OMS-30 branch it
@@ -116,10 +197,6 @@ row below. A task whose fix lives only on the Mac isn't done.
   `mmaptest.c` (a static x86-64 program) checks the guest layout cases from the PR's review (JOURNEY 9.56).
   Drop the backport block when moving to qemu 11.2.
   `aiotest.c` checks the AIO cases, and `aioharness.sh` hands it an address in QEMU's own memory.
-  `aiorace.c` (run through the harness with `PROG=./aiorace`) checks the two findings from omarchy-pkgs#3603's
-  review: a guest thread swapping a submitted iocb, and a retried read whose descriptor the guest
-  reused. `smallhost.c` checks omarchy-pkgs#3602's: a host that can't map past 2^47, stood in for with `-B`
-  (JOURNEY 9.101).
   The image no longer uses its binary: the same three fixes now ship as patches in omacom/omarchy-pkgs
   `qemu-user-static` (QEMU 11.1.3): #3505 (source build, `1002`), #3602 (`1000`) and #3603 (`1001`),
   merged for the derivation's input (JOURNEY 9.55, 9.56).
@@ -143,7 +220,8 @@ row below. A task whose fix lives only on the Mac isn't done.
 | Machine | Reach it | Role |
 | --- | --- | --- |
 | The M4 Max, macOS | `allanclempe@allans-macbook-pro` over SSH | Builds the engine, app and installer package (Xcode), and runs the Lima build VM `omarchy-builder` for the image |
-| The M4 Max, Omarchy | `clempe@clempe-apple-macbookpro-1` over Tailscale SSH since the 2026-11-29 install (the name changes with each fresh install; find the online one in `tailscale status`) | The system under test. No passwordless sudo; the ESP is root-only (`umask=0077`) |
+| The M4 Max, Omarchy | `clempe@clempe-apple-macbookpro-1` over Tailscale SSH since the 2026-11-29 install (the name changes with each fresh install; find the online one in `tailscale status`) | The J616c system under test. No passwordless sudo; the ESP is root-only (`umask=0077`) |
+| The M5 Pro, Omarchy | Omarchy Mac Lab MCP (`omarchy-mac-lab`, device `m5pro14`; `J714s`, `T6050`) | The J714s system under test (since 2026-12-08), enrolled in the Mac Lab so everything is managed via MCP (`lab_status`, `lab_lease`, `lab_exec` as root instead of SSH, `lab_run`/`lab_wait`/`lab_logs` for kernel builds and tests). Runs the M5 candidate image with `m5-boot-guard` and `96-omarchy-j714s-boot-ctxr.hook`; ESP is root-only (`umask=0077`) |
 | dev-machine-01 | local | Linux host on the other end of the USB-C cable for `tools/aura-usb/` |
 
 The Mac is in one OS at a time, so only one of its two rows answers at once.
@@ -164,6 +242,52 @@ Known-good values: ESP `nvme0n1p4`, PARTUUID `e137146e-a21b-4886-9c40-b3b147beb2
 `562477b6-8933-4dd3-8347-c491da74f024`; camera setfile `isp_2224_01XX.dat` sha256
 `dce21e48ccd35f54…`. Every Omarchy ESP has FAT serial `4F4D-5801`.
 
+## The installed M5 Pro (J714s, baseline 2026-12-08, updated 2026-12-09)
+
+MacBook Pro 14" M5 Pro (`J714s`, `T6050`, 15-core CPU, `Apple M5 Pro (G17S B1)` Vulkan 1.4.363,
+24 GB unified memory, 1 TB NVMe), installed from `betizzel/omarchy-m5` Release 11 (`omarchy-j714s-11`,
+macOS 27.2 stub) and upgraded via the signed `[omarchy-m5]` repo (`JOURNEY-M5.md` M5.1–M5.6):
+
+- **Mac Lab (`omarchy-mac-lab` MCP):** enrolled as `m5pro14` (`ready` on `7.3.0-17.v272-28-ARCH`).
+  Manage everything through the `omarchy-mac-lab` MCP tools instead of SSH: check state with
+  `lab_status`, acquire/hold a lease with `lab_lease`, run root shell commands with `lab_exec`
+  (never pass secrets — exec command text is kept for 12 months), and build/test kernels with
+  `lab_run` → `lab_wait` → `lab_job` / `lab_logs` (each run stages beside known-good, boots once,
+  and reverts; if the device enters `needs_hands`, stop and tell Allan rather than retrying).
+- **Boot chain:** padded Aura Mach-O Stage 1 → confined Stage 2 `/boot/efi/m1n1/boot-ctxr.bin`
+  (`m1n1-aurora 1.6.1.aurora25.v272-1`, SLC on + GPU OPPs, maintained by
+  `96-omarchy-j714s-boot-ctxr.hook` / `/usr/local/lib/omarchy-j714s/update-boot-ctxr`) →
+  `uboot-aurora 2026.07.aurora6.j714s3-1` → Limine `12.11.3-1` → `linux-aurora 7.3.0.aurora17.v272-28`.
+  `/usr/share/libalpm/hooks/00-omarchy-m5-boot-guard.hook` blocks replacing the 4 M5 boot packages
+  (`linux-aurora`, `m1n1-aurora`, `uboot-aurora`, `omarchy-aurora-firmware`) with non-M5 builds.
+- **Display, `greetd` & Hyprland:** two-card split (`platform-2300000000.gpu-card` +
+  `platform-display-subsystem-card`) driven via `aurora-m5-display-env` (`AQ_DRM_DEVICES`,
+  `AQ_NO_MODIFIERS=1`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, `ASAHI_M5_BRINGUP=1`) and `hyprland-m5
+  0.57.2-6` (rebased onto `omarchy/hyprland 0.57.2-17` against `libhyprgraphics.so=7-64`,
+  `patches/omarchy-m5-hyprland-0.57.2-6.patch`, `omarchy-hyprland-titlebars 0.7.4-6` loaded). Runs
+  `greetd 0.10.3-2.1` (`omarchy 4.6.0-2`, `omarchy-settings 4.6.0-3`) with
+  `tools/image/60-aurora-m5-display.sh` (`/etc/profile.d/`) and
+  `tools/image/20-aurora-m5-wait-for-display.conf` (`greetd.service.d/`) so both the `greeter`
+  Hyprland login screen and autologin session use the two-card DCP display (`JOURNEY-M5.md`
+  M5.8–M5.9).
+- **Upgrade rules:** `[omarchy-m5]` (`/etc/pacman.d/omarchy-m5.conf`) must stay above `[omarchy]`
+  in `/etc/pacman.conf` (maintained by `~/.config/omarchy/hooks/pre-refresh-pacman.d/omarchy-m5`;
+  retired `[asahi-alarm]` has been dropped by `omarchy-mac-drop-asahi-alarm`). Run
+  `bash tools/j714s-upgrade-check.sh` before `omarchy update`; all five `hypr*` holds have been
+  dropped after installing `hyprland-m5 0.57.2-6` (`JOURNEY-M5.md` M5.9).
+- **Status (`JOURNEY-M5.md` M5.6–M5.26):** `omarchy 4.6.1-1`, `omarchy-settings 4.6.1-1`,
+  `omarchy-mac 0.2.13-4` (`aurora-touchid-rearm 20261128-1`), `omarchy-mac-boot 20261206-1`
+  (OMS-68 `growfs` fix, `97-omarchy-mac-boot-ctxr.hook`), `hyprland-m5 0.57.2-6`, `hyprgraphics
+  0.8.0-1`, and `omarchy-hyprland-titlebars 0.7.4-6` are installed and verified live; both
+  `apple-avd` VA-API H.264 decode (`454 fps`) and `apple-ave` H.264 encode (`102–103 fps`) work
+  live; **Touch ID (`apple_sep` `T6050/J714s`, `xart_guard=1`, `aurora-sep`, `libfprint-aurora`,
+  `omarchy-apply-lock`) is enabled and verified end-to-end across enroll, lock-screen unlock,
+  reboot Catacomb restore (`aurora-sep status` `23/23 PASS`), and post-reboot match (`OMS-96`,
+  `M5.26`)**; sleep stays `s2idle` (`aurora-silicon/linux#3419`); `vulkan-aurora 20261208`'s
+  non-fatal `DRM_IOCTL_ASAHI_VM_BIND` (`flags=0x22`) warning is the `DRM_ASAHI_BIND_CACHED` probe
+  from its port of open PR `aurora-silicon/mesa#1631` against pre-`75ba30cbbf` `v272-28`
+  (`patches/mesa-hk-quiet-cached-bind-probe.patch`).
+
 ## Working rules
 
 - **This repo is public.** Anyone can read every file, every commit on every branch, and every
@@ -183,7 +307,7 @@ Known-good values: ESP `nvme0n1p4`, PARTUUID `e137146e-a21b-4886-9c40-b3b147beb2
 
   | Change | Goes to |
   | --- | --- |
-  | Kernel: drivers, device trees (`t6041-j616c.dts`), kernel config | a PR on aurora-silicon/linux, never omacom/linux-aurora |
+  | Kernel: drivers, device trees (`t6041-j616c.dts`, `t6050-j714s.dts`), kernel config | a PR on aurora-silicon/linux, never omacom/linux-aurora |
   | aura (Stage 1 and 2), Mesa, U-Boot, `[aurora]` packaging (alarm-aurora) | the aurora-silicon repo for it |
   | The installer: admission, boot modes, engine, ESP creation | omacom/omarchy-mac-installer |
   | Omarchy Mac packages, such as omarchy-mac-boot's boot check | omacom/omarchy-mac-pkgs |
