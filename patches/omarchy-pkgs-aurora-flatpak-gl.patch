@@ -65,7 +65,7 @@ index 00000000..68403a9c
 +SOFTWARE.
 diff --git a/pkgbuilds/aurora-flatpak-gl/PKGBUILD b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 new file mode 100644
-index 00000000..868b5f12
+index 00000000..ff52cf5e
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 @@ -0,0 +1,103 @@
@@ -101,7 +101,7 @@ index 00000000..868b5f12
 +        LICENSE
 +        user-gl.py
 +        aurora-flatpak-gl-user.service)
-+sha256sums=('77c540cb409ba46ede9023bb31f54da1f397bb80386090fc6372df8e5c8daf6f'
++sha256sums=('6ae02e64d2cfb0e7353110a1defcf7718607b165ddcb2012192f81843bfa9b60'
 +            '32cf9c71aef5f13664369f299a2872835302410fd1a03ddca2a13a87879357b3'
 +            'e193fb70d360d81729615a18e9eb08dd715839f78767d82fde218727b1ca49f2'
 +            'e922f877bf92d8ef2c476b6eaf26de299e7287b3d2dcf725977948b7eaa1dac0'
@@ -109,7 +109,7 @@ index 00000000..868b5f12
 +            'cef349f4463bc6aae2d8c07d9711c0999ebb61dc850dac96292ba58c3fd41546'
 +            '3265720d56cf38a0e3249dd316dc8b6129065d8914dd3e81b8f7c6744455a61b'
 +            '4dacd52d2a49c7d6d27af38d8190a505c10e23ce6ac98917a69d340676a8c893'
-+            'c72e1861214b386ebc5bca6142192dccc3c5ddca91bb5993add0c7ad5eb23198'
++            'cc6629875a6960ce41f123f349e5cf5e4022a189ea4312088006f02a76d529de'
 +            '9e4c24f1a3481f0110e5c0bb49d4cb948ce737ce17155b7e4f4b59edacc3f6a5')
 +
 +build() {
@@ -252,10 +252,10 @@ index 00000000..ba0f1323
 +--security-opt apparmor=unconfined` or `--privileged`).
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
 new file mode 100755
-index 00000000..7f722cd4
+index 00000000..67526410
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
-@@ -0,0 +1,319 @@
+@@ -0,0 +1,337 @@
 +#!/bin/bash
 +# aurora-flatpak-gl enable [--if-enabled]|disable [--remove]|status
 +#
@@ -366,27 +366,49 @@ index 00000000..7f722cd4
 +  done
 +}
 +
-+is_unset_in_overrides() {
-+  local key=$1 section='' line v item
++# Check whether KEY is unset under [Context] or holds a non-managed value
++# under [Environment], following GLib GKeyFile whitespace rules.
++has_admin_override() {
++  local key=$1
++  shift
++  local section='' line trimmed k v item managed is_managed
 +  local -a items=()
 +  [ ! -L "$overrides" ] && [ -f "$overrides" ] || return 1
 +  while IFS= read -r line || [ -n "$line" ]; do
 +    line=${line%$'\r'}
 +    line=${line#"${line%%[![:space:]]*}"}
-+    line=${line%"${line##*[![:space:]]}"}
 +    case $line in
-+      \[*\]) section=$line; continue ;;
++      ''|\#*) continue ;;
 +    esac
-+    [ "$section" = '[Context]' ] || continue
++    trimmed=${line%"${line##*[![:space:]]}"}
++    case $trimmed in
++      \[*\]) section=$trimmed; continue ;;
++    esac
 +    case $line in
-+      unset-environment=*)
-+        v=${line#unset-environment=}
-+        IFS=';' read -ra items <<< "$v"
-+        for item in "${items[@]}"; do
-+          [ "$item" = "$key" ] && return 0
-+        done
-+        ;;
++      *=*) ;;
++      *) continue ;;
 +    esac
++    k=${line%%=*}
++    k=${k%"${k##*[![:space:]]}"}
++    v=${line#*=}
++    v=${v#"${v%%[![:space:]]*}"}
++    if [ "$section" = '[Context]' ] && [ "$k" = 'unset-environment' ]; then
++      IFS=';' read -ra items <<< "$v"
++      for item in "${items[@]}"; do
++        item=${item#"${item%%[![:space:]]*}"}
++        item=${item%"${item##*[![:space:]]}"}
++        [ "$item" = "$key" ] && return 0
++      done
++    elif [ "$section" = '[Environment]' ] && [ "$k" = "$key" ]; then
++      is_managed=0
++      for managed in "$@"; do
++        if [ "$k=$v" = "$managed" ]; then
++          is_managed=1
++          break
++        fi
++      done
++      [ "$is_managed" -eq 0 ] && return 0
++    fi
 +  done < "$overrides"
 +  return 1
 +}
@@ -498,13 +520,9 @@ index 00000000..7f722cd4
 +      # setting for the same key wins even if a packaged line is also present.
 +      local managed=() value
 +      for value in "$egl_native" "$dri_old_native" "$dri_native"; do
-+        [ "${value%%=*}" != "$key" ] || managed+=(-e "$value")
++        [ "${value%%=*}" != "$key" ] || managed+=("$value")
 +      done
-+      if is_unset_in_overrides "$key"; then
-+        continue
-+      fi
-+      if [ -f "$overrides" ] && grep -q "^$key=" "$overrides" &&
-+         grep "^$key=" "$overrides" | grep -qvxF "${managed[@]}"; then
++      if has_admin_override "$key" "${managed[@]}"; then
 +        continue
 +      fi
 +      # Flatpak replaces the existing value for each environment key.
@@ -901,10 +919,10 @@ index 00000000..c60e1264
 +      - install -Dm644 ../docs/license.rst ${FLATPAK_DEST}/share/licenses/mesa/license.rst
 diff --git a/pkgbuilds/aurora-flatpak-gl/test.sh b/pkgbuilds/aurora-flatpak-gl/test.sh
 new file mode 100755
-index 00000000..1b850c1b
+index 00000000..6c1fe43b
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/test.sh
-@@ -0,0 +1,489 @@
+@@ -0,0 +1,560 @@
 +#!/bin/bash
 +set -euo pipefail
 +
@@ -1020,6 +1038,33 @@ index 00000000..1b850c1b
 +    custom_args = captured[0]
 +    assert not any("LIBGL_DRIVERS_PATH=" in a for a in custom_args), "mirrored unset LIBGL_DRIVERS_PATH"
 +    assert any("__EGL_VENDOR_LIBRARY_FILENAMES=" in a for a in custom_args), "failed to mirror EGL vendor"
++
++    # GKeyFile whitespace around '=' and indented keys are parsed consistently.
++    system_ws = tmp / "system-global-ws"
++    target_ws = tmp / "user-global-ws"
++    state_ws = tmp / ".aurora-gl-defaults-ws"
++    system_ws.write_text(
++        "[Context]\n"
++        "unset-environment = __EGL_VENDOR_LIBRARY_FILENAMES ;\n"
++        "[Environment]\n"
++        "# LIBGL_DRIVERS_PATH = /commented/out\n"
++        "  LIBGL_DRIVERS_PATH = /usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri\n"
++    )
++    target_ws.write_text(
++        "[Environment]\n"
++        "  LIBGL_DRIVERS_PATH = /user/custom/dri\n"
++    )
++    captured.clear()
++    with mock.patch.object(user_gl.subprocess, "run", side_effect=lambda cmd, check=False: captured.append(cmd)):
++        user_gl.sync(target_ws, state_ws, system_ws, disabled_marker=disabled)
++    assert not captured, f"overwrote spaced user override or mirrored spaced unset: {captured}"
++
++    target_ws.unlink()
++    with mock.patch.object(user_gl.subprocess, "run", side_effect=lambda cmd, check=False: captured.append(cmd)):
++        user_gl.sync(target_ws, state_ws, system_ws, disabled_marker=disabled)
++    assert len(captured) == 1, f"expected one flatpak override call for spaced system key, got {captured}"
++    assert any("LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri" in a for a in captured[0])
++    assert not any("__EGL_VENDOR_LIBRARY_FILENAMES=" in a for a in captured[0])
 +
 +# 2. Verify validate-repository.py requires aurora_icd + asahi shadow mask +
 +#    00-borealis-defaults.conf + LLVM/Mesa licenses, and rejects broken payloads.
@@ -1288,6 +1333,50 @@ index 00000000..1b850c1b
 +grep -qxF 'LIBGL_DRIVERS_PATH=/custom/dri' "$tmp_gl/overrides/global" || fail "3b: admin custom LIBGL_DRIVERS_PATH lost"
 +grep -qxF 'VK_DRIVER_FILES=/custom/icd.json' "$tmp_gl/overrides/global" || fail "3b: admin custom VK_DRIVER_FILES lost"
 +
++# 3b2. GKeyFile whitespace rules: spaced/indented admin keys and spaced
++#      [Context] unset-environment are preserved; non-[Environment] keys,
++#      comments, and spaced legacy managed values do not block enable.
++cat > "$tmp_gl/overrides/global" <<'EOF'
++[Environment]
++LIBGL_DRIVERS_PATH = /custom/dri
++  __EGL_VENDOR_LIBRARY_FILENAMES =/custom/egl.json
++EOF
++: > "$tmp_gl/log"
++run_gl enable
++if grep -q 'override --system --env=LIBGL_DRIVERS_PATH=' "$tmp_gl/log"; then
++  fail "3b2: spaced admin LIBGL_DRIVERS_PATH was overwritten"
++fi
++if grep -q 'override --system --env=__EGL_VENDOR_LIBRARY_FILENAMES=' "$tmp_gl/log"; then
++  fail "3b2: indented admin __EGL_VENDOR_LIBRARY_FILENAMES was overwritten"
++fi
++grep -qxF 'LIBGL_DRIVERS_PATH = /custom/dri' "$tmp_gl/overrides/global" || fail "3b2: spaced admin LIBGL_DRIVERS_PATH modified"
++grep -qxF '  __EGL_VENDOR_LIBRARY_FILENAMES =/custom/egl.json' "$tmp_gl/overrides/global" || fail "3b2: indented admin __EGL_VENDOR_LIBRARY_FILENAMES modified"
++
++cat > "$tmp_gl/overrides/global" <<'EOF'
++[Context]
++unset-environment = LIBGL_DRIVERS_PATH;
++
++[Other]
++__EGL_VENDOR_LIBRARY_FILENAMES = /ignored/other/section
++
++[Environment]
++# __EGL_VENDOR_LIBRARY_FILENAMES = /ignored/comment
++EOF
++: > "$tmp_gl/log"
++run_gl enable
++if grep -q 'override --system --env=LIBGL_DRIVERS_PATH=' "$tmp_gl/log"; then
++  fail "3b2: spaced unset-environment LIBGL_DRIVERS_PATH was overwritten"
++fi
++grep -q 'override --system --env=__EGL_VENDOR_LIBRARY_FILENAMES=' "$tmp_gl/log" || fail "3b2: non-[Environment] or commented key blocked __EGL_VENDOR_LIBRARY_FILENAMES"
++
++cat > "$tmp_gl/overrides/global" <<'EOF'
++[Environment]
++LIBGL_DRIVERS_PATH = /usr/lib/aarch64-linux-gnu/GL/lib/dri
++EOF
++: > "$tmp_gl/log"
++run_gl enable
++grep -q 'override --system --env=LIBGL_DRIVERS_PATH=/usr/lib/aarch64-linux-gnu/GL/aurora/lib/dri:/usr/lib/aarch64-linux-gnu/GL/lib/dri' "$tmp_gl/log" || fail "3b2: spaced legacy managed LIBGL_DRIVERS_PATH was not upgraded"
++
 +# 3c. CLI disable stops active user units, persists disabled marker, removes only managed
 +#     lines, preserves custom/unset-environment, and deletes even a disabled remote.
 +rm -f "$tmp_gl/state/remote-enabled"
@@ -1396,10 +1485,10 @@ index 00000000..1b850c1b
 +echo "PASS: aurora-flatpak-gl shell lifecycle tests"
 diff --git a/pkgbuilds/aurora-flatpak-gl/user-gl.py b/pkgbuilds/aurora-flatpak-gl/user-gl.py
 new file mode 100644
-index 00000000..de864dbe
+index 00000000..a7eb6de8
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/user-gl.py
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,127 @@
 +#!/usr/bin/python3
 +# SPDX-License-Identifier: MIT
 +"""Apply the host's Aurora driver defaults to user-installed Flatpaks at login."""
@@ -1421,16 +1510,25 @@ index 00000000..de864dbe
 +    values = {}
 +    section = ''
 +    for line in text.splitlines():
-+        line = line.strip()
-+        if line.startswith('['):
-+            section = line.strip()
++        line = line.lstrip()
++        if not line or line.startswith('#'):
++            continue
++        stripped = line.rstrip()
++        if stripped.startswith('[') and stripped.endswith(']'):
++            section = stripped
++            continue
 +        key, sep, value = line.partition('=')
-+        key = key.strip()
-+        if sep and section == '[Environment]' and key in KEYS:
++        if not sep:
++            continue
++        key = key.rstrip()
++        value = value.lstrip()
++        if section == '[Environment]' and key in KEYS:
 +            values[key] = value
-+        if sep and section == '[Context]' and key == 'unset-environment':
++        elif section == '[Context]' and key == 'unset-environment':
 +            for unset in value.split(';'):
-+                values[unset] = None
++                unset = unset.strip()
++                if unset:
++                    values[unset] = None
 +    return values
 +
 +
