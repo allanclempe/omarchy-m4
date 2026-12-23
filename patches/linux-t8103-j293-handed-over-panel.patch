@@ -1,0 +1,220 @@
+From fca330d361748742057b1a915caf460c978c9701 Mon Sep 17 00:00:00 2001
+From: Allan Clempe <allan.clempe@gmail.com>
+Date: Wed, 23 Dec 2026 08:43:19 +1000
+Subject: [PATCH] drm/apple: cycle handed-over J293 panel once on DCP 13.5
+
+On the M1 MacBook Pro 13" (J293, apple,panel-j293) with DCP 13.5
+firmware, the boot loader hands the internal panel over already lit
+(set_device_enabled 1 -> 1). On the first dcp_poweron(), DCP only sets
+a mode without powering up its video interface or backlight path,
+logging "IOMFB: Could not find Backlight service". Subsequent writes to
+apple-panel-bl reach DCP and update actual_brightness, but the panel
+LED driver stays stuck at the boot brightness (verified via SMC PSTR
+invariant at 4.65-4.73 W across 0..509) until a full DPMS off/on cycle
+restores hardware control (PSTR then tracks across a 4.02 W span from
+3.63 W at 0 to 7.65 W at 509).
+
+Following the DCP 13.5 handover-cycle approach from #2151, detect a
+lit boot handover for apple,panel-j293 via the available
+simple-framebuffer's "panel" phandle and power-cycle the pipe once
+before the first _dcp_poweron(). Unlike J313, J293 tracks cleanly up to
+its device-tree maximum brightness (525 nits / 509), so no cap is
+applied. Guard the one-shot cycle with dcp_panel_handover_taken so
+later rebinds or power-ons do not repeat it, and extend
+tools/asahi/backlight-coldboot-tests.py with handover cycle tests and
+a missed-panel-cycle negative control.
+
+Signed-off-by: Allan Clempe <allan.clempe@gmail.com>
+---
+ drivers/gpu/drm/apple/dcp-internal.h    |  4 ++
+ drivers/gpu/drm/apple/dcp.c             | 63 +++++++++++++++++++++++++
+ tools/asahi/backlight-coldboot-tests.py | 30 +++++++++++-
+ 3 files changed, 96 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/apple/dcp-internal.h b/drivers/gpu/drm/apple/dcp-internal.h
+index 3f902d9dc89e..28ad68e6238c 100644
+--- a/drivers/gpu/drm/apple/dcp-internal.h
++++ b/drivers/gpu/drm/apple/dcp-internal.h
+@@ -1747,6 +1747,10 @@ struct apple_dcp {
+ 	bool surfaces_cleared;
+ 	bool boot_surface_pending;
+ 	bool boot_scanout_reserved;
++
++	/* The first power-on must cycle the panel handed over lit. */
++	bool panel_cold_poweron;
++
+ 	/*
+ 	 * Boot scanout retirement state (DCP_BOOT_SCANOUT_* bitmask): tracks
+ 	 * adopted DPTX release, firmware connection state, and startup
+diff --git a/drivers/gpu/drm/apple/dcp.c b/drivers/gpu/drm/apple/dcp.c
+index 87ef13848eba..716dcd7cd6b7 100644
+--- a/drivers/gpu/drm/apple/dcp.c
++++ b/drivers/gpu/drm/apple/dcp.c
+@@ -7780,6 +7780,36 @@ static void _dcp_poweron(struct apple_dcp *dcp)
+ 	}
+ }
+ 
++/*
++ * Set once the boot loader's panel has been power-cycled. The framebuffer
++ * node outlives the handover, so a later bind must not take it again; a bind
++ * that fails before the cycle leaves it for the retry.
++ */
++static bool dcp_panel_handover_taken;
++
++/*
++ * J293 on DCP 13.5 finds its panel already on from the boot loader
++ * (set_device_enabled 1 -> 1), so the first power-on only sets a mode:
++ * the firmware never powers up its video interface or LTM block and
++ * logs that it could not find the Backlight service. It then accepts
++ * the brightness levels Linux swaps in and reports them back, but the
++ * panel stays at the boot level until a DPMS cycle. Give it that cycle
++ * once, as dcp_poweroff() runs it for an internal panel.
++ */
++static void dcp_cycle_handed_over_panel(struct apple_dcp *dcp)
++{
++	if (!dcp->panel_cold_poweron)
++		return;
++
++	dcp->panel_cold_poweron = false;
++	dcp_panel_handover_taken = true;
++	dev_info(dcp->dev, "power-cycling the panel handed over by the boot loader\n");
++	cancel_delayed_work(&dcp->swap_watchdog_wq);
++	if (dcp->avep)
++		av_service_disconnect(dcp);
++	_dcp_poweroff(dcp, false);
++}
++
+ int dcp_poweron(struct platform_device *pdev)
+ {
+ 	struct apple_dcp *dcp = platform_get_drvdata(pdev);
+@@ -7968,6 +7998,7 @@ int dcp_poweron(struct platform_device *pdev)
+ 	if (READ_ONCE(dcp->crashed))
+ 		return -EIO;
+ 
++	dcp_cycle_handed_over_panel(dcp);
+ 	_dcp_poweron(dcp);
+ 	if (dcp->avep)
+ 		av_service_connect(dcp);
+@@ -10095,6 +10126,34 @@ static void dcp_read_notch(struct apple_dcp *dcp)
+ 			 dcp_notch_dynamic(dcp) ? "" : " for this boot");
+ }
+ 
++/*
++ * The boot loader hands a panel over lit as an available simple-framebuffer
++ * whose "panel" points at it, until the first power-on has cycled it (see
++ * dcp_panel_handover_taken).
++ */
++static bool dcp_panel_handed_over(struct device_node *panel_np)
++{
++	struct device_node *fb, *panel;
++	bool lit = false;
++
++	if (dcp_panel_handover_taken)
++		return false;
++
++	for_each_compatible_node(fb, NULL, "simple-framebuffer") {
++		if (!of_device_is_available(fb))
++			continue;
++		panel = of_parse_phandle(fb, "panel", 0);
++		lit = panel == panel_np;
++		of_node_put(panel);
++		if (lit) {
++			of_node_put(fb);
++			break;
++		}
++	}
++
++	return lit;
++}
++
+ static int dcp_comp_bind_pipe(struct device *dev, struct device *main, void *data)
+ {
+ 	struct device_node *panel_np;
+@@ -10251,6 +10310,10 @@ static int dcp_comp_bind_pipe(struct device *dev, struct device *main, void *dat
+ 		}
+ 
+ 		dcp_panel_read_dimensions(dcp, panel_np);
++		if (of_device_is_compatible(panel_np, "apple,panel-j293"))
++			dcp->panel_cold_poweron =
++				dcp->fw_compat == DCP_FIRMWARE_V_13_5 &&
++				dcp_panel_handed_over(panel_np);
+ 		of_node_put(panel_np);
+ 		/* Read target metadata for H17P and desktop firmware alike. */
+ 		dcp_panel_read_adt(dcp);
+diff --git a/tools/asahi/backlight-coldboot-tests.py b/tools/asahi/backlight-coldboot-tests.py
+index aafa48ef4ddc..d3e1f350d793 100755
+--- a/tools/asahi/backlight-coldboot-tests.py
++++ b/tools/asahi/backlight-coldboot-tests.py
+@@ -72,6 +72,8 @@ struct apple_dcp {
+  struct desktop *desktop;
+  struct { struct dcp_backlight_state state; int lock; } backlight;
+  struct { bool update; u32 maximum; } brightness;
++ bool panel_cold_poweron;
++ struct delayed_work swap_watchdog_wq;
+  bool panel,m4,v14,external,typec,pipe_enabled_h17p,crashed,quiescing,ext_relinking,ext272_pipe_off;
+  bool typec_crtc_off,typec_cable_connected,typec_follow_start,typec_poweron_hpd,hdmi_yielded;
+  unsigned crtc_unplugs,typec_unplugs,typec_generation,typec_reconnect_tries,external_generation,external_crtc_generation;
+@@ -112,12 +114,25 @@ static void iomfb_poweron_h17p(struct apple_dcp *p) { enable_pipe(p); }
+ static void iomfb_poweron_v27(struct apple_dcp *p) { enable_pipe(p); }
+ #define POWER_STUB(name) static void name(struct apple_dcp *p) { (void)p; }
+ POWER_STUB(iomfb_poweron_v12_3)
+-POWER_STUB(iomfb_poweron_v13_3)
++static bool dcp_panel_handover_taken;
++static unsigned legacy_on,legacy_off;
++static bool _dcp_poweroff(struct apple_dcp *d,bool unplugged)
++{
++ assert(!unplugged && d->fw_compat==DCP_FIRMWARE_V_13_5 && !legacy_on);
++ legacy_off++;
++ return true;
++}
++static void iomfb_poweron_v13_3(struct apple_dcp *d)
++{
++ assert(!d->panel_cold_poweron);
++ legacy_on++;
++}
+ POWER_STUB(iomfb_poweron_v14_7_0)
+ POWER_STUB(iomfb_poweron_v26_6_desktop)
+ POWER_STUB(iomfb_v26_6_poweron)
+ POWER_STUB(iomfb_v14_7_poweron)
+ POWER_STUB(av_service_connect)
++POWER_STUB(av_service_disconnect)
+ /* The fixed-HDMI standby hold (dcp.c) has its own apple-dcp fixtures. */
+ POWER_STUB(dcp_hdmi_off_hold_end)
+ /* The T8142 external-display hold (dcp.c) is tested on hardware. */
+@@ -201,6 +216,15 @@ int main(void)
+  /* A pipe whose link work after a sleep is still running stays off. */
+  d=fresh(DCP_FIRMWARE_H17P);p.data=&d;d.ext_relinking=true;
+  dcp_poweron(&p);assert(!d.pipe_enabled_h17p && !powers && !dpms_calls && !fallbacks);
++ /* A lit 13.5 handover needs a single cycle before the first power-on. */
++ d=fresh(DCP_FIRMWARE_V_13_5);p.data=&d;d.panel_cold_poweron=true;
++ dcp_poweron(&p);
++ assert(dcp_panel_handover_taken && legacy_off==1 && legacy_on==1);
++ dcp_poweron(&p);
++ assert(legacy_off==1 && legacy_on==2);
++ d=fresh(DCP_FIRMWARE_V_13_5);p.data=&d;
++ dcp_poweron(&p);
++ assert(legacy_off==1 && legacy_on==3);
+  puts("coldboot/late-hint/fallback, ready restore, error, M4 and relinking callback paths PASS");
+ }
+ '''
+@@ -235,6 +259,8 @@ static int iomfb_configure_backlight_h17p(struct apple_dcp *dcp,u32 max,bool inh
+ }
+ '''
+     funcs = ['dcp_uses_soft_dpms']
++    if 'static void dcp_cycle_handed_over_panel(' in source:
++        funcs.append('dcp_cycle_handed_over_panel')
+     if 'static void _dcp_poweron(' in source:
+         funcs.append('_dcp_poweron')
+     funcs.extend(('dcp_poweron', 'dcp_work_backlight_fallback'))
+@@ -280,6 +306,8 @@ def main():
+             guard = '\t\tif (!dcp_backlight_active(dcp))\n\t\t\treturn 0;\n'
+             warning = '\t\tif (ret)\n\t\t\tdev_warn(dcp->dev, "backlight restore unavailable: %d\\n", ret);'
+             controls = (
++                ('missed-panel-cycle', '\tdcp_cycle_handed_over_panel(dcp);', '',
++                 '!d->panel_cold_poweron'),
+                 ('unready-restore', guard, '', 'dpms_calls==0 && warnings==0 && kicks==0'),
+                 ('premature-control', guard, '\t\tdcp->backlight.state.controlled = true;\n' + guard,
+                  '!d.backlight.state.ready && !d.backlight.state.controlled'),
+-- 
+2.56.1
+
