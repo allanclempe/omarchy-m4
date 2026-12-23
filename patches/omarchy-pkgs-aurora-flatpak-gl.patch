@@ -1,5 +1,5 @@
 diff --git a/.greptile/files.json b/.greptile/files.json
-index 0a254d8..a84c53d 100644
+index 0a254d85..a84c53d3 100644
 --- a/.greptile/files.json
 +++ b/.greptile/files.json
 @@ -86,6 +86,13 @@
@@ -18,7 +18,7 @@ index 0a254d8..a84c53d 100644
        "description": "HP OmniBook 5 (14-he0xxx, board 8E33) AudioReach topology packaging: pinned audioreach-topology source, SoundWire/WSA/WCD/DMIC/DP mapping, and upstream retirement condition.",
 diff --git a/pkgbuilds/aurora-flatpak-gl/.omarchy/package.json b/pkgbuilds/aurora-flatpak-gl/.omarchy/package.json
 new file mode 100644
-index 0000000..283d159
+index 00000000..283d1596
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/.omarchy/package.json
 @@ -0,0 +1,4 @@
@@ -28,7 +28,7 @@ index 0000000..283d159
 +}
 diff --git a/pkgbuilds/aurora-flatpak-gl/60-aurora-flatpak-gl.conf b/pkgbuilds/aurora-flatpak-gl/60-aurora-flatpak-gl.conf
 new file mode 100644
-index 0000000..5f90791
+index 00000000..5f907913
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/60-aurora-flatpak-gl.conf
 @@ -0,0 +1,4 @@
@@ -38,7 +38,7 @@ index 0000000..5f90791
 +FLATPAK_GL_DRIVERS=${FLATPAK_GL_DRIVERS:-aurora:default:host}
 diff --git a/pkgbuilds/aurora-flatpak-gl/LICENSE b/pkgbuilds/aurora-flatpak-gl/LICENSE
 new file mode 100644
-index 0000000..68403a9
+index 00000000..68403a9c
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/LICENSE
 @@ -0,0 +1,21 @@
@@ -65,7 +65,7 @@ index 0000000..68403a9
 +SOFTWARE.
 diff --git a/pkgbuilds/aurora-flatpak-gl/PKGBUILD b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 new file mode 100644
-index 0000000..ff52cf5
+index 00000000..ff52cf5e
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/PKGBUILD
 @@ -0,0 +1,103 @@
@@ -174,18 +174,21 @@ index 0000000..ff52cf5
 +}
 diff --git a/pkgbuilds/aurora-flatpak-gl/README.md b/pkgbuilds/aurora-flatpak-gl/README.md
 new file mode 100644
-index 0000000..bef488d
+index 00000000..124f346e
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/README.md
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,93 @@
 +# aurora-flatpak-gl
 +
 +Builds and installs the `aarch64` Flatpak GL extension
 +`org.freedesktop.Platform.GL.aurora//26.08` from the exact `omacom/mesa` commit
 +shipped by `pkgbuilds/mesa-aurora` (enforced by
-+`tests/aurora-edge/metadata.py`), giving Flatpak apps hardware OpenGL/EGL and
-+Vulkan (Borealis/Honeykrisp) acceleration on Apple Silicon running
-+`linux-aurora` 7.3.
++`tests/aurora-edge/metadata.py`), giving Flatpak apps on the `26.08` runtime
++hardware OpenGL/EGL and Vulkan (Borealis/Honeykrisp) acceleration on Apple
++Silicon running `linux-aurora` 7.3. Only apps on the `26.08` runtime (or
++runtimes based on it, such as GNOME 51) are GPU-accelerated. Apps on `25.08`
++stay on `GL.default`, which rendered with llvmpipe for both OpenGL and Vulkan
++when tested on an M1 Pro and an M3.
 +
 +## How activation works
 +
@@ -205,7 +208,8 @@ index 0000000..bef488d
 +  re-enables in a session that already has `FLATPAK_GL_DRIVERS` take effect
 +  without logging out.
 +- `VK_DRIVER_FILES` is intentionally not set globally so runtime branches
-+  without `GL.aurora` (such as `25.08`) keep their own Vulkan ICDs. On `26.08`,
++  without `GL.aurora` (such as `25.08`, which renders in software) keep their
++  own Vulkan ICDs. On `26.08`,
 +  `GL.aurora`'s priority-10 `aurora_icd.aarch64.json` and non-ICD
 +  `asahi_icd.aarch64.json` shadow mask win the merged directory directly.
 +- `LD_LIBRARY_PATH` is intentionally not set globally so apps' own
@@ -241,7 +245,9 @@ index 0000000..bef488d
 +  session ended uncleanly and `aurora-flatpak-gl` was removed before that user
 +  logged back in, remove Aurora's mirrored override lines (avoiding
 +  `flatpak override --unset-env`, which writes `[Context] unset-environment=`
-+  and would opt out of future reinstalls) with:
++  and would opt out of future reinstalls) with the commands below. Skip the
++  `sed` command if the overrides file is a symlink: Aurora leaves symlinked
++  override files alone, and `sed -i` would replace the link with a regular file.
 +  ```bash
 +  sed -i -E '\#^(LIBGL_DRIVERS_PATH|__EGL_VENDOR_LIBRARY_FILENAMES)=/usr/lib/aarch64-linux-gnu/GL/#d' \
 +    "${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/flatpak}/overrides/global"
@@ -267,7 +273,7 @@ index 0000000..bef488d
 +for full details.
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
 new file mode 100755
-index 0000000..6752641
+index 00000000..67526410
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl
 @@ -0,0 +1,337 @@
@@ -610,7 +616,7 @@ index 0000000..6752641
 +esac
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl-user.service b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl-user.service
 new file mode 100644
-index 0000000..58347c7
+index 00000000..58347c78
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl-user.service
 @@ -0,0 +1,14 @@
@@ -630,10 +636,10 @@ index 0000000..58347c7
 +ExecStop=/usr/bin/python3 %t/aurora-flatpak-gl/user-gl.py stop
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install
 new file mode 100644
-index 0000000..171ca1c
+index 00000000..77627214
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.install
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,28 @@
 +post_install() {
 +  /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl enable || \
 +    echo 'Aurora Flatpak GL setup failed; run /usr/lib/aurora-flatpak-gl/aurora-flatpak-gl enable to retry.' >&2
@@ -651,7 +657,9 @@ index 0000000..171ca1c
 +  sudo flatpak uninstall --system --noninteractive -y runtime/org.freedesktop.Platform.GL.aurora/aarch64/26.08
 +  sudo flatpak remote-delete --system --force aurora-gl
 +  # Remove Aurora's LIBGL_DRIVERS_PATH and __EGL_VENDOR_LIBRARY_FILENAMES lines
-+  # from /var/lib/flatpak/overrides/global without writing [Context] unset-environment=:
++  # from /var/lib/flatpak/overrides/global without writing [Context] unset-environment=.
++  # Skip either sed command below if its overrides/global is a symlink: Aurora leaves
++  # symlinked files alone, and sed -i would replace the link with a regular file.
 +  sudo sed -i -E '\#^(LIBGL_DRIVERS_PATH|__EGL_VENDOR_LIBRARY_FILENAMES)=/usr/lib/aarch64-linux-gnu/GL/#d' \
 +    /var/lib/flatpak/overrides/global
 +  # Per user (for any user whose session was not active during removal):
@@ -662,7 +670,7 @@ index 0000000..171ca1c
 +}
 diff --git a/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.sh b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.sh
 new file mode 100644
-index 0000000..2ced277
+index 00000000..2ced277c
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/aurora-flatpak-gl.sh
 @@ -0,0 +1,5 @@
@@ -673,7 +681,7 @@ index 0000000..2ced277
 +fi
 diff --git a/pkgbuilds/aurora-flatpak-gl/build-extension.sh b/pkgbuilds/aurora-flatpak-gl/build-extension.sh
 new file mode 100755
-index 0000000..6029869
+index 00000000..60298693
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/build-extension.sh
 @@ -0,0 +1,49 @@
@@ -728,7 +736,7 @@ index 0000000..6029869
 +echo "exported org.freedesktop.Platform.GL.aurora/aarch64/$branch from $commit"
 diff --git a/pkgbuilds/aurora-flatpak-gl/org.freedesktop.Platform.GL.aurora.yml.in b/pkgbuilds/aurora-flatpak-gl/org.freedesktop.Platform.GL.aurora.yml.in
 new file mode 100644
-index 0000000..c60e126
+index 00000000..c60e1264
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/org.freedesktop.Platform.GL.aurora.yml.in
 @@ -0,0 +1,202 @@
@@ -936,7 +944,7 @@ index 0000000..c60e126
 +      - install -Dm644 ../docs/license.rst ${FLATPAK_DEST}/share/licenses/mesa/license.rst
 diff --git a/pkgbuilds/aurora-flatpak-gl/test.sh b/pkgbuilds/aurora-flatpak-gl/test.sh
 new file mode 100755
-index 0000000..17af9bf
+index 00000000..17af9bf3
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/test.sh
 @@ -0,0 +1,587 @@
@@ -1529,7 +1537,7 @@ index 0000000..17af9bf
 +echo "PASS: aurora-flatpak-gl shell lifecycle tests"
 diff --git a/pkgbuilds/aurora-flatpak-gl/user-gl.py b/pkgbuilds/aurora-flatpak-gl/user-gl.py
 new file mode 100644
-index 0000000..a7eb6de
+index 00000000..a7eb6de8
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/user-gl.py
 @@ -0,0 +1,127 @@
@@ -1662,7 +1670,7 @@ index 0000000..a7eb6de
 +         disabled_marker=state_dir / 'disabled')
 diff --git a/pkgbuilds/aurora-flatpak-gl/validate-repo.sh b/pkgbuilds/aurora-flatpak-gl/validate-repo.sh
 new file mode 100755
-index 0000000..17b4f5c
+index 00000000..17b4f5c6
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/validate-repo.sh
 @@ -0,0 +1,6 @@
@@ -1674,7 +1682,7 @@ index 0000000..17b4f5c
 +  --commit "${2:?exact Mesa commit required}"
 diff --git a/pkgbuilds/aurora-flatpak-gl/validate-repository.py b/pkgbuilds/aurora-flatpak-gl/validate-repository.py
 new file mode 100644
-index 0000000..2574edd
+index 00000000..2574edd5
 --- /dev/null
 +++ b/pkgbuilds/aurora-flatpak-gl/validate-repository.py
 @@ -0,0 +1,123 @@
@@ -1802,7 +1810,7 @@ index 0000000..2574edd
 +    args = parser.parse_args()
 +    validate(args.repo, args.commit)
 diff --git a/release/owners.json b/release/owners.json
-index 8ce35fa..5b16e50 100644
+index 8ce35fae..5b16e507 100644
 --- a/release/owners.json
 +++ b/release/owners.json
 @@ -119,6 +119,7 @@
@@ -1814,7 +1822,7 @@ index 8ce35fa..5b16e50 100644
   {"dir":"aurora-scripts","pkgbase":"aurora-scripts","arches":["aarch64"],"names":["aurora-scripts"],"provides":["asahi-scripts"],"replaces":["asahi-scripts"]},
   {"dir":"aurora-touchid-rearm","pkgbase":"aurora-touchid-rearm","arches":["aarch64"],"names":["aurora-touchid-rearm"],"provides":[],"replaces":[]},
 diff --git a/tests/aurora-edge/metadata.py b/tests/aurora-edge/metadata.py
-index 2d17e57..0d2e810 100644
+index 2d17e579..0d2e8105 100644
 --- a/tests/aurora-edge/metadata.py
 +++ b/tests/aurora-edge/metadata.py
 @@ -12,7 +12,8 @@ import unittest
