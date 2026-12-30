@@ -1,0 +1,64 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["positions", "diffFindings", "replyFindings", "approved", "summary"],
+  "properties": {
+    "positions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "verdict",
+          "proposedPath",
+          "evidence",
+          "confidence",
+          "escalationReason"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "verdict": {
+            "type": "string",
+            "enum": ["fix", "push_back", "no_action", "escalate"]
+          },
+          "proposedPath": { "type": "string" },
+          "evidence": { "type": "string" },
+          "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+          "escalationReason": { "type": "string" }
+        }
+      }
+    },
+    "diffFindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "severity", "issue", "fix"],
+        "properties": {
+          "file": { "type": "string" },
+          "line": { "type": "integer" },
+          "severity": { "type": "string", "enum": ["blocking", "nit"] },
+          "issue": { "type": "string" },
+          "fix": { "type": "string" }
+        }
+      }
+    },
+    "replyFindings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "severity", "issue", "suggestedEdit"],
+        "properties": {
+          "id": { "type": "string" },
+          "severity": { "type": "string", "enum": ["blocking", "nit"] },
+          "issue": { "type": "string" },
+          "suggestedEdit": { "type": "string" }
+        }
+      }
+    },
+    "approved": { "type": "boolean" },
+    "summary": { "type": "string" }
+  }
+}
