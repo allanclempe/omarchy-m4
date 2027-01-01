@@ -70,7 +70,7 @@ index e12012b..61982b5 100644
          (200...299).contains(response.statusCode)
        else {
 diff --git a/Sources/OmarchyAppleInstaller/PayloadPrefetch.swift b/Sources/OmarchyAppleInstaller/PayloadPrefetch.swift
-index f8fe948..ae79748 100644
+index f8fe948..aced523 100644
 --- a/Sources/OmarchyAppleInstaller/PayloadPrefetch.swift
 +++ b/Sources/OmarchyAppleInstaller/PayloadPrefetch.swift
 @@ -1,4 +1,5 @@
@@ -79,99 +79,170 @@ index f8fe948..ae79748 100644
    import Foundation
    import IOKit.pwr_mgt
  
-@@ -528,6 +529,7 @@
+@@ -99,6 +100,8 @@
+         return "The download server answered HTTP \(status)."
+       case ArtifactStageError.destinationConflict(let name):
+         return "A different copy of \(name) is already in the installer's staging folder."
++      case ArtifactStageError.unsafeStagedFile(let name):
++        return "The installer's staging folder contains an unsafe item where \(name) belongs."
+       case ArtifactStageError.bundledArtifactMissing(let name):
+         return "The offline installer is missing \(name). Download a complete copy."
+       case let urlError as URLError:
+@@ -528,6 +531,8 @@
      private var runningArtifact: PinnedInstallerArtifact?
      private var runningDestination: URL?
      private var latest: PayloadPrefetchState = .idle
 +    private var reusedExisting = false
++    private var skippingCanonicalReuse = false
      private var observers: [UUID: @Sendable (PayloadPrefetchState) -> Void] = [:]
      private var waiters: [UUID: CheckedContinuation<Void, any Error>] = [:]
      private var cancelEpoch: UInt64 = 0
-@@ -572,6 +574,35 @@
+@@ -572,12 +577,31 @@
        lock.withLock { latest }
      }
  
+-    public func begin(payload: StagedInstallerArtifact) {
 +    /// True when the latest verified payload reused an already-staged file on
-+    /// disk whose SHA-256 matched the signed catalog.
++    /// disk whose SHA-256 matched the signed catalog (false for offline/bundled
++    /// artifacts).
 +    public func reusedExistingPayload() -> Bool {
 +      lock.withLock { latest == .verified && reusedExisting }
 +    }
 +
 +    /// Whether the given payload comes from the network (false for offline or
-+    /// bundled artifacts, which must never be cleared for re-download).
++    /// bundled artifacts, which never offer Re-download).
 +    public func requiresNetwork(for payload: StagedInstallerArtifact) -> Bool {
 +      requiresNetwork(payload.artifact)
 +    }
 +
-+    /// Cancels any active prefetch and removes a regular cached payload file at
-+    /// `payload.fileURL` so a subsequent run downloads fresh bytes from upstream.
-+    /// Offline/bundled artifacts and non-regular files (such as symlinks) are
-+    /// never deleted.
-+    public func clearCachedPayload(for payload: StagedInstallerArtifact) {
-+      guard requiresNetwork(payload.artifact) else { return }
-+      cancel()
-+      let canonical = payload.fileURL
-+      var status = stat()
-+      guard lstat(canonical.path, &status) == 0,
-+        (status.st_mode & S_IFMT) == S_IFREG
-+      else {
-+        return
-+      }
-+      _ = Darwin.unlink(canonical.path)
-+    }
-+
-     public func begin(payload: StagedInstallerArtifact) {
++    public func begin(
++      payload: StagedInstallerArtifact,
++      forceRedownload: Bool = false
++    ) {
        let artifact = payload.artifact
        let canonical = payload.fileURL
-@@ -604,6 +635,7 @@
+       let parent = canonical.deletingLastPathComponent()
++      let isNetworkPayload = requiresNetwork(artifact)
++      let forceFresh = forceRedownload && isNetworkPayload
+ 
+       let reuse = lock.withLock { () -> Bool in
++        guard !forceFresh else { return false }
+         if runningArtifact == artifact,
+           runningDestination == canonical.standardizedFileURL
+         {
+@@ -604,6 +628,8 @@
        generation = UUID()
        self.generation = generation
        latest = .idle
 +      reusedExisting = false
++      skippingCanonicalReuse = forceFresh
        // Earlier generations are superseded under this lock hold and nothing
        // they produce is published any more, so their directories are
        // reclaimed now: before the space check, so Try again does not count a
-@@ -625,6 +657,11 @@
+@@ -624,7 +650,20 @@
+         let stillCurrent = self.lock.withLock { self.generation == generation }
          guard stillCurrent else { return }
          self.publish(.verifying, generation: generation)
-         if self.matchesPinned(artifact, canonical) {
+-        if self.matchesPinned(artifact, canonical) {
++        do {
++          try Self.ensureSafeCanonicalDestination(canonical)
++        } catch {
++          self.publish(
++            .failed(PayloadPrefetchFailure.reason(for: error)), generation: generation)
++          return
++        }
++        if !forceFresh, self.matchesPinned(artifact, canonical) {
 +          self.lock.withLock {
 +            if self.generation == generation {
-+              self.reusedExisting = true
++              self.reusedExisting = isNetworkPayload
++              self.skippingCanonicalReuse = false
 +            }
 +          }
            self.publish(.verified, generation: generation)
            return
          }
-@@ -784,6 +821,7 @@
+@@ -700,6 +739,8 @@
+           try self.lock.withLock {
+             guard self.generation == generation else { throw CancellationError() }
+             try self.promote(staged.fileURL, to: canonical)
++            self.skippingCanonicalReuse = false
++            self.reusedExisting = false
+           }
+           try? FileManager.default.removeItem(at: work)
+         }
+@@ -710,8 +751,10 @@
+     /// what this orchestrator's downloads hold so far.
+     public func bytesOnDisk(for payload: StagedInstallerArtifact) -> UInt64 {
+       let size = payload.artifact.expectedSizeBytes
+-      if let attributes = try? FileManager.default.attributesOfItem(
+-        atPath: payload.fileURL.path),
++      let skipCanonical = lock.withLock { skippingCanonicalReuse }
++      if !skipCanonical,
++        let attributes = try? FileManager.default.attributesOfItem(
++          atPath: payload.fileURL.path),
+         attributes[.type] as? FileAttributeType == .typeRegular,
+         (attributes[.size] as? NSNumber)?.uint64Value == size
+       {
+@@ -784,6 +827,8 @@
      public func cancel() {
        lock.lock()
        latest = .idle
 +      reusedExisting = false
++      skippingCanonicalReuse = false
        runningArtifact = nil
        runningDestination = nil
        cancelEpoch &+= 1
-@@ -876,10 +914,16 @@
-     private func promote(_ staged: URL, to canonical: URL) throws {
-       let fileManager = FileManager.default
-       guard staged != canonical else { return }
+@@ -873,14 +918,41 @@
+       return total
+     }
+ 
+-    private func promote(_ staged: URL, to canonical: URL) throws {
+-      let fileManager = FileManager.default
+-      guard staged != canonical else { return }
 -      if fileManager.fileExists(atPath: canonical.path) {
+-        _ = try fileManager.replaceItemAt(canonical, withItemAt: staged)
+-      } else {
+-        try fileManager.moveItem(at: staged, to: canonical)
++    private static func ensureSafeCanonicalDestination(_ canonical: URL) throws {
 +      var status = stat()
-+      if lstat(canonical.path, &status) == 0 {
-+        guard (status.st_mode & S_IFMT) == S_IFREG else {
++      guard lstat(canonical.path, &status) == 0 else {
++        guard errno == ENOENT else {
 +          throw ArtifactStageError.unsafeStagedFile(canonical.lastPathComponent)
 +        }
-         _ = try fileManager.replaceItemAt(canonical, withItemAt: staged)
--      } else {
-+      } else if errno == ENOENT {
-         try fileManager.moveItem(at: staged, to: canonical)
-+      } else {
-+        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
++        return
        }
++      guard (status.st_mode & S_IFMT) == S_IFREG else {
++        throw ArtifactStageError.unsafeStagedFile(canonical.lastPathComponent)
++      }
++    }
++
++    private func promote(_ staged: URL, to canonical: URL) throws {
++      guard staged != canonical else { return }
++      try Self.ensureSafeCanonicalDestination(canonical)
++      let renamed = staged.path.withCString { sourcePath in
++        canonical.path.withCString { destinationPath in
++          Darwin.rename(sourcePath, destinationPath)
++        }
++      }
++      if renamed == 0 {
++        return
++      }
++      let code = Darwin.errno
++      if code == EXDEV {
++        let fileManager = FileManager.default
++        if fileManager.fileExists(atPath: canonical.path) {
++          _ = try fileManager.replaceItemAt(canonical, withItemAt: staged)
++        } else {
++          try fileManager.moveItem(at: staged, to: canonical)
++        }
++        return
++      }
++      throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO)
      }
    }
+ #endif
 diff --git a/Sources/OmarchyAppleInstaller/VerifiedArtifactStager.swift b/Sources/OmarchyAppleInstaller/VerifiedArtifactStager.swift
-index 528e9a8..edaaf51 100644
+index 528e9a8..7f6eced 100644
 --- a/Sources/OmarchyAppleInstaller/VerifiedArtifactStager.swift
 +++ b/Sources/OmarchyAppleInstaller/VerifiedArtifactStager.swift
 @@ -311,6 +311,7 @@ public struct VerifiedArtifactStager: Sendable {
@@ -248,15 +319,16 @@ index 528e9a8..edaaf51 100644
        removeParts(of: artifact, in: stagingDirectory, fileManager: fileManager)
        report(
          progress, artifact: artifact, phase: .verified, bytesCompleted: artifact.expectedSizeBytes)
-@@ -382,6 +398,7 @@ public struct VerifiedArtifactStager: Sendable {
+@@ -382,6 +398,8 @@ public struct VerifiedArtifactStager: Sendable {
          expectedDigest: artifact.expectedDigest,
          expectedSizeBytes: artifact.expectedSizeBytes,
          in: stagingDirectory,
 +        replaceMismatchedRegularFile: replaceMismatchedRegularFile,
++        checkExistingDestination: false,
          onBytes: onBytes
        )
        report(
-@@ -402,6 +419,7 @@ public struct VerifiedArtifactStager: Sendable {
+@@ -402,6 +420,7 @@ public struct VerifiedArtifactStager: Sendable {
        artifact,
        in: stagingDirectory,
        destination: destination,
@@ -264,7 +336,7 @@ index 528e9a8..edaaf51 100644
        progress: progress
      )
    }
-@@ -410,6 +428,7 @@ public struct VerifiedArtifactStager: Sendable {
+@@ -410,6 +429,7 @@ public struct VerifiedArtifactStager: Sendable {
      _ artifact: PinnedInstallerArtifact,
      in stagingDirectory: URL,
      destination: URL,
@@ -272,7 +344,7 @@ index 528e9a8..edaaf51 100644
      progress: ArtifactStagingProgressHandler?
    ) async throws -> StagedInstallerArtifact {
      try Task.checkCancellation()
-@@ -431,6 +450,7 @@ public struct VerifiedArtifactStager: Sendable {
+@@ -431,6 +451,7 @@ public struct VerifiedArtifactStager: Sendable {
          expectedDigest: part.expectedDigest,
          expectedSizeBytes: part.expectedSizeBytes,
          in: stagingDirectory,
@@ -280,7 +352,7 @@ index 528e9a8..edaaf51 100644
          onBytes: onBytes
        )
        partFileURLs.append(staged.fileURL)
-@@ -465,20 +485,15 @@ public struct VerifiedArtifactStager: Sendable {
+@@ -465,20 +486,15 @@ public struct VerifiedArtifactStager: Sendable {
      )
  
      try Task.checkCancellation()
@@ -310,44 +382,59 @@ index 528e9a8..edaaf51 100644
  
      for partFileURL in partFileURLs {
        try? fileManager.removeItem(at: partFileURL)
-@@ -504,6 +519,7 @@ public struct VerifiedArtifactStager: Sendable {
+@@ -504,6 +520,8 @@ public struct VerifiedArtifactStager: Sendable {
      expectedDigest: String,
      expectedSizeBytes: UInt64,
      in stagingDirectory: URL,
 +    replaceMismatchedRegularFile: Bool,
++    checkExistingDestination: Bool = true,
      onBytes: ArtifactByteProgressHandler?
    ) async throws -> (
      fileURL: URL, materialization: ArtifactMaterialization, reused: Bool
-@@ -514,6 +530,10 @@ public struct VerifiedArtifactStager: Sendable {
+@@ -514,20 +532,29 @@ public struct VerifiedArtifactStager: Sendable {
        isDirectory: false
      )
  
-+    if replaceMismatchedRegularFile {
-+      try ensureReplaceableRegularFile(at: destination, fileName: fileName)
-+    }
-+
-     if fileManager.fileExists(atPath: destination.path) {
-       do {
-         try verify(
-@@ -522,12 +542,15 @@ public struct VerifiedArtifactStager: Sendable {
-           expectedSizeBytes: expectedSizeBytes,
-           at: destination
-         )
-+        return (destination, .reusedExistingFile, true)
-       } catch is CancellationError {
-         throw CancellationError()
-       } catch {
+-    if fileManager.fileExists(atPath: destination.path) {
+-      do {
+-        try verify(
+-          fileName: fileName,
+-          expectedDigest: expectedDigest,
+-          expectedSizeBytes: expectedSizeBytes,
+-          at: destination
+-        )
+-      } catch is CancellationError {
+-        throw CancellationError()
+-      } catch {
 -        throw ArtifactStageError.destinationConflict(fileName)
-+        guard replaceMismatchedRegularFile else {
-+          throw ArtifactStageError.destinationConflict(fileName)
-+        }
++    if checkExistingDestination {
++      if replaceMismatchedRegularFile {
 +        try ensureReplaceableRegularFile(at: destination, fileName: fileName)
++      }
++
++      if fileManager.fileExists(atPath: destination.path) {
++        do {
++          try verify(
++            fileName: fileName,
++            expectedDigest: expectedDigest,
++            expectedSizeBytes: expectedSizeBytes,
++            at: destination
++          )
++          return (destination, .reusedExistingFile, true)
++        } catch is CancellationError {
++          throw CancellationError()
++        } catch {
++          guard replaceMismatchedRegularFile else {
++            throw ArtifactStageError.destinationConflict(fileName)
++          }
++          try ensureReplaceableRegularFile(at: destination, fileName: fileName)
++        }
        }
 -      return (destination, .reusedExistingFile, true)
      }
  
      let downloaded = try await downloader.download(
-@@ -556,6 +579,56 @@ public struct VerifiedArtifactStager: Sendable {
+@@ -556,6 +583,56 @@ public struct VerifiedArtifactStager: Sendable {
      )
  
      try Task.checkCancellation()
@@ -404,7 +491,7 @@ index 528e9a8..edaaf51 100644
      do {
        try fileManager.moveItem(at: pending, to: destination)
      } catch {
-@@ -575,8 +648,6 @@ public struct VerifiedArtifactStager: Sendable {
+@@ -575,8 +652,6 @@ public struct VerifiedArtifactStager: Sendable {
          throw ArtifactStageError.destinationConflict(fileName)
        }
      }
@@ -414,10 +501,20 @@ index 528e9a8..edaaf51 100644
  
    private func assemble(
 diff --git a/Sources/OmarchyAppleInstallerApp/LiveInstallerEnvironment.swift b/Sources/OmarchyAppleInstallerApp/LiveInstallerEnvironment.swift
-index cbf0086..2cf325b 100644
+index cbf0086..333a785 100644
 --- a/Sources/OmarchyAppleInstallerApp/LiveInstallerEnvironment.swift
 +++ b/Sources/OmarchyAppleInstallerApp/LiveInstallerEnvironment.swift
-@@ -68,6 +68,15 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
+@@ -28,6 +28,9 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
+   private var selectedLane = ReleaseChannel.stable.rawValue
+   private let prefetch = PayloadPrefetchOrchestrator()
+   private var plannedPayload: StagedInstallerArtifact?
++  private var plannedPayloadRequiresNetwork = false
++  private var forceNextPayloadDownload = false
++  private var pendingForcePayloadRedownload = false
+ 
+   private func accountClient() throws -> AuthenticatedEngineXPCSubmitter {
+     let configuration = try InstallerReleaseConfigurationLocator().loadFromMainBundle()
+@@ -68,6 +71,14 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
    var payloadPrefetchState: PayloadPrefetchState {
      prefetch.currentState()
    }
@@ -427,34 +524,92 @@ index cbf0086..2cf325b 100644
 +  }
 +
 +  var canRedownloadPayload: Bool {
-+    guard let payload = lock.withLock({ plannedPayload }) else { return false }
-+    return prefetch.requiresNetwork(for: payload)
++    lock.withLock { plannedPayload != nil && plannedPayloadRequiresNetwork }
 +  }
    // MARK: Fail-closed gates
  
    var installationBlocked: Bool {
-@@ -752,6 +761,20 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
+@@ -276,6 +287,8 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
+       planApproval = nil
+       reusableAssets = nil
+       releaseConfiguration = nil
++      forceNextPayloadDownload = false
++      pendingForcePayloadRedownload = false
+     }
+     cancelPayloadPrefetch()
+   }
+@@ -382,8 +395,10 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
+     omarchyBytes: UInt64?,
+     progress: @escaping @Sendable (AssetProgressUpdate) -> Void
+   ) async throws -> PlanPreparationDisplay {
+-    let (host, hasTranscript) = lock.withLock {
+-      let retained = (hostInspection, engineInspectionTranscript != nil)
++    let (host, hasTranscript, forceFresh) = lock.withLock {
++      let retained = (hostInspection, engineInspectionTranscript != nil, forceNextPayloadDownload)
++      forceNextPayloadDownload = false
++      pendingForcePayloadRedownload = false
+       planReview = nil
+       preparedPlan = nil
+       planApproval = nil
+@@ -426,13 +441,14 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
+         progress: { event in
+           collector.record(event)
+         },
+-        previouslyPrepared: lock.withLock { reusableAssets },
++        previouslyPrepared: forceFresh ? nil : lock.withLock { reusableAssets },
+         includePayload: false,
+         onCatalogValidated: { try catalogStore.store($0) }
+       )
+     lock.withLock {
+       reusableAssets = release.assets
+       selectedLane = channel.rawValue
++      pendingForcePayloadRedownload = forceFresh
+     }
+     // The payload is pinned by the verified catalog and does not depend on the
+     // plan, so it downloads while the engine checks the Mac and the owner picks
+@@ -741,7 +757,11 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
+   }
+ 
+   func cancelPayloadPrefetch() {
+-    lock.withLock { plannedPayload = nil }
++    lock.withLock {
++      plannedPayload = nil
++      plannedPayloadRequiresNetwork = false
++      pendingForcePayloadRedownload = false
++    }
+     prefetch.cancel()
+   }
+ 
+@@ -752,6 +772,10 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
      prefetch.begin(payload: payload)
    }
  
-+  func clearCachedPayload() {
-+    let payload = lock.withLock { () -> StagedInstallerArtifact? in
-+      let current = plannedPayload
-+      plannedPayload = nil
-+      reusableAssets = nil
-+      return current
-+    }
-+    if let payload {
-+      prefetch.clearCachedPayload(for: payload)
-+    } else {
-+      prefetch.cancel()
-+    }
++  func requestFreshPayloadDownload() {
++    lock.withLock { forceNextPayloadDownload = true }
 +  }
 +
    func prefetchPayload(
      progress: @escaping @Sendable (PayloadPrefetchState) -> Void
    ) async throws {
-@@ -1309,7 +1332,8 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
+@@ -763,8 +787,15 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
+   }
+ 
+   private func beginPayloadPrefetch(_ payload: StagedInstallerArtifact) {
+-    lock.withLock { plannedPayload = payload }
+-    prefetch.begin(payload: payload)
++    let requiresNetwork = prefetch.requiresNetwork(for: payload)
++    let forceRedownload = lock.withLock { () -> Bool in
++      let force = pendingForcePayloadRedownload
++      pendingForcePayloadRedownload = false
++      plannedPayload = payload
++      plannedPayloadRequiresNetwork = requiresNetwork
++      return force
++    }
++    prefetch.begin(payload: payload, forceRedownload: forceRedownload)
+   }
+ 
+   private func recordInstallConf(
+@@ -1309,7 +1340,8 @@ final class LiveInstallerEnvironment: InstallerEnvironment, @unchecked Sendable
          && recommendation.candidate.sourceIdentifier == host.storage.physicalStoreIdentifier
          ? host.storage.containerFreeBytes - min(host.storage.containerFreeBytes, reservedBytes)
          : nil,
@@ -536,7 +691,7 @@ index 1b30201..058ee6d 100644
              Text(reason)
                .omarchyHelpText()
 diff --git a/Sources/OmarchyInstallerUXCore/InstallerEnvironment.swift b/Sources/OmarchyInstallerUXCore/InstallerEnvironment.swift
-index 180a168..4fde0b9 100644
+index 180a168..61b33d3 100644
 --- a/Sources/OmarchyInstallerUXCore/InstallerEnvironment.swift
 +++ b/Sources/OmarchyInstallerUXCore/InstallerEnvironment.swift
 @@ -279,6 +279,9 @@
@@ -579,17 +734,19 @@ index 180a168..4fde0b9 100644
  
      /// Asks macOS for a graceful shutdown (the Apple menu's Shut Down).
      /// Returns true when the machine is actually going down; the preview
-@@ -787,6 +797,9 @@
+@@ -787,6 +797,11 @@
      func cancelPayloadPrefetch()
      /// Starts the planned payload's download again after it failed.
      func restartPayloadPrefetch()
-+    /// Clears a cached network payload on disk and drops cached plan assets so
-+    /// the next preparation re-fetches the catalog and downloads fresh bytes.
-+    func clearCachedPayload()
++    /// Requests that the next `preparePlan` bypass cached catalog/payload reuse
++    /// and download fresh bytes once the catalog validates (keeping any
++    /// previously verified file intact until the new download passes SHA-256
++    /// verification).
++    func requestFreshPayloadDownload()
      /// What each release channel's verified catalog offers this Mac. Read
      /// only: it never records a catalog or starts a download.
      func channelAvailability() async -> [ReleaseChannel: ReleaseChannelAvailability]
-@@ -830,6 +843,8 @@
+@@ -830,6 +845,8 @@
      public func requestShutdown() -> Bool { false }
      public var payloadPrefetchRequired: Bool { false }
      public var payloadPrefetchState: PayloadPrefetchState { .verified }
@@ -598,16 +755,16 @@ index 180a168..4fde0b9 100644
      public func prefetchPayload(
        progress: @escaping @Sendable (PayloadPrefetchState) -> Void
      ) async throws {
-@@ -838,6 +853,7 @@
+@@ -838,6 +855,7 @@
      public func waitUntilPayloadVerified() async throws {}
      public func cancelPayloadPrefetch() {}
      public func restartPayloadPrefetch() {}
-+    public func clearCachedPayload() {}
++    public func requestFreshPayloadDownload() {}
      public func channelAvailability() async -> [ReleaseChannel: ReleaseChannelAvailability] {
        [:]
      }
 diff --git a/Sources/OmarchyInstallerUXCore/InstallerSession.swift b/Sources/OmarchyInstallerUXCore/InstallerSession.swift
-index 67c090e..37b9d39 100644
+index 67c090e..51ef560 100644
 --- a/Sources/OmarchyInstallerUXCore/InstallerSession.swift
 +++ b/Sources/OmarchyInstallerUXCore/InstallerSession.swift
 @@ -61,6 +61,7 @@
@@ -667,16 +824,17 @@ index 67c090e..37b9d39 100644
      /// Restarts a failed payload download for the same plan. The payload does
      /// not depend on the plan's size, so the approval stays valid.
      public func retryPrefetch() {
-@@ -1019,11 +1042,21 @@
+@@ -1019,11 +1042,22 @@
        startPrefetchIfNeeded()
      }
  
-+    /// Clears the cached payload on disk, re-fetches the latest signed catalog
-+    /// for the selected channel, and downloads the payload fresh.
++    /// Re-fetches the latest signed catalog for the selected channel and
++    /// downloads the payload fresh, keeping any previously verified file intact
++    /// until the new download passes verification.
 +    public func redownloadPayload() async {
 +      guard canRedownloadPayload else { return }
 +      environment.discardApproval()
-+      environment.clearCachedPayload()
++      environment.requestFreshPayloadDownload()
 +      await preparePlan(host: lastHost, omarchyBytes: lastOmarchyBytes, hold: false)
 +    }
 +
@@ -767,10 +925,10 @@ index b4e9c2e..c4efca7 100644
        let fixture = try makeFixture(schemaVersion: 2)
        let directory = temporaryDirectory()
 diff --git a/Tests/OmarchyAppleInstallerTrustCoreTests/PayloadPrefetchTests.swift b/Tests/OmarchyAppleInstallerTrustCoreTests/PayloadPrefetchTests.swift
-index d1d5edf..29c6856 100644
+index d1d5edf..fd0fdd1 100644
 --- a/Tests/OmarchyAppleInstallerTrustCoreTests/PayloadPrefetchTests.swift
 +++ b/Tests/OmarchyAppleInstallerTrustCoreTests/PayloadPrefetchTests.swift
-@@ -38,6 +38,102 @@
+@@ -38,6 +38,132 @@
        XCTAssertTrue(request.allowsCellularAccess)
        XCTAssertTrue(request.allowsExpensiveNetworkAccess)
        XCTAssertTrue(request.allowsConstrainedNetworkAccess)
@@ -786,8 +944,7 @@ index d1d5edf..29c6856 100644
 +      XCTAssertNil(catalogSession.urlCache)
 +    }
 +
-+    func testOrchestratorTracksCachedReuseAndClearsRegularNetworkPayloadForRedownload() async throws
-+    {
++    func testOrchestratorTracksCachedReuseAndForceRedownloadReplacesAtomically() async throws {
 +      let data = Data("cached-payload-bytes".utf8)
 +      let artifact = try pinnedPayload(data)
 +      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -797,6 +954,7 @@ index d1d5edf..29c6856 100644
 +      try data.write(to: destination)
 +
 +      let stageCalls = RecordingBox<Int>()
++      let shouldFailStage = RecordingBox<Bool>()
 +      let orchestrator = PayloadPrefetchOrchestrator(
 +        makeKeepAwake: { MockKeepAwake() },
 +        makeFreeSpace: { _ in MockFreeSpace(bytes: 8_000_000_000) },
@@ -805,6 +963,9 @@ index d1d5edf..29c6856 100644
 +        requiresNetwork: { _ in true },
 +        stage: { artifact, directory, _ in
 +          stageCalls.append(1)
++          if shouldFailStage.values.last == true {
++            throw ArtifactStageError.unexpectedHTTPStatus(404)
++          }
 +          let file = directory.appendingPathComponent(artifact.fileName)
 +          try data.write(to: file)
 +          return StagedInstallerArtifact(
@@ -819,18 +980,26 @@ index d1d5edf..29c6856 100644
 +      XCTAssertTrue(orchestrator.reusedExistingPayload())
 +      XCTAssertEqual(stageCalls.values.count, 0)
 +
-+      orchestrator.clearCachedPayload(for: staged)
-+      XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
-+      XCTAssertFalse(orchestrator.reusedExistingPayload())
++      // A failed forced re-download leaves the verified cached file intact.
++      shouldFailStage.append(true)
++      orchestrator.begin(payload: staged, forceRedownload: true)
++      do {
++        try await orchestrator.waitUntilVerified { _ in }
++        XCTFail("Expected forced re-download failure")
++      } catch {}
++      XCTAssertEqual(stageCalls.values.count, 1)
++      XCTAssertEqual(try Data(contentsOf: destination), data)
 +
-+      orchestrator.begin(payload: staged)
++      // A succeeding forced re-download verifies fresh bytes and clears the cached label.
++      shouldFailStage.append(false)
++      orchestrator.begin(payload: staged, forceRedownload: true)
 +      try await orchestrator.waitUntilVerified { _ in }
 +      XCTAssertFalse(orchestrator.reusedExistingPayload())
-+      XCTAssertEqual(stageCalls.values.count, 1)
++      XCTAssertEqual(stageCalls.values.count, 2)
 +      XCTAssertEqual(try Data(contentsOf: destination), data)
 +    }
 +
-+    func testClearCachedPayloadLeavesOfflineAndSymlinkTargetsUntouched() throws {
++    func testOfflineReuseIsNotLabelledCachedAndSymlinkDestinationFailsBeforeStaging() async throws {
 +      let data = Data("offline-or-symlink".utf8)
 +      let artifact = try pinnedPayload(data)
 +      let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -839,36 +1008,55 @@ index d1d5edf..29c6856 100644
 +
 +      let offlineFile = root.appendingPathComponent("offline.zip")
 +      try data.write(to: offlineFile)
++      let offlineStageCalls = RecordingBox<Int>()
 +      let offlineOrchestrator = PayloadPrefetchOrchestrator(
 +        makeKeepAwake: { MockKeepAwake() },
 +        makeFreeSpace: { _ in MockFreeSpace(bytes: 8_000_000_000) },
-+        matchesPinned: { _, _ in true },
++        matchesPinned: { VerifiedArtifactStager().matches($0, at: $1) },
 +        requiredFreeBytes: { $0 },
 +        requiresNetwork: { _ in false },
-+        stage: { _, _, _ in fatalError("offline bundle should not stage") }
++        stage: { _, _, _ in
++          offlineStageCalls.append(1)
++          fatalError("offline bundle should not stage")
++        }
 +      )
 +      let offlineStaged = StagedInstallerArtifact(
 +        artifact: artifact, fileURL: offlineFile, reusedExistingFile: false)
 +      XCTAssertFalse(offlineOrchestrator.requiresNetwork(for: offlineStaged))
-+      offlineOrchestrator.clearCachedPayload(for: offlineStaged)
-+      XCTAssertTrue(FileManager.default.fileExists(atPath: offlineFile.path))
++      offlineOrchestrator.begin(payload: offlineStaged, forceRedownload: true)
++      try await offlineOrchestrator.waitUntilVerified { _ in }
++      XCTAssertFalse(offlineOrchestrator.reusedExistingPayload())
++      XCTAssertEqual(offlineStageCalls.values.count, 0)
 +
 +      let target = root.appendingPathComponent("real-target.zip")
 +      try data.write(to: target)
 +      let link = root.appendingPathComponent("link.zip")
 +      try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
++      let symlinkStageCalls = RecordingBox<Int>()
 +      let onlineOrchestrator = PayloadPrefetchOrchestrator(
 +        makeKeepAwake: { MockKeepAwake() },
 +        makeFreeSpace: { _ in MockFreeSpace(bytes: 8_000_000_000) },
 +        matchesPinned: { _, _ in false },
 +        requiredFreeBytes: { $0 },
 +        requiresNetwork: { _ in true },
-+        stage: { _, _, _ in fatalError("unused") }
++        stage: { _, _, _ in
++          symlinkStageCalls.append(1)
++          fatalError("symlink destination must fail before staging")
++        }
 +      )
-+      onlineOrchestrator.clearCachedPayload(
-+        for: StagedInstallerArtifact(
++      onlineOrchestrator.begin(
++        payload: StagedInstallerArtifact(
 +          artifact: artifact, fileURL: link, reusedExistingFile: false))
-+      XCTAssertNotNil(try? FileManager.default.destinationOfSymbolicLink(atPath: link.path))
++      do {
++        try await onlineOrchestrator.waitUntilVerified { _ in }
++        XCTFail("Expected symlink destination to fail")
++      } catch let error as PayloadPrefetchError {
++        guard case .failed(let reason) = error else {
++          return XCTFail("Expected failed reason, got \(error)")
++        }
++        XCTAssertTrue(reason.contains("unsafe item"), reason)
++      }
++      XCTAssertEqual(symlinkStageCalls.values.count, 0)
 +      XCTAssertTrue(FileManager.default.fileExists(atPath: target.path))
      }
  
@@ -948,10 +1136,10 @@ index e217121..2f139d6 100644
      let data = Data("payload".utf8)
      let downloader = FixtureArtifactDownloader(data: data)
 diff --git a/Tests/OmarchyInstallerUXCoreTests/InstallerSessionTests.swift b/Tests/OmarchyInstallerUXCoreTests/InstallerSessionTests.swift
-index 183d8f2..e057ec5 100644
+index 183d8f2..254a806 100644
 --- a/Tests/OmarchyInstallerUXCoreTests/InstallerSessionTests.swift
 +++ b/Tests/OmarchyInstallerUXCoreTests/InstallerSessionTests.swift
-@@ -932,6 +932,68 @@
+@@ -932,6 +932,88 @@
        XCTAssertTrue(session.canStartInstallation)
      }
  
@@ -990,13 +1178,33 @@ index 183d8f2..e057ec5 100644
 +      await session.redownloadPayload()
 +      await waitUntil { session.prefetchState == .verified }
 +
-+      XCTAssertEqual(environment.clearCachedPayloadCount, 1)
++      XCTAssertEqual(environment.freshPayloadRequestCount, 1)
 +      XCTAssertGreaterThan(environment.discardCount, discardsBefore)
 +      XCTAssertFalse(environment.hasApprovedPlan)
 +      XCTAssertEqual(environment.prepareCount, 2)
 +      XCTAssertFalse(session.payloadReusedFromCache)
 +      guard case .planReview = session.phase else {
 +        return XCTFail("Expected planReview after redownload, got \(session.phase)")
++      }
++    }
++
++    func testRedownloadFailureTransitionsToFailedAfterRequestingFreshPayload() async throws {
++      let environment = MockInstallerEnvironment()
++      environment.payloadPrefetchRequired = true
++      environment.payloadReusedFromCache = true
++      environment.canRedownloadPayload = true
++      let session = InstallerSession(environment: environment)
++      await session.inspect()
++      await session.continueToPlan()
++      session.continueToPlanReview()
++      await waitUntil { session.prefetchState == .verified }
++
++      environment.prepareError = URLError(.notConnectedToInternet)
++      await session.redownloadPayload()
++      XCTAssertEqual(environment.freshPayloadRequestCount, 1)
++      XCTAssertEqual(environment.prepareCount, 2)
++      guard case .failed = session.phase else {
++        return XCTFail("Expected failed phase when catalog fetch fails, got \(session.phase)")
 +      }
 +    }
 +
@@ -1013,30 +1221,29 @@ index 183d8f2..e057ec5 100644
 +
 +      XCTAssertFalse(session.canRedownloadPayload)
 +      await session.redownloadPayload()
-+      XCTAssertEqual(environment.clearCachedPayloadCount, 0)
++      XCTAssertEqual(environment.freshPayloadRequestCount, 0)
 +      XCTAssertEqual(environment.prepareCount, 1)
 +    }
 +
      func testApproveRequiresAcknowledgement() async {
        let environment = MockInstallerEnvironment()
        let session = InstallerSession(environment: environment)
-@@ -2337,6 +2399,9 @@
+@@ -2337,6 +2419,9 @@
      private(set) var cancelsBeforePrepare = 0
      var prefetchFailure = false
      var payloadPrefetchState: PayloadPrefetchState = .idle
 +    var payloadReusedFromCache = false
 +    var canRedownloadPayload = false
-+    private(set) var clearCachedPayloadCount = 0
++    private(set) var freshPayloadRequestCount = 0
  
      func preparePlan(
        omarchyBytes: UInt64?,
-@@ -2425,6 +2490,11 @@
+@@ -2425,6 +2510,10 @@
        prefetchRestartCount += 1
      }
  
-+    func clearCachedPayload() {
-+      clearCachedPayloadCount += 1
-+      payloadPrefetchState = .idle
++    func requestFreshPayloadDownload() {
++      freshPayloadRequestCount += 1
 +    }
 +
      func execute(
