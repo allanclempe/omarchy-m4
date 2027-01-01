@@ -1,8 +1,24 @@
+diff --git a/Packaging/README.md b/Packaging/README.md
+index e172541..96e9067 100644
+--- a/Packaging/README.md
++++ b/Packaging/README.md
+@@ -100,9 +100,9 @@ changes the application bundle.
+ The script refuses unsafe or mismatched release inputs and will not overwrite an
+ existing application bundle.
+ 
+-For a local hardware test, first assemble an explicitly marked `OMARCHY_DEVELOPER_BUILD=1` app with its sealed developer catalog, then run `Packaging/build-developer-pkg.sh APP OUTPUT.pkg`. This verifies the app and embedded client requirement and creates an unsigned local package that installs the app and its helper through PackageKit. It requires the developer marker and does not use the production signing identities. This package is for local testing, not public distribution.
++For a local hardware test, first assemble an explicitly marked `OMARCHY_DEVELOPER_BUILD=1` app with its sealed developer catalog, then run `Packaging/build-developer-pkg.sh APP OUTPUT.pkg`. This verifies the app and embedded client requirement and creates an unsigned local package that installs the app, copies its helper to `/Library/PrivilegedHelperTools`, and registers its LaunchDaemon through PackageKit. It requires the developer marker and does not use the production signing identities. This package is for local testing, not public distribution.
+ 
+-A developer build's helper blocks any older build, including a release: `SMJobBless` won't replace a helper with a lower build, and the app reports the service couldn't be set up. To go back to an older release on that Mac, remove the helper first: `sudo launchctl bootout system/org.omarchy.installer.helper`, then delete `/Library/PrivilegedHelperTools/org.omarchy.installer.helper` and `/Library/LaunchDaemons/org.omarchy.installer.helper.plist`.
++A developer build's helper blocks any older build, including a release: `SMJobBless` won't replace a helper with a lower build, and the app reports an incompatible installation service with the Terminal cleanup command. (Once the developer daemon is stopped, for example after a restart, any newer signed `.dmg` replaces both the binary in `/Library/PrivilegedHelperTools` and the LaunchDaemon plist via `SMJobBless`.) To remove a developer helper manually before switching back to an older release on that Mac, run `sudo sh -c 'launchctl bootout system/org.omarchy.installer.helper 2>/dev/null || true; rm -f /Library/LaunchDaemons/org.omarchy.installer.helper.plist /Library/PrivilegedHelperTools/org.omarchy.installer.helper'`.
+ 
+ ## Release workflow
+ 
 diff --git a/Packaging/build-developer-pkg.sh b/Packaging/build-developer-pkg.sh
-index 6c06f43..b17a58e 100755
+index 6c06f43..b706eea 100755
 --- a/Packaging/build-developer-pkg.sh
 +++ b/Packaging/build-developer-pkg.sh
-@@ -18,10 +18,21 @@ output="$2"
+@@ -18,10 +18,22 @@ output="$2"
  version="$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$app/Contents/Info.plist")"
  work="$(mktemp -d "${TMPDIR:-/tmp}/omarchy-developer-pkg.XXXXXX")"
  trap 'rm -rf "$work"' EXIT
@@ -20,13 +36,14 @@ index 6c06f43..b17a58e 100755
 +# Install the developer helper in /Library/PrivilegedHelperTools instead of
 +# pointing Program into /Applications: dragging a newer signed .dmg into
 +# /Applications then leaves the older developer binary at Program so SMJobBless
-+# sees a lower build and replaces both the binary and this LaunchDaemon plist.
++# sees a lower build and replaces both the binary and this LaunchDaemon plist
++# once the developer daemon is stopped (for example after a restart).
 +/usr/bin/plutil -replace Program -string "$helper_installed_path" "$plist"
  requirement="$(/usr/bin/plutil -extract EnvironmentVariables.OMARCHY_CLIENT_CODE_SIGNING_REQUIREMENT raw -o - "$plist")"
  [[ -n $requirement && $requirement != *REPLACED_DURING_PACKAGING* ]] \
    || fail "app has no completed client requirement"
 diff --git a/Sources/OmarchyAppleInstaller/HostInspectionGate.swift b/Sources/OmarchyAppleInstaller/HostInspectionGate.swift
-index 788d02f..d897e33 100644
+index 788d02f..f2415d3 100644
 --- a/Sources/OmarchyAppleInstaller/HostInspectionGate.swift
 +++ b/Sources/OmarchyAppleInstaller/HostInspectionGate.swift
 @@ -16,25 +16,45 @@
@@ -110,23 +127,28 @@ index 788d02f..d897e33 100644
      }
  
      public func observeWork() async -> InstallerHelperWorkObservation {
-@@ -66,6 +104,25 @@
+@@ -66,6 +104,30 @@
            helperLoadedButStopped: snapshot.helperLoadedButStopped
          )
        }
 +      // Check the root-owned durable active-job marker before classifying a
-+      // client-requirement mismatch so an active or unreadable marker never
-+      // gets misreported as an incompatible-helper screen.
-+      let markerState = activeJobMarkerObserver(snapshot.helperPID)
-+      if markerState == .working {
++      // client-requirement mismatch or querying XPC: an active or unreadable
++      // marker fails closed immediately without trusting XPC or claiming a
++      // signing mismatch.
++      switch activeJobMarkerObserver(snapshot.helperPID) {
++      case .working:
 +        return DetailedObservation(work: .working, helperLoadedButStopped: false)
++      case .unknown:
++        return DetailedObservation(work: .unknown, helperLoadedButStopped: false)
++      case .idle:
++        break
 +      }
 +      // When the registered LaunchDaemon plist's client requirement rejects
 +      // this app, XPC will deterministically fail with errSecCSReqFailed
 +      // (-67050). Keep failing closed (never run disk checks while an
 +      // unverified live helper exists), and report the client-requirement
-+      // mismatch distinctly when the durable marker is clear.
-+      if markerState == .idle, !clientRequirementMatchesApp() {
++      // mismatch distinctly now that the durable marker is confirmed idle.
++      if !clientRequirementMatchesApp() {
 +        return DetailedObservation(
 +          work: .unknown,
 +          helperLoadedButStopped: false,
@@ -136,7 +158,7 @@ index 788d02f..d897e33 100644
        // Strictly fail closed unless the running helper confirms via XPC that no
        // in-process job (credential validation, package import, install, or
        // removal) is active. Never bypass an unverified running daemon into host
-@@ -79,6 +136,36 @@
+@@ -79,6 +141,48 @@
        )
      }
  
@@ -144,10 +166,11 @@ index 788d02f..d897e33 100644
 +    /// the installed LaunchDaemon plist's `OMARCHY_CLIENT_CODE_SIGNING_REQUIREMENT`
 +    /// accepts `bundleURL`.
 +    ///
-+    /// Returns `nil` when no LaunchDaemon plist exists on disk, `true` when the
-+    /// plist carries a non-empty client requirement satisfied by `bundleURL`,
-+    /// and `false` when the plist exists but is unreadable, lacks a client
-+    /// requirement, or rejects `bundleURL`.
++    /// Returns `nil` when no LaunchDaemon plist exists on disk or cannot be
++    /// read (avoiding false mismatch claims during a TOCTOU unlink), `true`
++    /// when the plist carries a non-empty client requirement satisfied by the
++    /// app, and `false` when the readable plist lacks a client requirement or
++    /// rejects the app.
 +    public static func installedClientRequirementMatch(
 +      bundleURL: URL = Bundle.main.bundleURL,
 +      launchDaemonPath: String = InstallerProductIdentity.systemLaunchDaemonPath,
@@ -157,7 +180,13 @@ index 788d02f..d897e33 100644
 +      guard fileExists(launchDaemonPath) else {
 +        return nil
 +      }
-+      guard let plistData = try? Data(contentsOf: URL(fileURLWithPath: launchDaemonPath)),
++      let plistData: Data
++      do {
++        plistData = try Data(contentsOf: URL(fileURLWithPath: launchDaemonPath))
++      } catch {
++        return nil
++      }
++      guard
 +        let plist = try? PropertyListSerialization.propertyList(from: plistData, format: nil)
 +          as? [String: Any],
 +        let env = plist["EnvironmentVariables"] as? [String: String],
@@ -166,14 +195,42 @@ index 788d02f..d897e33 100644
 +      else {
 +        return false
 +      }
-+      let check = satisfiesClientRequirement ?? Self.codeSatisfiesRequirement
-+      return check(bundleURL, requirement)
++      if let check = satisfiesClientRequirement {
++        return check(bundleURL, requirement)
++      }
++      if bundleURL.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL {
++        return Self.runningCodeSatisfiesRequirement(requirement)
++      }
++      return Self.codeSatisfiesRequirement(bundleURL: bundleURL, requirementText: requirement)
 +    }
 +
      /// Checks locally (zero XPC, never waking a stopped launchd helper) whether
      /// the installed helper binary and its LaunchDaemon client requirement match
      /// the helper bundled inside `bundleURL` and the app bundle itself.
-@@ -269,7 +356,7 @@
+@@ -219,6 +323,22 @@
+       return digest.map { String(format: "%02x", $0) }.joined()
+     }
+ 
++    private static func runningCodeSatisfiesRequirement(_ requirementText: String) -> Bool {
++      var requirement: SecRequirement?
++      guard
++        SecRequirementCreateWithString(requirementText as CFString, [], &requirement)
++          == errSecSuccess,
++        let requirement
++      else {
++        return false
++      }
++      var code: SecCode?
++      guard SecCodeCopySelf([], &code) == errSecSuccess, let code else {
++        return false
++      }
++      return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
++    }
++
+     private static func codeSatisfiesRequirement(bundleURL: URL, requirementText: String) -> Bool {
+       var requirement: SecRequirement?
+       guard
+@@ -269,7 +389,7 @@
            )
          }
          let pidText = line.split(separator: "=").last?.trimmingCharacters(in: .whitespaces)
@@ -182,7 +239,7 @@ index 788d02f..d897e33 100644
            return ProcessSnapshot(observation: .unknown, helperAliveWithoutChild: false)
          }
          let table = Self.runWithStatus("/bin/ps", ["-axo", "ppid="])
-@@ -277,11 +364,12 @@
+@@ -277,11 +397,12 @@
            return ProcessSnapshot(observation: .unknown, helperAliveWithoutChild: false)
          }
          let hasChild = table.output.split(separator: "\n").contains {
@@ -197,7 +254,7 @@ index 788d02f..d897e33 100644
          )
        }.value
      }
-@@ -308,6 +396,11 @@
+@@ -308,6 +429,11 @@
    public enum HostWorkUnknownReason: Equatable, Sendable {
      /// Helper state could not be verified (while the resize process probe was clear).
      case helperUnverifiable
@@ -209,7 +266,7 @@ index 788d02f..d897e33 100644
      /// The `diskutil apfs resizeContainer` process probe failed or saw an
      /// unreadable `(diskutil)` process. Never displays post-update restart advice.
      case resizeProbeFailed
-@@ -326,6 +419,9 @@
+@@ -326,6 +452,9 @@
      case busy
      /// A live helper could not confirm inactivity via XPC (never unload it).
      case helperWorkUnknown
@@ -219,7 +276,7 @@ index 788d02f..d897e33 100644
      /// Active APFS resize status could not be verified.
      case resizeStatusUnknown
    }
-@@ -349,7 +445,8 @@
+@@ -349,7 +478,8 @@
          return .resizeStatusUnknown
        }
        if helperObservation.work == .unknown {
@@ -229,7 +286,7 @@ index 788d02f..d897e33 100644
        }
        // Helper is verifiably idle and resizeState == .none.
        // For self-installing builds (`canInstall == true`), when the helper is
-@@ -423,7 +520,8 @@
+@@ -423,7 +553,8 @@
        }
      }
  
@@ -239,7 +296,7 @@ index 788d02f..d897e33 100644
      private let detectActiveResize: @Sendable () async -> ActiveAPFSResizeDetectionResult
      private let inspectHost: @Sendable () async throws -> AppleSiliconHostInspection
      private let inspectTrappedTopology:
-@@ -440,7 +538,29 @@
+@@ -440,7 +571,29 @@
        inspectEngine:
          @escaping @Sendable (AppleSiliconHostInspection) async throws -> EngineInspectionOutput
      ) {
@@ -270,7 +327,7 @@ index 788d02f..d897e33 100644
        self.detectActiveResize = detectActiveResize
        self.inspectHost = inspectHost
        self.inspectTrappedTopology = inspectTrappedTopology
-@@ -476,6 +596,56 @@
+@@ -476,6 +629,56 @@
        onRecognitionCaptured: (@Sendable (StorageInstallRecognition) -> Void)? = nil,
        fallbackInspectEngine:
          (@Sendable (AppleSiliconHostInspection) async throws -> EngineInspectionOutput)? = nil
@@ -327,7 +384,7 @@ index 788d02f..d897e33 100644
      ) -> HostInspectionGate {
        final class CapturedTopologyBox: @unchecked Sendable {
          private let lock = NSLock()
-@@ -492,7 +662,7 @@
+@@ -492,7 +695,7 @@
  
        let box = CapturedTopologyBox()
        return HostInspectionGate(
@@ -336,7 +393,7 @@ index 788d02f..d897e33 100644
          detectActiveResize: detectActiveResize,
          inspectHost: {
            let topology = try await probeTopology()
-@@ -575,10 +745,10 @@
+@@ -575,10 +778,10 @@
        engineUnavailableMessage: String,
        engineIdentityMismatchMessage: String
      ) async throws -> HostInspectionGateOutcome {
@@ -349,7 +406,7 @@ index 788d02f..d897e33 100644
        case .working:
          return .activeWork(
            helperWorking: true,
-@@ -588,9 +758,15 @@
+@@ -588,9 +791,15 @@
          if let active = resizeState.firstActiveProcess {
            return .activeWork(helperWorking: false, activeResize: active)
          }
@@ -369,7 +426,7 @@ index 788d02f..d897e33 100644
          switch resizeState {
          case .active(let processes, _):
 diff --git a/Sources/OmarchyAppleInstaller/InstallerHelperProvisioner.swift b/Sources/OmarchyAppleInstaller/InstallerHelperProvisioner.swift
-index dac7cbc..b7a5f15 100644
+index dac7cbc..d1164fc 100644
 --- a/Sources/OmarchyAppleInstaller/InstallerHelperProvisioner.swift
 +++ b/Sources/OmarchyAppleInstaller/InstallerHelperProvisioner.swift
 @@ -50,6 +50,10 @@
@@ -421,7 +478,11 @@ index dac7cbc..b7a5f15 100644
        switch await probe.ping() {
        case .answered:
          break
-@@ -281,18 +302,26 @@
+@@ -278,21 +299,30 @@
+       // only while no engine process runs under it.
+       let token = UUID().uuidString
+       let probe = probe
++      let clientMatchesBeforeBless = probe.installedClientRequirementMatchesApp
        let clearance: Clearance
        switch status {
        case .outdated:
@@ -435,7 +496,7 @@ index dac7cbc..b7a5f15 100644
 -          // it, which only the holder's token can, so the helper doesn't
 -          // refuse work until it lapses.
 -          await probe.cancelReplacement(token: token)
-+        if !probe.installedClientRequirementMatchesApp {
++        if !clientMatchesBeforeBless {
 +          // The installed daemon's client requirement rejects this app, so
 +          // asking it over XPC would only wake a stopped incompatible daemon
 +          // to get rejected. Verify idle passively instead.
@@ -458,27 +519,27 @@ index dac7cbc..b7a5f15 100644
          }
        default:
          // Even when launchd has no plist registered (.missing) or the job is
-@@ -303,7 +332,9 @@
+@@ -303,7 +333,9 @@
          clearance = .nothingInstalled
        }
        guard !Task.isCancelled else {
 -        await probe.cancelReplacement(token: token)
-+        if probe.installedClientRequirementMatchesApp {
++        if clientMatchesBeforeBless {
 +          await probe.cancelReplacement(token: token)
 +        }
          return .cancelled
        }
        let confirm: @Sendable () async -> Bool = {
-@@ -312,7 +343,7 @@
+@@ -312,7 +344,7 @@
          return clear && !Task.isCancelled
        }
        let outcome = await bless(authorization, confirm: confirm)
 -      if !outcome.installed {
-+      if !outcome.installed, probe.installedClientRequirementMatchesApp {
++      if !outcome.installed, clientMatchesBeforeBless {
          await probe.cancelReplacement(token: token)
        }
        return outcome
-@@ -344,6 +375,9 @@
+@@ -344,6 +376,9 @@
            // helper cannot be interrupted.
            return await probe.observeWork() == .idle
          }
@@ -488,7 +549,7 @@ index dac7cbc..b7a5f15 100644
          // Whatever is installed now is asked first: a newer helper another
          // app put in place meanwhile can be held, and must be. Even if a
          // newly re-enabled or reappearing helper answers `true`, verify
-@@ -396,6 +430,9 @@
+@@ -396,6 +431,9 @@
      private func confirmCurrent(
        _ outcome: InstallerHelperProvisioningOutcome
      ) async -> InstallerHelperProvisioningOutcome {
@@ -498,7 +559,7 @@ index dac7cbc..b7a5f15 100644
        switch await probeStatus() {
        case .current:
          let housekeeping = housekeeping
-@@ -461,6 +498,10 @@
+@@ -461,6 +499,10 @@
        )
      }
  
@@ -538,7 +599,7 @@ index cbf0086..879b656 100644
        detectActiveResize: {
          await Task.detached(priority: .userInitiated) {
 diff --git a/Sources/OmarchyAppleInstallerApp/OmarchyRemovalSheet.swift b/Sources/OmarchyAppleInstallerApp/OmarchyRemovalSheet.swift
-index 9c19ca4..d5aa8c9 100644
+index 9c19ca4..5766a26 100644
 --- a/Sources/OmarchyAppleInstallerApp/OmarchyRemovalSheet.swift
 +++ b/Sources/OmarchyAppleInstallerApp/OmarchyRemovalSheet.swift
 @@ -449,6 +449,9 @@ struct OmarchyRemovalSheet: View {
@@ -576,11 +637,31 @@ index 9c19ca4..d5aa8c9 100644
      case .resizeStatusUnknown:
        busy = false
        password = ""
+@@ -840,7 +854,7 @@ struct OmarchyRemovalSheet: View {
+     } catch {
+       let helperRetired = await RemovalOutcomeProbe.helperRetired()
+       let helperStays = RemovalOutcomeProbe.helperStaysAfterRemoval(
+-        appCanInstallHelper: InstallerHelperSetup.canInstall)
++        appCanInstallHelper: InstallerHelperSetup.declared)
+       // A helper that stays is asked: only its records show the removal
+       // completed and set aside the earlier installation's journals.
+       let keptHelper =
 diff --git a/Sources/OmarchyAppleInstallerApp/Screens/CredentialSheet.swift b/Sources/OmarchyAppleInstallerApp/Screens/CredentialSheet.swift
-index 445a075..c14edbc 100644
+index 445a075..b12a6c7 100644
 --- a/Sources/OmarchyAppleInstallerApp/Screens/CredentialSheet.swift
 +++ b/Sources/OmarchyAppleInstallerApp/Screens/CredentialSheet.swift
-@@ -194,6 +194,7 @@ struct CredentialSheet: View {
+@@ -109,7 +109,9 @@ struct CredentialSheet: View {
+                   ? PlainLanguage.authorizeStillWorking : PlainLanguage.authorizeChecking)
+             } else if let message = errorMessage {
+               Image(systemName: "exclamationmark.triangle")
+-              Text(message).foregroundStyle(OmarchyTheme.danger)
++              Text(message)
++                .foregroundStyle(OmarchyTheme.danger)
++                .textSelection(.enabled)
+             }
+           }
+           .font(OmarchyTheme.detail)
+@@ -194,6 +196,7 @@ struct CredentialSheet: View {
      case .helperSetupCancelled: PlainLanguage.authorizeHelperCancelled
      case .helperSwitchedOff: PlainLanguage.authorizeHelperSwitchedOff
      case .helperSetupFailed: PlainLanguage.authorizeHelperFailed
@@ -633,7 +714,7 @@ index 67c090e..8e6e116 100644
            }
          let reopened = context.failed(sheetError)
 diff --git a/Sources/OmarchyInstallerUXCore/PlainLanguage.swift b/Sources/OmarchyInstallerUXCore/PlainLanguage.swift
-index 2b99d9a..115bd91 100644
+index 2b99d9a..8cc1dbc 100644
 --- a/Sources/OmarchyInstallerUXCore/PlainLanguage.swift
 +++ b/Sources/OmarchyInstallerUXCore/PlainLanguage.swift
 @@ -209,6 +209,10 @@
@@ -641,7 +722,7 @@ index 2b99d9a..115bd91 100644
      public static let authorizeHelperFailed =
        "The installation service couldn’t be set up, so nothing was changed. Try again."
 +    public static let helperCleanupCommand =
-+      "sudo launchctl bootout system/\(InstallerProductIdentity.helperIdentifier) && sudo rm -f \(InstallerProductIdentity.systemLaunchDaemonPath) /Library/PrivilegedHelperTools/\(InstallerProductIdentity.helperIdentifier)"
++      "sudo sh -c 'launchctl bootout system/\(InstallerProductIdentity.helperIdentifier) 2>/dev/null || true; rm -f \(InstallerProductIdentity.systemLaunchDaemonPath) /Library/PrivilegedHelperTools/\(InstallerProductIdentity.helperIdentifier)'"
 +    public static let authorizeHelperIncompatible =
 +      "An incompatible installation service (such as a newer developer build) is still installed and rejects this copy of \(windowTitle), so nothing was changed. Remove it in Terminal with `\(helperCleanupCommand)`, then try again."
  
@@ -686,10 +767,10 @@ index 994f101..c26adc0 100644
          return removalServiceBusy
        case .notAdministrator:
 diff --git a/Tests/OmarchyAppleInstallerTrustCoreTests/HostInspectionGateTests.swift b/Tests/OmarchyAppleInstallerTrustCoreTests/HostInspectionGateTests.swift
-index eb02a55..1f13abe 100644
+index eb02a55..34356aa 100644
 --- a/Tests/OmarchyAppleInstallerTrustCoreTests/HostInspectionGateTests.swift
 +++ b/Tests/OmarchyAppleInstallerTrustCoreTests/HostInspectionGateTests.swift
-@@ -512,6 +512,156 @@
+@@ -512,6 +512,189 @@
          finalizationQuery: { .unknown }
        ).observeWork()
        XCTAssertEqual(childObs, .working)
@@ -732,12 +813,35 @@ index eb02a55..1f13abe 100644
 +
 +      let unreadableMarkerMismatched = await StartupHelperWorkProbe(
 +        processObserver: { aliveWithoutChild },
-+        finalizationQuery: { nil },
++        finalizationQuery: {
++          XCTFail("finalizationQuery must not run when durable marker is unreadable")
++          return nil
++        },
 +        clientRequirementMatchesApp: { false },
 +        activeJobMarkerObserver: { _ in .unknown }
 +      ).observeDetailed()
 +      XCTAssertEqual(
 +        unreadableMarkerMismatched,
++        StartupHelperWorkProbe.DetailedObservation(
++          work: .unknown,
++          helperLoadedButStopped: false,
++          incompatibleClientRequirement: false
++        )
++      )
++
++      // An unreadable durable marker MUST fail closed even when the helper's
++      // client requirement matches this app and XPC would answer non-busy.
++      let unreadableMarkerMatching = await StartupHelperWorkProbe(
++        processObserver: { aliveWithoutChild },
++        finalizationQuery: {
++          XCTFail("finalizationQuery must not override an unreadable durable marker")
++          return .unknown
++        },
++        clientRequirementMatchesApp: { true },
++        activeJobMarkerObserver: { _ in .unknown }
++      ).observeDetailed()
++      XCTAssertEqual(
++        unreadableMarkerMatching,
 +        StartupHelperWorkProbe.DetailedObservation(
 +          work: .unknown,
 +          helperLoadedButStopped: false,
@@ -795,6 +899,16 @@ index eb02a55..1f13abe 100644
 +        StartupHelperWorkProbe.installedClientRequirementMatch(
 +          bundleURL: appURL,
 +          launchDaemonPath: plistURL.path
++        )
++      )
++
++      // TOCTOU unlink between fileExists and Data(contentsOf:) returns nil
++      // instead of falsely flagging a code-signing mismatch.
++      XCTAssertNil(
++        StartupHelperWorkProbe.installedClientRequirementMatch(
++          bundleURL: appURL,
++          launchDaemonPath: plistURL.path,
++          fileExists: { _ in true }
 +        )
 +      )
 +
@@ -1003,7 +1117,7 @@ index 183d8f2..32e708e 100644
          (.unavailable, .helperSetupFailed),
        ]
 diff --git a/Tests/OmarchyInstallerUXCoreTests/RemovalHelperStartTests.swift b/Tests/OmarchyInstallerUXCoreTests/RemovalHelperStartTests.swift
-index 4c57580..3bf5a62 100644
+index 4c57580..d207bd7 100644
 --- a/Tests/OmarchyInstallerUXCoreTests/RemovalHelperStartTests.swift
 +++ b/Tests/OmarchyInstallerUXCoreTests/RemovalHelperStartTests.swift
 @@ -132,6 +132,7 @@
@@ -1014,7 +1128,7 @@ index 4c57580..3bf5a62 100644
          InstallerHelperSetupError.failed("launchd"),
          CocoaError(.fileNoSuchFile),
        ]
-@@ -140,6 +141,14 @@
+@@ -140,6 +141,18 @@
            PlainLanguage.removalHelperSetupMessage(for: error).hasSuffix(
              "No disk changes were made."), "\(error)")
        }
@@ -1022,6 +1136,10 @@ index 4c57580..3bf5a62 100644
 +        PlainLanguage.removalHelperSetupMessage(
 +          for: InstallerHelperSetupError.incompatibleInstalledHelper
 +        ).contains(PlainLanguage.helperCleanupCommand))
++      XCTAssertFalse(
++        PlainLanguage.helperCleanupCommand.contains("&&"),
++        "Cleanup command must still remove files when launchctl bootout sees an unloaded job"
++      )
 +      XCTAssertFalse(
 +        PlainLanguage.removalHelperSetupMessage(
 +          for: InstallerHelperSetupError.incompatibleInstalledHelper
