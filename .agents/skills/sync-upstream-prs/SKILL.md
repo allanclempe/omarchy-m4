@@ -2,9 +2,10 @@
 name: sync-upstream-prs
 description: >-
   Audit and maintain Allan's upstream pull requests across Omarchy and Aurora
-  repositories, fix CI and review feedback, keep PRs mergeable, refresh matching
-  patches in omarchy-m4, and mirror merged or closed upstream PRs in omarchy-m4.
-  Use when asked to check, sync, update, or tend upstream PRs.
+  repositories, debate review suggestions and fix paths with a cross-provider
+  peer before pushing or replying, refresh matching patches in omarchy-m4, and
+  mirror settled upstream PRs in omarchy-m4. Use when asked to check, sync,
+  update, or tend upstream PRs.
 ---
 
 # Sync upstream PRs
@@ -71,7 +72,12 @@ decision.
 
 Before editing, pushing, or commenting on any upstream repository, read
 [`references/repo-rules.md`](references/repo-rules.md) and inspect the target
-repository's own `AGENTS.md`, `CONTRIBUTING.md`, and `.github/` policies.
+repository's own `AGENTS.md`, `CONTRIBUTING.md`, and `.github/` policies. When
+any ready upstream PR has review suggestions or comments, changes requested, a
+non-trivial CI failure, a substantive rebase conflict, or any non-mechanical
+edit or public reply, also read
+[`references/peer-debate.md`](references/peer-debate.md) before touching that
+PR.
 
 Work in a clean scratch clone/worktree (e.g. under `mktemp -d`), pushing fixes
 to the PR's `head_repo` and `head_ref` (`--force-with-lease` after rebases).
@@ -89,34 +95,56 @@ Never dirty the user's current checkout.
 
 For each PR with non-empty `needs_attention`:
 
-1. **Mergeability (`conflicts`, `behind`):** rebase onto `origin/<base_ref>`
-   when conflicting or when new base commits touch this PR's files. Escalate
-   substantive conflicts rather than guessing intent.
-2. **CI failures (`failing_ci`):** inspect failed job logs
-   (`gh run view <run-id> --repo <repo> --log-failed`). Fix real regressions and
-   verify locally; note infrastructure flakes without churning commits.
-3. **Review threads, changes requested, review bodies, and comments:** check
-   `unresolved_threads`, `changes_requested_reviews`,
-   `unanswered_review_comments` (`COMMENTED` review bodies), and
-   `unanswered_comments`, verifying every bot and colleague finding against the
-   actual source code before editing.
-   - **Act autonomously:** clear bugs, CI/lint/style fixes, straightforward
-     requested changes, rebases, and concise evidence-backed replies dismissing
-     verified false-positive bot findings.
-   - **Escalate (stop before pushing or taking a public stance):** design or
-     scope changes, upstream-policy questions, changes requiring live J616c
-     hardware verification that cannot be run here, or closing/abandoning an
-     open upstream PR.
-4. **Verify and push:** run the upstream repo's tests and linters before
-   pushing.
-5. **Reply and resolve:** reply concisely following
-   [`references/repo-rules.md`](references/repo-rules.md) (honoring each repo's
-   AI attribution rules first). Resolve a thread only after its reply posts
-   successfully, and only for bot or clear-fix threads you addressed; leave
-   human reviewers' substantive threads open for them to resolve.
+- **Mechanical clean rebase only** (`conflicts` or `behind` where base commits
+  touch the PR's files, with zero substantive conflicts, no review feedback,
+  and no CI failures): rebase onto `origin/<base_ref>`, verify local checks,
+  and push with `--force-with-lease` without invoking peer debate. Note
+  infrastructure-only CI flakes without churning commits.
+- **Review feedback, CI failures, substantive conflicts, or any non-mechanical
+  edit/reply:** follow [`references/peer-debate.md`](references/peer-debate.md):
+  1. **Seat and probe the cross-provider peer once per run:** pair with Claude
+     Opus when running on Gemini/OpenAI, or Gemini Neon when running on Claude
+     (never your own provider). If unreachable, skip peer-gated writes and
+     escalate those items with the probe failure reason.
+  2. **Prepare and run independent Round 1:** rebase cleanly first if there are
+     no substantive conflicts (do not push yet). Inspect failed CI logs
+     (`gh run view <run-id> --repo <repo> --log-failed`), substantive
+     conflicts, `unresolved_threads`, `changes_requested_reviews`,
+     `unanswered_review_comments` (`COMMENTED` review bodies), and
+     `unanswered_comments`. Assign stable item IDs (`I1`, `I2`, ...) and send a
+     neutral Round-1 brief while checking every item against the code yourself
+     (never edit while the peer reads). For a single-path CI/lint fix with no
+     review feedback, fix and verify locally and go straight to item 4 below
+     (pre-push cross-check).
+  3. **Debate open items to consensus:** merge Round 1 into the ledger. Items
+     with matching verdict (`fix`, `push_back`, `no_action`) and compatible
+     concrete path backed by verified code evidence settle immediately; valid
+     human-decision grounds (scope/design beyond PR, upstream-policy stance,
+     live hardware verification, closing/splitting PR, ambiguous conflict)
+     settle as `escalate`. Debate remaining open items on the resumed peer
+     session (up to 3 rounds; 5 for security, permissions, data loss,
+     concurrency, kernel/hardware safety, or IP policy) until verified code
+     evidence settles each item or the budget expires (`deadlock` → escalate
+     with both sides). Hold coupled edits/replies if an escalated or deadlocked
+     item could redesign, split, or close the PR.
+  4. **Implement, verify, and run pre-push cross-check:** apply settled `fix`
+     items, run the upstream repo's tests and linters, commit cleanly, and
+     draft the exact public replies and thread-resolution plan. Resume the peer
+     session with `git diff <before-sha>..HEAD`, check results, and drafted
+     replies; push and post only after `approved: true` with zero blocking
+     findings (at most 1 re-check after fixing or refuting a blocking finding;
+     otherwise hold and escalate).
+  5. **Reply and resolve (keep debate private):** post concise, evidence-backed
+     replies following [`references/repo-rules.md`](references/repo-rules.md) —
+     never mention the peer debate, model names, rounds, or AI attribution in
+     commits, PR descriptions, or GitHub comments. Resolve a thread only after
+     its reply posts successfully, and only for bot or clear-fix threads you
+     addressed; leave human reviewers' substantive threads open for them to
+     resolve.
 
-*Done when:* every open upstream PR with `needs_attention` is either updated
-and verified or added to **Needs your decision**.
+*Done when:* every open upstream PR with `needs_attention` is updated after
+verified peer consensus and pre-push cross-check (or clean mechanical rebase),
+or added to **Needs your decision**.
 
 ## 4. Sync matching `patches/*.patch` in `allanclempe/omarchy-m4`
 
@@ -139,11 +167,16 @@ Keep the reply concise and actionable:
 
 1. **Needs your decision** (lead here; if empty, say `Nothing needs your decision.`):
    numbered items, each with clickable PR link(s), exact blocker or trade-off,
-   and a concrete recommendation.
+   and a concrete recommendation. For deadlocked items, summarize both sides in
+   2–3 lines, name who took each side, and give the recommended option.
 2. **Automated actions** (omit if none): one bullet per merged/closed
-   `omarchy-m4` PR (including retargeted children), rebased/fixed upstream PR,
-   and refreshed `patches/*.patch`.
-3. **Healthy / waiting**: one-line count of open upstream PRs that needed no
+   `omarchy-m4` PR (including retargeted children), rebased/fixed upstream PR
+   (noting peer consensus and cross-check outcome when debated), and refreshed
+   `patches/*.patch`.
+3. **Peer debate** (omit when no PR needed debate): one line giving the peer
+   model, route, and effort, PRs debated, and items settled by consensus vs.
+   escalated/deadlocked — or why the peer was unavailable.
+4. **Healthy / waiting**: one-line count of open upstream PRs that needed no
    action (omit per-PR chatter).
 
 *Done when:* every decision item has a recommendation and every automated
